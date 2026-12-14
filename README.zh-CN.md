@@ -2,30 +2,33 @@
 
 [简体中文](README.zh-CN.md) | [English](README.md)
 
-**IpaBox** 是一个面向 Android（`arm64-v8a`）的 **iOS 应用容器**：让你无需面对一整套独立 iOS 桌面系统，直接在原生的 Android 应用管理界面（或带 `iOS` 角标的 Android 桌面快捷方式）中导入、管理和直启未加密（decrypted）的 `.ipa` 应用。
+> **最新版本**：[`v0.10.0`](https://github.com/wkbin/IpaBox/releases/latest) · **交流 QQ 群**：`1078522768` · **开源协议**：`GPL-3.0-or-later`
+
+**IpaBox** 是一个面向 Android（`arm64-v8a`）的 **iOS 应用容器**：让你无需面对一整套独立 iOS 桌面系统，直接在原生的 Android 应用管理界面（或带 IpaBox 角标与干净应用名称的 Android 桌面快捷方式）中导入、管理和直启未加密（decrypted）的 `.ipa` 应用。
 
 ---
 
 ## 功能与亮点
 
 ### 以应用为中心的容器体验
-- **点击应用自动拉起容器并直启**：在待机状态下直接点击任意 iOS 应用或桌面快捷方式，会自动唤醒底层容器并直启目标应用；退出应用后回到 IpaBox 主页，同时保持容器在后台温热驻留以实现后续秒开。
-- **原生 IPA 应用管理**：基于 Jetpack Compose Material 3 的自适应应用网格，支持查看版本与沙盒数据占用、一键清除单个应用数据、彻底卸载（同步清理 Bundle/数据容器并停用桌面快捷方式），以及创建带 `iOS` 角标的 Android 桌面快捷方式（内置苹果 CgBI PNG 图标解码）。
-- **常用内置 iOS 工具**：可在主页展示精选系统工具——**设置、Safari 浏览器、文件、照片、相机、备忘录、时钟、计算器、日历**（可在「设置」中随时隐藏或显示）。
-- **容器内悬浮控制条**：应用运行界面右侧提供可拖动的悬浮拉手，支持实时帧率（FPS）显示、一键 **主页**（保持容器后台保活）与一键 **停止**（释放内存并保存 GPU 着色器缓存）。
+- **直启应用与防 iOS 桌面闪露门控（`v0.10.0`）**：点击已安装的 iOS 应用或桌面快捷方式时自动唤醒容器，展示带圆角图标与苹果风格菊花加载指示器的启动过渡界面；通过底层 `ASurfaceControl` 门控（`appRevealAllowed`）在目标应用就绪前严格隐藏系统桌面并拦截误触，切换应用时平滑移交单活跃会话并在后台温热驻留。
+- **多任务槽位与容器内悬浮切换条（`v0.10.0`）**：内置独立多文档任务槽位（`Slot0`–`Slot7`），并在右侧可拖动悬浮控制条中显示实时帧率（FPS）、一键 **主页**、**停止** 以及 **已打开应用切换条**——当同时打开 2 个及以上 iOS 应用时，展开悬浮条即可**点击图标一键直切**或**长按关闭**后台应用槽位（不受部分厂商桌面折叠同包名最近任务卡片的影响）。
+- **原生 IPA 管理、搜索与深浅主题**：基于 Jetpack Compose Material 3 的紧凑 4 列应用网格与实时搜索，支持 **浅色 / 深色 / 跟随系统** 主题切换、查看版本与沙盒数据大小、清除单个应用数据、彻底卸载、添加到 Android 桌面快捷方式（内置 CgBI PNG 解码与 IpaBox 角标），以及可选展示常用内置 iOS 工具（**设置、Safari 浏览器、文件、照片、相机、备忘录、时钟、计算器、日历**）。
+- **容器文件互通（`DocumentsProvider`）**：内置单应用沙盒文件管理器，支持向 iOS 应用沙盒导入或导出文件，并通过 Android 存储访问框架 `DocumentsProvider` 直接在系统文件管理器中浏览容器文件。
+- **应用内更新检查与安全重装系统（`v0.10.0`）**：支持进入主页自动检查或手动检查 GitHub Release 新版本（可在「设置」中开关）、一键清理容器临时与着色器缓存，以及通过 **设置 → 删除 / 重装 iOS 系统** 安全清空系统根目录与内部应用数据并释放空间（保留 IpaBox 设置与日志）。
 
 ### 灵活的应用与运行时安装
 - **本地 `.ipa` 导入与系统分享安装**：支持在主页点击导入，也可直接在 Android 文件管理器中通过「分享 / 打开方式」选择 IpaBox 安装。
 - **链接 / OTA（`itms-services://`）安装**：支持 `itms-services://` 清单链接与 `.ipa` 直链安装，内置可选信任局域网自签名 HTTPS 证书（无需给手机安装系统 CA 证书）。
 - **在线下载或本地 IPSW 初始化**：首次引导支持从苹果服务器拉取必要运行时组件，也支持直接选择本地 `iPhone 14` 原版 IPSW 导入，并在初始化阶段后台预构建应用注册库。
 
-### GPU 加速与硬件桥接
-- **Vulkan GPU 硬件渲染**：通过 `reims-vgpu` / `metal2vulkan` 将 Metal 翻译为 Vulkan，针对 **ARM Mali-G925 / 天玑 9400** 做了专项适配（可选化 `VK_EXT_robustness2`、空描述符兼容、`R32Float` 不可混色回退、subpass 阴影拷贝修复），同时内置 **Adreno 740 / 骁龙 Mesa Turnip** 驱动自动切换回退（`TU_DEBUG=noubwc`）。
-- **高刷与流畅度优化**：支持 120 Hz 锁定输出（`ASurfaceTransaction` 帧率控制 + 1 秒静止 VRR 降频省电 + Android 17 buffer 释放 fence 支持）。
-- **系统与外设桥接**：
-  - **Camera2 摄像头桥接**：通过 `ISP.mediacapture` + `CameraLink` 为容器提供前置/后置相机流与拍照支持。
-  - **音频与双向音量**：Android ↔ iOS 音量双向同步，静音空闲 1.5 秒自动暂停释放音频焦点。
-  - **交互与系统同步**：全面屏预测返回手势衔接 iOS 内页侧滑返回、左右边缘手势排除优化、顶部状态栏防误触护栏（下拉通知栏不再误开苹果控制中心）、Android → iOS 时区自动同步，以及可选后台常驻保活服务。
+### GPU 加速、交互与硬件桥接
+已同步上游 `tiann/iDroid` 运行时（基线 `72f59f75`）并合入高价值 PR（`#1606`、`#1616`、`#1350`、`#1497`、`#1493`）：
+- **Vulkan GPU 硬件渲染**：通过 `reims-vgpu` / `metal2vulkan` 将 Metal 翻译为 Vulkan，原生适配 **ARM Mali-G925 / 天玑 9400**（含上游 `#541`、release-fence 与纹理兼容修复，设置页可选禁用 `CA Backdrop Compute`），支持 **Adreno / 骁龙 Mesa Turnip** 自动回退（`TU_DEBUG=noubwc`），并在应用覆盖升级后自动清理孤儿 `gpuhost` 进程。
+- **高刷显示、触控优先与输入透传**：支持 120 Hz 帧率锁定与 ADPF 帧率调度提示（`ASurfaceTransaction` + 1 秒静止 VRR 降频 + Android 17 buffer release fence）、触控/键盘事件优先时序帧提交（`PanelOutbox`，`#1606`）、匹配刷新率的快滑拖拽保留（`ScrollPacing`，`#1616`），以及 Android `Enter` / 小键盘回车 HID 透传（`#1350`）。
+- **音频、触感与传感器桥接**：完整支持媒体与游戏音频播放、Android ↔ iOS 双向音量同步与静音空闲自动暂停、触感振动反馈（`HapticLink`）、Camera2 前后置摄像头桥接（`ISP.mediacapture` + `CameraLink`），以及加速度计/陀螺仪坐标轴对齐（`MotionSensors` / `MotionAxes`）。
+- **网络、语言区与日志诊断**：同步宿主机 IPv4 默认路由与 DNS（`NetworkLink`）、注入系统语言环境（`Locales`）、同步 Android → iOS 时区、优化 QoS 与 jetsam 策略，并支持在诊断日志 ZIP 中自动附带 IPv4 路由摘要（`NetworkSummary`，`#1497`）。
+- **系统交互与保活**：支持全面屏预测返回手势映射、顶部状态栏下拉防误触护栏、左右边缘手势排除，以及可选后台常驻保活前台服务。
 
 ### 开发者调试桥（Mac / PC 无需拉源码）
 在任意已安装的 IpaBox 设置页开启 **开发者调试桥** 即可直接联调：
@@ -51,8 +54,15 @@
 1. 下载并安装最新的 `IpaBox` Release APK。
 2. 首次打开按引导完成 **设备检测 → GPU 检测 → 后台子进程设置 → 运行时准备 → 首次后台初始化**。
 3. 回到主页后点击 **导入安装 IPA**（或 **链接 / 扫码安装**）安装未加密的 `.ipa`。
-4. 直接点击应用卡片即可启动运行，也可以点击 **添加到桌面** 生成带 `iOS` 角标的 Android 桌面快捷方式。
+4. 直接点击应用卡片即可启动运行，也可以点击 **添加到桌面** 生成 Android 桌面快捷方式。
 5. 暂时不用时，可在主页或右侧悬浮控制条点击 **停止容器**，释放后台内存并将 Vulkan 管线缓存写回磁盘。
+
+---
+
+## 交流与反馈
+
+- **交流 QQ 群**：**`1078522768`** — 也可直接在应用内通过 **设置 → 交流 QQ 群** 一键跳转加群（未安装 QQ 时会自动复制群号）。
+- **问题反馈**：在 [GitHub Issues](https://github.com/wkbin/IpaBox/issues) 或 QQ 群反馈问题时，建议通过 **设置 → 分享诊断日志** 导出日志 ZIP（包含容器、GPU Host、初始化日志以及 IPv4 路由诊断摘要）。
 
 ---
 
@@ -90,7 +100,7 @@ curl -X POST --data-binary @MyApp.ipa "http://127.0.0.1:8765/v1/install?launch=1
 ## 已知限制
 
 - **加密 App Store IPA**：带有 FairPlay 加密的应用无法直接运行，需先使用未加密（已砸壳）安装包。
-- **部分应用网络兼容**：Safari / `NSURLSession` 类系统网络请求可通过 `idroid-dns` 工作，但部分依赖底层 POSIX 解析或特殊 C/C++ 网络 SDK 的第三方应用可能受限于上游 DNS / 网卡桥接状态（`tiann/iDroid#210`）。
+- **部分应用网络兼容**：已启用宿主机 IPv4 默认路由与 DNS 同步（`NetworkLink` + `idroid-dns`），Safari / `NSURLSession` 类系统网络请求可正常工作，但部分使用自定义底层 C/C++ 网络栈或依赖上游尚未完善的内核接口的第三方应用仍可能受限。
 - **系统固件声明**：本仓库与 APK 不包含任何 Apple 系统固件；所需运行文件均由用户在本地设备从 Apple 官方服务器或自带 IPSW 合法提取准备。
 
 ---
@@ -114,7 +124,7 @@ curl -X POST --data-binary @MyApp.ipa "http://127.0.0.1:8765/v1/install?launch=1
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/build-apk.ps1 -BuildType release
    ```
-   构建产物位于 `build/apk/IpaBox-v0.5.3-release.apk`（传入 `-BuildType debug` 可生成调试包）。
+   构建产物位于 `build/apk/IpaBox-v0.10.0-release.apk`（传入 `-BuildType debug` 可生成 `IpaBox-v0.10.0-debug.apk`）。
 3. **构建 iOS 端守护进程**（`arm64e`，macOS Xcode iOS SDK 或 WSL Clang + `ld64.lld`）：
    ```bash
    bash scripts/build-daemon.sh

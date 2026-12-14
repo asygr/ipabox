@@ -2,30 +2,33 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**IpaBox** is an iOS app container for Android (`arm64-v8a`) that lets you import, manage, and launch decrypted `.ipa` apps directly from a native Android Material 3 launcher or Home Screen shortcuts (with an `iOS` badge), without living inside a virtual iOS home screen.
+> **Latest Release**: [`v0.10.0`](https://github.com/wkbin/IpaBox/releases/latest) · **QQ Group / 交流 QQ 群**: `1078522768` · **License**: `GPL-3.0-or-later`
+
+**IpaBox** is an iOS app container for Android (`arm64-v8a`) that lets you import, manage, and launch decrypted `.ipa` apps directly from a native Android Material 3 launcher or Android Home Screen shortcuts (with the IpaBox badge and clean app name), without living inside a virtual iOS home screen.
 
 ---
 
 ## Features & Highlights
 
 ### App-Centric Container Experience
-- **Direct App Launch & Auto-Start**: Tapping an installed iOS app (or its Android Home Screen shortcut) automatically boots the container if in standby, launches the app directly, and returns to IpaBox when the app exits while keeping the container warm in the background for instant subsequent launches.
-- **Native App Management**: Browse installed iOS apps in an adaptive grid, inspect app versions and sandbox data sizes, clear per-app sandbox data, uninstall apps (removing both bundle and data containers and disabling pinned shortcuts), and pin Android Home Screen shortcuts with CgBI PNG decoding and `iOS` container badges.
-- **Built-in iOS Tools**: Optionally surface curated system utilities — **Settings, Safari, Files, Photos, Camera, Notes, Clock, Calculator, and Calendar** — on the home screen (can be toggled in Settings).
-- **In-App Controls**: Draggable floating right-edge handle inside running apps showing live FPS with one-tap **Home** (keeps container warm) and **Stop** (releases memory and flushes GPU pipeline cache) controls.
+- **Direct App Launch & Zero-Desktop-Leak Gating (`v0.10.0`)**: Tapping an installed iOS app (or its Android Home Screen shortcut) automatically boots the container if in standby, shows an Apple-style rounded-icon and activity-spinner launch overlay, enforces native `ASurfaceControl` reveal gating (`appRevealAllowed`) to prevent iOS Home Screen flash-through and stray touches during launch, and cleanly hands off the single active session when switching apps while keeping the container warm in the background.
+- **Multi-Task Slots & In-App Floating App Switcher (`v0.10.0`)**: Dedicated multi-document task slots (`Slot0`–`Slot7`) combined with a draggable right-edge floating control bar showing live FPS, **Home**, **Stop**, and a **Running Apps Switcher** strip whenever 2+ iOS apps are open (tap an icon to switch directly, long-press an inactive chip to close its slot — works reliably even on OEM launchers that collapse same-package Recents cards).
+- **Native IPA Management, Search & Themes**: Compact 4-column Material 3 launcher grid with instant search, **Light / Dark / Follow System** theme switching, per-app version and sandbox data inspection, clear data, full uninstall (removing bundle/data containers and disabling pinned shortcuts), Home Screen shortcuts (CgBI PNG decoding with the IpaBox badge), and optional built-in iOS tools (**Settings, Safari, Files, Photos, Camera, Notes, Clock, Calculator, and Calendar**).
+- **Container File Sharing (`DocumentsProvider`)**: Built-in per-app file manager for importing/exporting files between Android and iOS app sandboxes, plus an Android Storage Access Framework `DocumentsProvider` accessible from system file managers.
+- **In-App Updates & Safe System Reset (`v0.10.0`)**: Automatic and manual GitHub Release update checks (toggleable in Settings), container cache cleanup, and **Settings → Delete / Reinstall iOS system** to safely wipe iOS firmware, apps, and data and reclaim storage while preserving IpaBox settings and logs.
 
 ### Flexible App & Runtime Installation
 - **Local `.ipa` Import & Android Share Sheet**: Import decrypted `.ipa` archives from the launcher or open/share `.ipa` files directly into IpaBox from any Android file manager.
 - **URL / OTA (`itms-services://`) Installer**: Install apps via `itms-services://` manifest URLs or direct `.ipa` links, with optional trust for self-signed / LAN HTTPS certificates (no Android system CA installation required).
 - **Online Firmware Setup or Local IPSW**: Download the base runtime components during the first-run wizard or import a local iPhone IPSW directly, followed by a background first-boot initialization step that pre-builds the app registry.
 
-### GPU Acceleration & Hardware Integration
-- **Vulkan GPU Rendering**: Translates Metal to Vulkan (`reims-vgpu` + `metal2vulkan`) with dedicated fixes for **ARM Mali-G925 / MediaTek Dimensity 9400** (optional `VK_EXT_robustness2`, null descriptors, `R32Float` blend fallback, subpass shadow-copy fix) and automatic **Adreno 740 / Snapdragon Mesa Turnip** fallback (`TU_DEBUG=noubwc`).
-- **Smooth High-Refresh Display**: Supports 120 Hz rendering (`ASurfaceTransaction` frame-rate locking + `1s` idle VRR drop + Android 17 buffer release fences).
-- **Device Bridges**:
-  - **Camera2 Bridge**: Exposes Android front/back cameras to iOS via `ISP.mediacapture` + `CameraLink`.
-  - **Audio & Volume**: Bidirectional Android ↔ iOS volume sync and silent-idle audio suspension.
-  - **Navigation & System**: Android predictive-back swipe mapped to iOS back navigation, top status-bar swipe guard (so pulling down Android's status bar doesn't open iOS Control Center), side-edge gesture exclusion, automatic Android → iOS time zone sync, and persistent keep-alive foreground service.
+### GPU Acceleration, Input & Hardware Bridges
+Synced with upstream `tiann/iDroid` runtime (`72f59f75`) and merged PRs (`#1606`, `#1616`, `#1350`, `#1497`, `#1493`):
+- **Vulkan GPU Rendering**: Translates Metal to Vulkan (`reims-vgpu` + `metal2vulkan`) with native **ARM Mali-G925 / MediaTek Dimensity 9400** support (upstream `#541`, release-fence and texture fixes, optional `CA backdrop compute` toggle), automatic **Adreno / Snapdragon Mesa Turnip** fallback (`TU_DEBUG=noubwc`), and orphan `gpuhost` cleanup across app upgrades.
+- **High-Refresh Display, Touch Priority & Scroll Pacing**: Supports 120 Hz locking (`ASurfaceTransaction` frame-rate locking + ADPF frame pacing hints + `1s` idle VRR drop + Android 17 buffer release fences), prioritized touch/keyboard input framing (`PanelOutbox`, `#1606`), matched-rate flick retention (`ScrollPacing`, `#1616`), and Android `Enter` / `NumPad Enter` HID keyboard forwarding (`#1350`).
+- **Audio, Haptics & Sensors**: Full media and game audio playback, bidirectional Android ↔ iOS volume sync with silent-idle audio suspension, haptics/vibration bridge (`HapticLink`), Camera2 front/back bridge (`ISP.mediacapture` + `CameraLink`), and accelerometer/gyroscope motion sensors with axis alignment (`MotionSensors` / `MotionAxes`).
+- **Networking, Locale & Diagnostics**: Host IPv4 default route and DNS synchronization (`NetworkLink`), system locale/language injection (`Locales`), Android → iOS time zone sync, QoS and jetsam tuning, and one-tap diagnostic ZIP sharing with IPv4 route summaries (`NetworkSummary`, `#1497`).
+- **Navigation & System**: Android predictive-back swipe mapped to iOS back navigation, top status-bar swipe guard (preventing Android notification pulls from opening iOS Control Center), side-edge gesture exclusion, and optional persistent keep-alive foreground service.
 
 ### Developer Debug Bridge (Mac / PC)
 Enable **Developer Debug Bridge** in **Settings** inside any installed APK — no local source checkout required on the user's computer:
@@ -51,8 +54,15 @@ Enable **Developer Debug Bridge** in **Settings** inside any installed APK — n
 1. Install the latest `IpaBox` release APK on your Android device.
 2. Complete the guided **Setup Wizard** (Device Check → GPU Check → Background Process Limit → Runtime Firmware Setup → First-Boot Initialization).
 3. Tap **Import IPA** (or **Install from URL / OTA**) on the home screen to install a decrypted `.ipa`.
-4. Tap an app card to launch it directly, or tap **Pin to Home** to add it to your Android Home Screen.
+4. Tap an app card to launch it directly, or tap **Pin to Home** to add an Android Home Screen shortcut.
 5. When finished, tap **Stop Container** on the home screen (or inside the floating control bar) to free memory and flush the Vulkan shader cache.
+
+---
+
+## Community & Feedback
+
+- **QQ Group**: **`1078522768`** — also accessible directly in-app via **Settings → QQ Group** (one-tap jump into QQ, or automatic clipboard copy if QQ is not installed).
+- **Bug Reports**: When reporting issues on [GitHub Issues](https://github.com/wkbin/IpaBox/issues) or in the QQ group, please attach a diagnostic ZIP exported from **Settings → Share logs** (includes container, GPU host, setup logs, and IPv4 default route summary).
 
 ---
 
@@ -90,7 +100,7 @@ curl -X POST --data-binary @MyApp.ipa "http://127.0.0.1:8765/v1/install?launch=1
 ## Known Limitations
 
 - **Encrypted App Store IPAs**: FairPlay-encrypted `.ipa` binaries cannot run; apps must be decrypted first.
-- **Networking in Certain Apps**: `NSURLSession` / Safari networking is bridged via `idroid-dns`, whereas some third-party C/C++ SDKs that resolve hostnames outside system resolvers may hit upstream DNS/socket limitations (`tiann/iDroid#210`).
+- **Networking in Certain Apps**: Host IPv4 default route and DNS sync (`NetworkLink` + `idroid-dns`) is enabled for `NSURLSession` and Safari traffic, while some apps using custom C/C++ networking stacks or depending on missing upstream kernel hooks may still hit compatibility limitations.
 - **Firmware**: IpaBox contains no Apple firmware; required system files are prepared on-device from Apple's official servers or a user-supplied IPSW.
 
 ---
@@ -114,7 +124,7 @@ curl -X POST --data-binary @MyApp.ipa "http://127.0.0.1:8765/v1/install?launch=1
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/build-apk.ps1 -BuildType release
    ```
-   Output: `build/apk/IpaBox-v0.5.3-release.apk` (pass `-BuildType debug` for `IpaBox-v0.5.3-debug.apk`).
+   Output: `build/apk/IpaBox-v0.10.0-release.apk` (pass `-BuildType debug` for `IpaBox-v0.10.0-debug.apk`).
 3. **iOS Guest Daemon** (`arm64e`, macOS Xcode iOS SDK or WSL Clang + `ld64.lld`):
    ```bash
    bash scripts/build-daemon.sh
