@@ -66,7 +66,11 @@ final class GuestFiles {
 
     static void install(Context c, File root) {
         timeZone(root);
+        boolean cameraEnabled = ContainerSettings.isCameraEnabled(c);
         if (isUpToDate(c, root)) {
+            if (cameraEnabled && !new File(root, "System/Library/MediaCapture/ISP.mediacapture").isFile()) {
+                camera(c, root);
+            }
             return;
         }
         copy(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
@@ -74,7 +78,9 @@ final class GuestFiles {
         daemonJobs(c, root);
         shallowFramebuffer(root);
         registry(c, root);
-        camera(c, root);
+        if (cameraEnabled) {
+            camera(c, root);
+        }
         writeStamp(new File(Kernel.home(c), STAMP_FILE), installStamp(c));
     }
 

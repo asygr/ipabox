@@ -753,6 +753,119 @@ static inline bool adhoc_read_all(int fd, uint8_t* buf, size_t len) {
   return true;
 }
 
+static inline bool adhoc_thin64_needs_sign_fd(int fd, size_t fsize,
+                                              const struct AdhocSignInfo* info) {
+  uint8_t hdr_rest[28];
+  if (!adhoc_read_all(fd, hdr_rest, sizeof hdr_rest)) return true;
+
+  uint32_t cputype = adhoc_le32(hdr_rest + 0);
+  uint32_t filetype = adhoc_le32(hdr_rest + 8);
+  uint32_t ncmds = adhoc_le32(hdr_rest + 12);
+  uint32_t sizeofcmds = adhoc_le32(hdr_rest + 16);
+  if (cputype != ADHOC_CPU_TYPE_ARM64) return false;
+  if (filetype != ADHOC_MH_EXECUTE && filetype != ADHOC_MH_DYLIB &&
+      filetype != ADHOC_MH_DYLINKER && filetype != ADHOC_MH_BUNDLE) {
+    return false;
+  }
+  if ((uint64_t)sizeofcmds > (uint64_t)fsize - 32u || sizeofcmds > (16u << 20)) return true;
+
+  uint8_t* cmds = sizeofcmds ? (uint8_t*)adhoc_malloc(sizeofcmds) : NULL;
+  if (sizeofcmds && !cmds) return true;
+  if (sizeofcmds && !adhoc_read_all(fd, cmds, sizeofcmds)) {
+    adhoc_free(cmds);
+    return true;
+  }
+
+  bool cs_found = false;
+  uint32_t existing_cs_dataoff = 0;
+  uint32_t existing_cs_datasize = 0;
+  uint64_t off = 0;
+  for (uint32_t i = 0; i < ncmds; ++i) {
+    if (off + 8u > sizeofcmds) {
+      adhoc_free(cmds);
+      return true;
+    }
+    uint32_t cmd = adhoc_le32(cmds + off);
+    uint32_t cmdsize = adhoc_le32(cmds + off + 4);
+    if (cmdsize < 8u || (cmdsize & 3u) != 0 || off + cmdsize > sizeofcmds) {
+      adhoc_free(cmds);
+      return true;
+    }
+    if (cmd == ADHOC_LC_CODE_SIGNATURE) {
+      if (cmdsize < 16u) {
+        adhoc_free(cmds);
+        return true;
+      }
+      cs_found = true;
+      existing_cs_dataoff = adhoc_le32(cmds + off + 8);
+      existing_cs_datasize = adhoc_le32(cmds + off + 12);
+    }
+    off += cmdsize;
+  }
+  adhoc_free(cmds);
+  if (off != sizeofcmds) return true;
+  if (!cs_found || existing_cs_datasize == 0) return true;
+
+  if (!info || !info->ents_xml || info->ents_xml_len == 0 || !info->ents_der ||
+      info->ents_der_len == 0) {
+    return false;
+  }
+  if ((uint64_t)existing_cs_dataoff + existing_cs_datasize > fsize || existing_cs_datasize < 12u) {
+    return false;
+  }
+  if (adhoc_lseek(fd, (long)existing_cs_dataoff, ADHOC_SEEK_SET) != (long)existing_cs_dataoff) {
+    return true;
+  }
+  uint8_t sb_hdr[12];
+  if (!adhoc_read_all(fd, sb_hdr, sizeof sb_hdr)) return true;
+  if (adhoc_be32(sb_hdr) != ADHOC_CSMAGIC_EMBEDDED_SIGNATURE) return false;
+  uint32_t count = adhoc_be32(sb_hdr + 8);
+  if (count > 64u) return true;
+  if (12u + (uint64_t)count * 8u > existing_cs_datasize) return false;
+
+  uint8_t idx_buf[64u * 8u];
+  if (count > 0 && !adhoc_read_all(fd, idx_buf, (size_t)count * 8u)) return true;
+
+  bool is_adhoc = false;
+  bool has_kc_xml = false;
+  bool has_der = false;
+  for (uint32_t i = 0; i < count; ++i) {
+    uint32_t btype = adhoc_be32(idx_buf + (size_t)i * 8u);
+    uint32_t boff = adhoc_be32(idx_buf + (size_t)i * 8u + 4u);
+    if (boff + 8u > existing_cs_datasize) continue;
+    long abs_off = (long)existing_cs_dataoff + (long)boff;
+    if (adhoc_lseek(fd, abs_off, ADHOC_SEEK_SET) != abs_off) return true;
+    uint8_t bhdr[8];
+    if (!adhoc_read_all(fd, bhdr, sizeof bhdr)) return true;
+    uint32_t magic = adhoc_be32(bhdr);
+    uint32_t blen = adhoc_be32(bhdr + 4);
+    if (blen < 8u || boff + blen > existing_cs_datasize) continue;
+    if (btype == ADHOC_CSSLOT_CODEDIRECTORY && magic == ADHOC_CSMAGIC_CODEDIRECTORY &&
+        blen >= 16u) {
+      uint8_t cd_hdr[8];
+      if (!adhoc_read_all(fd, cd_hdr, sizeof cd_hdr)) return true;
+      is_adhoc = (adhoc_be32(cd_hdr + 4) & ADHOC_CS_ADHOC) != 0u;
+    } else if (magic == ADHOC_CSMAGIC_EMBEDDED_ENTITLEMENTS && blen > 8u && blen <= (1u << 20)) {
+      size_t plen = (size_t)(blen - 8u);
+      uint8_t* payload = (uint8_t*)adhoc_malloc(plen);
+      if (!payload) return true;
+      if (!adhoc_read_all(fd, payload, plen)) {
+        adhoc_free(payload);
+        return true;
+      }
+      if (adhoc_bytes_contains(payload, plen, "application-identifier") ||
+          adhoc_bytes_contains(payload, plen, "keychain-access-groups")) {
+        has_kc_xml = true;
+      }
+      adhoc_free(payload);
+    } else if (magic == ADHOC_CSMAGIC_EMBEDDED_DER_ENTITLEMENTS) {
+      has_der = true;
+    }
+  }
+  if (has_kc_xml && has_der) return false;
+  return is_adhoc;
+}
+
 static inline enum AdhocSignResult adhoc_sign_file_info(const char* path,
                                                         const struct AdhocSignInfo* info) {
   int fd = adhoc_open(path, ADHOC_O_RDONLY | ADHOC_O_NOFOLLOW | ADHOC_O_CLOEXEC);
@@ -769,13 +882,23 @@ static inline enum AdhocSignResult adhoc_sign_file_info(const char* path,
     adhoc_close(fd);
     return ADHOC_SIGN_SKIPPED;
   }
-  if (adhoc_le32(magic_bytes) != ADHOC_MH_MAGIC_64 &&
-      adhoc_be32(magic_bytes) != ADHOC_FAT_MAGIC_BE) {
+  bool is_thin64 = adhoc_le32(magic_bytes) == ADHOC_MH_MAGIC_64;
+  if (!is_thin64 && adhoc_be32(magic_bytes) != ADHOC_FAT_MAGIC_BE) {
     adhoc_close(fd);
     return ADHOC_SIGN_SKIPPED;
   }
 
   size_t fsize = (size_t)end_off;
+  if (is_thin64) {
+    if (!adhoc_thin64_needs_sign_fd(fd, fsize, info)) {
+      adhoc_close(fd);
+      return ADHOC_SIGN_SKIPPED;
+    }
+    if (adhoc_lseek(fd, 4, ADHOC_SEEK_SET) != 4) {
+      adhoc_close(fd);
+      return ADHOC_SIGN_ERROR;
+    }
+  }
   uint8_t* raw = (uint8_t*)adhoc_malloc(fsize);
   if (!raw) {
     adhoc_close(fd);

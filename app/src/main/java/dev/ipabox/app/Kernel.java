@@ -109,6 +109,7 @@ final class Kernel {
         }
         killAll();
         BatteryLink.start(c);
+        WifiLink.start(c);
         File home = home(c);
         List<String> extra = lines(new File(home, "ikernel.args"));
         List<String> decoders = takeDecoderOptions(extra);
@@ -135,6 +136,8 @@ final class Kernel {
         cmd.add(new File(home, "root").getPath());
         cmd.add("--battery-socket");
         cmd.add(BatteryLink.socketPath(c).getPath());
+        cmd.add("--wifi-socket");
+        cmd.add(WifiLink.socketPath(c).getPath());
         if (display != null && !extra.contains("--phone-display")) {
             cmd.add("--phone-display");
             cmd.add(display.spec());

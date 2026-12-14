@@ -492,12 +492,15 @@ static bool install_entry(const char* entry_name, char* display_buf, size_t disp
     if (s && s[0]) snprintf(display_buf, display_cap, "%s", s);
   }
 
+  void* exe_pool = objc_autoreleasePoolPush();
   void* exe_path_ns = msg1(app_ns, "stringByAppendingPathComponent:", exe_ns);
   const char* problem = executable_problem(exe_path_ns);
   if (problem) {
     snprintf(err_buf, err_cap, "%s", problem);
+    objc_autoreleasePoolPop(exe_pool);
     return false;
   }
+  objc_autoreleasePoolPop(exe_pool);
 
   const char* app_cpath = ns_fs_path(app_ns);
   if (app_cpath) chmod(app_cpath, 0755);

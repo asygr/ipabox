@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.text.format.Formatter
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -83,9 +84,11 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Podcasts
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ShoppingBag
 import androidx.compose.material.icons.outlined.ShowChart
 import androidx.compose.material.icons.outlined.Straighten
@@ -147,7 +150,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * iOS app container manager built with Jetpack Compose Material 3:
@@ -244,7 +249,7 @@ class LauncherActivity : ComponentActivity() {
                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                 refreshSignal.intValue++
             }
-            for (delayMs in longArrayOf(2000L, 3000L, 5000L)) {
+            for (delayMs in longArrayOf(2000L, 3000L, 5000L, 5000L, 8000L)) {
                 try {
                     Thread.sleep(delayMs)
                 } catch (_: InterruptedException) {
@@ -354,6 +359,14 @@ private data class LauncherSnapshot(
     val unpinnedUserApps: Set<String> = emptySet(),
 )
 
+private data class IpaExportProgress(
+    val appName: String,
+    val doneBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val currentEntry: String = "",
+    val cancelFlag: AtomicBoolean = AtomicBoolean(false),
+)
+
 private fun launchIosApp(context: Context, bundleId: String, displayName: String) {
     if (!ContainerBridge.hasDirectLaunchDaemon(context)) {
         Toast.makeText(
@@ -388,6 +401,9 @@ private fun LauncherScreen(
     var selectedAppMenu by remember { mutableStateOf<AppRegistry.AppInfo?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var pendingConfirm by remember { mutableStateOf<Pair<AppRegistry.AppInfo, AppConfirmAction>?>(null) }
+    var exportChoiceTarget by remember { mutableStateOf<AppRegistry.AppInfo?>(null) }
+    var pendingSaveTarget by remember { mutableStateOf<AppRegistry.AppInfo?>(null) }
+    var exportProgress by remember { mutableStateOf<IpaExportProgress?>(null) }
     var showManagePinnedDialog by remember { mutableStateOf(false) }
     var showOtaDialog by remember { mutableStateOf(false) }
     var otaInitialUrl by remember { mutableStateOf("") }
@@ -521,6 +537,69 @@ private fun LauncherScreen(
         lastShortcutSig = (nextTop + nextRest).joinToString("|") { "${it.bundleId}=${it.displayName}" }
         scope.launch(Dispatchers.IO) {
             HomeShortcuts.syncShortcuts(appContext, nextTop, nextRest)
+        }
+    }
+
+    fun runIpaExport(
+        app: AppRegistry.AppInfo,
+        work: (IpaExporter.ProgressListener, AtomicBoolean) -> Pair<File?, Long>,
+    ) {
+        if (exportProgress != null) return
+        val cancelFlag = AtomicBoolean(false)
+        exportProgress = IpaExportProgress(appName = app.displayName, cancelFlag = cancelFlag)
+        val listener = IpaExporter.ProgressListener { done, total, entry ->
+            if (cancelFlag.get()) return@ProgressListener
+            activity.runOnUiThread {
+                val cur = exportProgress
+                if (cur != null && cur.cancelFlag === cancelFlag && !cancelFlag.get()) {
+                    exportProgress = cur.copy(doneBytes = done, totalBytes = total, currentEntry = entry)
+                }
+            }
+        }
+        scope.launch(Dispatchers.IO) {
+            try {
+                val (shareFile, sizeBytes) = work(listener, cancelFlag)
+                withContext(Dispatchers.Main) {
+                    exportProgress = null
+                    if (shareFile != null) {
+                        IpaExporter.shareExportedFile(activity, shareFile)
+                    } else {
+                        val sizeText = Formatter.formatShortFileSize(context, sizeBytes.coerceAtLeast(0L))
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.app_export_saved_done, IpaExporter.suggestedFileName(app), sizeText),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+            } catch (_: UnixZipWriter.CancelledException) {
+                withContext(Dispatchers.Main) {
+                    exportProgress = null
+                    Toast.makeText(context, R.string.app_export_cancelled, Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    exportProgress = null
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.app_export_failed, e.message ?: e.javaClass.simpleName),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+        }
+    }
+
+    val saveIpaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        val target = pendingSaveTarget
+        pendingSaveTarget = null
+        if (uri == null || target == null) return@rememberLauncherForActivityResult
+        runIpaExport(target) { listener, cancelFlag ->
+            IpaExporter.exportToUri(appContext, target, uri, listener, cancelFlag)
+            val docSize = context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: 0L
+            null to docSize
         }
     }
 
@@ -874,6 +953,23 @@ private fun LauncherScreen(
                             Text(stringResource(R.string.app_manage_files))
                         }
                     }
+                    if (!app.system) {
+                        FilledTonalButton(
+                            onClick = {
+                                selectedAppMenu = null
+                                exportChoiceTarget = app
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Share,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.app_export_ipa))
+                        }
+                    }
                     OutlinedButton(
                         onClick = {
                             selectedAppMenu = null
@@ -962,6 +1058,123 @@ private fun LauncherScreen(
             },
             dismissButton = {
                 TextButton(onClick = { pendingConfirm = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
+    exportChoiceTarget?.let { app ->
+        AlertDialog(
+            onDismissRequest = { exportChoiceTarget = null },
+            title = { Text(stringResource(R.string.app_export_dialog_title, app.displayName)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = stringResource(R.string.app_export_dialog_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(
+                        onClick = {
+                            exportChoiceTarget = null
+                            runIpaExport(app) { listener, cancelFlag ->
+                                val file = IpaExporter.exportForShare(appContext, app, listener, cancelFlag)
+                                file to file.length()
+                            }
+                        },
+                        enabled = exportProgress == null,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Share,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.app_export_share))
+                            Text(
+                                text = stringResource(R.string.app_export_share_detail),
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            exportChoiceTarget = null
+                            pendingSaveTarget = app
+                            saveIpaLauncher.launch(IpaExporter.suggestedFileName(app))
+                        },
+                        enabled = exportProgress == null,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.SaveAlt,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.app_export_save))
+                            Text(
+                                text = stringResource(R.string.app_export_save_detail),
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { exportChoiceTarget = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
+    exportProgress?.let { prog ->
+        val total = prog.totalBytes
+        val done = prog.doneBytes.coerceIn(0L, total.coerceAtLeast(0L))
+        val fraction = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+        AlertDialog(
+            onDismissRequest = { prog.cancelFlag.set(true) },
+            title = { Text(stringResource(R.string.app_exporting_title, prog.appName)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (total > 0L) {
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        val doneText = Formatter.formatShortFileSize(context, done)
+                        val totalText = Formatter.formatShortFileSize(context, total)
+                        Text(
+                            text = "$doneText / $totalText (${(fraction * 100).toInt()}%)",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Text(
+                            text = stringResource(R.string.app_exporting_scanning),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    if (prog.currentEntry.isNotEmpty()) {
+                        Text(
+                            text = prog.currentEntry,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { prog.cancelFlag.set(true) }) {
                     Text(stringResource(R.string.cancel))
                 }
             },

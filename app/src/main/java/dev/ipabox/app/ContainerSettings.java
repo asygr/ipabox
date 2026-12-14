@@ -24,6 +24,7 @@ public final class ContainerSettings {
     private static final String KEY_HZ = "high_refresh_enabled";
     private static final String KEY_DISABLE_BACKDROP = "disable_backdrop_compute";
     private static final String KEY_HW_VIDEO_DECODE = "hw_video_decode_enabled";
+    private static final String KEY_CAMERA = "iphone_camera_enabled";
     private static final String KEY_DEV_BRIDGE = "dev_bridge_enabled";
     private static final String KEY_DEV_LAN = "dev_bridge_lan";
     private static final String KEY_DEV_TOKEN = "dev_bridge_token";
@@ -73,6 +74,14 @@ public final class ContainerSettings {
 
     static void setHwVideoDecodeEnabled(Context c, boolean enabled) {
         prefs(c).edit().putBoolean(KEY_HW_VIDEO_DECODE, enabled).apply();
+    }
+
+    static boolean isCameraEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_CAMERA, true);
+    }
+
+    static void setCameraEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean(KEY_CAMERA, enabled).apply();
     }
 
     static boolean isDevBridgeEnabled(Context c) {

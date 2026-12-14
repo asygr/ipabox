@@ -218,6 +218,8 @@
     <string name="settings_backdrop_disable_detail">大幅降低移动端 GPU 上的半透明毛玻璃 compute 卡顿风暴</string>
     <string name="settings_hw_video_decode">硬件视频解码（H.264 / HEVC）</string>
     <string name="settings_hw_video_decode_detail">实验性：通过 Android MediaCodec 硬解 AVPlayer 视频</string>
+    <string name="settings_camera">iPhone 相机</string>
+    <string name="settings_camera_detail">不使用相机时可关闭此功能，减少内存和 GPU 占用。下次启动容器时生效。</string>
     <string name="settings_logs">分享诊断日志</string>
     <string name="settings_logs_detail">打包容器、GPU Host 与启动日志为 ZIP 文件</string>
     <string name="logs_collecting">正在收集日志…</string>
@@ -299,6 +301,7 @@
     <string name="direct_launch_failed">直启 %1$s 失败（%2$s），可在容器内手动打开。</string>
     <string name="app_exited_unexpectedly">%1$s 已意外退出。</string>
     <string name="app_crashed_on_launch">%1$s 启动时闪退，可在「设置 → 分享诊断日志」中查看原因。</string>
+    <string name="app_launch_timed_out">%1$s 启动等待超时，可能仍在后台初始化，请稍后重试。</string>
     <string name="section_system_tools">常用 iOS 系统工具</string>
     <string name="settings_show_system_tools">在主页底部显示所有 iOS 应用</string>
     <string name="settings_show_system_tools_detail">在置顶应用下方列出系统内置与容器内的全部 iOS 应用，支持长按置顶显示</string>
@@ -368,6 +371,18 @@
     <string name="files_title">容器文件</string>
     <string name="files_provider_summary">iOS 容器与各应用沙盒文档</string>
     <string name="app_manage_files">文件管理（导入 / 导出）</string>
+    <string name="app_export_ipa">导出 IPA（分享 / 保存）</string>
+    <string name="app_export_dialog_title">导出 %1$s</string>
+    <string name="app_export_dialog_desc">仅打包应用本体（Payload/*.app），不包含你的账号与存档数据。</string>
+    <string name="app_export_share">分享给好友或其他应用</string>
+    <string name="app_export_share_detail">打包为 .ipa 并调起系统分享面板</string>
+    <string name="app_export_save">保存到手机本地</string>
+    <string name="app_export_save_detail">选择文件夹直接导出 .ipa 文件</string>
+    <string name="app_exporting_title">正在导出 %1$s…</string>
+    <string name="app_exporting_scanning">正在扫描应用文件…</string>
+    <string name="app_export_saved_done">已导出 %1$s（%2$s）</string>
+    <string name="app_export_cancelled">已取消导出</string>
+    <string name="app_export_failed">导出失败：%1$s</string>
     <string name="files_space_on_iphone">我的 iPhone（系统「文件」）</string>
     <string name="files_space_downloads">容器下载目录</string>
     <string name="files_space_dcim">相册胶卷（DCIM）</string>

@@ -6,6 +6,7 @@
 // IpaBox Android panel display link (dev.ipabox.app.DisplayLink): receives zero-copy
 // AHardwareBuffers from gpu-host and presents them on an ASurfaceControl layer with
 // Android 12+ frame-rate locking, single-thread ADPF, and scroll pacing.
+#include <android/data_space.h>
 #include <android/hardware_buffer.h>
 #include <android/log.h>
 #include <android/native_window_jni.h>
@@ -437,6 +438,7 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
       ASurfaceTransaction_setOnComplete(t, shown, on_complete);
     }
     ASurfaceTransaction_setBufferTransparency(t, g_layer->control, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
+    ASurfaceTransaction_setBufferDataSpace(t, g_layer->control, ADATASPACE_SRGB);
     ARect source = {0, 0, (int32_t)width, (int32_t)height};
     ARect dest = {g_left, g_top, g_left + g_width, g_top + g_height};
     if (g_width > 0 && g_height > 0)

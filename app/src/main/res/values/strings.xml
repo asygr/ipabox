@@ -218,6 +218,8 @@
     <string name="settings_backdrop_disable_detail">Reduces compute dispatch storms and frame spikes on Mali/mobile GPUs</string>
     <string name="settings_hw_video_decode">Hardware video decoding (H.264 / HEVC)</string>
     <string name="settings_hw_video_decode_detail">Experimental: decode AVPlayer video with Android MediaCodec</string>
+    <string name="settings_camera">iPhone camera</string>
+    <string name="settings_camera_detail">Turn off to reduce memory and GPU use when you don’t need the camera. Takes effect on next container restart.</string>
     <string name="settings_logs">Share logs</string>
     <string name="settings_logs_detail">Container, GPU host and setup logs in a ZIP archive</string>
     <string name="logs_collecting">Collecting logs…</string>
@@ -299,6 +301,7 @@
     <string name="direct_launch_failed">Direct launch failed for %1$s (%2$s). You can open it manually inside the container.</string>
     <string name="app_exited_unexpectedly">%1$s exited unexpectedly.</string>
     <string name="app_crashed_on_launch">%1$s closed during launch. Check Settings → Share logs for details.</string>
+    <string name="app_launch_timed_out">%1$s took too long to enter foreground. Please try again in a moment.</string>
     <string name="section_system_tools">Built-in iOS Tools</string>
     <string name="settings_show_system_tools">Show all iOS apps at bottom</string>
     <string name="settings_show_system_tools_detail">List built-in and system iOS apps below pinned apps so you can launch or pin them to the top</string>
@@ -368,6 +371,18 @@
     <string name="files_title">Container Files</string>
     <string name="files_provider_summary">iOS container &amp; app Documents</string>
     <string name="app_manage_files">Manage Files (Documents)</string>
+    <string name="app_export_ipa">Export IPA (Share / Save)</string>
+    <string name="app_export_dialog_title">Export %1$s</string>
+    <string name="app_export_dialog_desc">Packages only the app bundle (Payload/*.app); your account and app data are excluded.</string>
+    <string name="app_export_share">Share with another app</string>
+    <string name="app_export_share_detail">Pack as .ipa and open the system share sheet</string>
+    <string name="app_export_save">Save to device storage</string>
+    <string name="app_export_save_detail">Pick a folder to save the .ipa file</string>
+    <string name="app_exporting_title">Exporting %1$s…</string>
+    <string name="app_exporting_scanning">Scanning app bundle…</string>
+    <string name="app_export_saved_done">Exported %1$s (%2$s)</string>
+    <string name="app_export_cancelled">Export cancelled</string>
+    <string name="app_export_failed">Export failed: %1$s</string>
     <string name="files_space_on_iphone">On My iPhone (Files.app)</string>
     <string name="files_space_downloads">Container Downloads</string>
     <string name="files_space_dcim">Camera Roll (DCIM)</string>

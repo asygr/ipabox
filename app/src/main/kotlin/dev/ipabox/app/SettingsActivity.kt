@@ -86,6 +86,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import androidx.core.net.toUri
 
 /**
  * Container settings, graphics/performance toggles, diagnostics ZIP export,
@@ -252,6 +253,9 @@ private fun SettingsScreen(
                     }
                     var hwVideoDecode by remember {
                         mutableStateOf(ContainerSettings.isHwVideoDecodeEnabled(context))
+                    }
+                    var cameraEnabled by remember {
+                        mutableStateOf(ContainerSettings.isCameraEnabled(context))
                     }
                     var floatingBar by remember {
                         mutableStateOf(ContainerSettings.isFloatingBarEnabled(context))
@@ -526,6 +530,16 @@ private fun SettingsScreen(
                             onCheckedChange = {
                                 hwVideoDecode = it
                                 ContainerSettings.setHwVideoDecodeEnabled(context, it)
+                            },
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                        SettingsSwitchRow(
+                            title = stringResource(R.string.settings_camera),
+                            detail = stringResource(R.string.settings_camera_detail),
+                            checked = cameraEnabled,
+                            onCheckedChange = {
+                                cameraEnabled = it
+                                ContainerSettings.setCameraEnabled(context, it)
                             },
                         )
                         HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
@@ -1047,9 +1061,8 @@ private fun readAsset(context: Context, name: String): String {
 private const val QQ_GROUP_NUMBER = "1078522768"
 
 private fun openQqGroup(context: Context) {
-    val uri = Uri.parse(
-        "mqqapi://card/show_pslcard?src_type=internal&version=1&card_type=group&uin=$QQ_GROUP_NUMBER"
-    )
+    val uri =
+        "mqqapi://card/show_pslcard?src_type=internal&version=1&card_type=group&uin=$QQ_GROUP_NUMBER".toUri()
     val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     try {
         context.startActivity(intent)
@@ -1065,5 +1078,5 @@ private fun openQqGroup(context: Context) {
 }
 
 private fun openUrl(context: Context, url: String) {
-    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
 }

@@ -236,12 +236,11 @@ final class GpuHost {
     private static List<String> options(Context c, File home) {
         List<String> o = new ArrayList<>();
         Collections.addAll(o, "--gpu", SOCKET);
-        // cameracaptured is off the GPU only with no ISP provider: with one, its Metal
-        // device is what preview draws through, and excluding it crash-loops the daemon
-        // ('Output can't be nil'). The retry cost of its refused pipelines is handled host-side,
-        // where upstream gpu-host caches refused pipeline creates instead of re-translating them.
+        // cameracaptured is off the GPU when disabled or without an ISP provider; ikernel's
+        // IOKit (#1695) omits the synthetic camera so cameracaptured does not crash-loop.
         File cameraProvider = new File(home, "root/System/Library/MediaCapture/ISP.mediacapture");
-        if (!cameraProvider.isFile()) {
+        boolean capture = ContainerSettings.isCameraEnabled(c) && cameraProvider.isFile();
+        if (!capture) {
             Collections.addAll(o, "--gpu-not", "cameracaptured");
         }
         Collections.addAll(o,

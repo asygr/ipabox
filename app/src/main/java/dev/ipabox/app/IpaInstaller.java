@@ -18,6 +18,7 @@ import android.util.Log;
 import android.widget.Toast;
 
 import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileDescriptor;
 import java.io.FileOutputStream;
@@ -26,12 +27,16 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.text.Normalizer;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Enumeration;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -242,7 +247,10 @@ final class IpaInstaller {
     private static int tryUnpackWithCharset(Context c, File ipaFile, File to, Charset charset) throws IOException {
         boolean any = false, payload = false;
         if (!to.isDirectory() && !to.mkdirs()) throw new IOException("cannot make " + to);
-        String canonTo = to.getCanonicalPath();
+        File canonToDir = to.getCanonicalFile();
+        String canonTo = canonToDir.getPath();
+        Path canonToPath = canonToDir.toPath();
+        Set<String> symlinks = UnixZipWriter.readSymlinkEntries(ipaFile, charset);
         byte[] buf = new byte[1 << 16];
         try (ZipFile zip = new ZipFile(ipaFile, charset)) {
             long needed = 0;
@@ -261,21 +269,59 @@ final class IpaInstaller {
                 any = true;
                 String normalized = payloadPath(e);
                 if (normalized == null) continue;
+                File f = new File(canonToDir, normalized);
+                Path destLex = f.toPath().normalize();
+                if (!destLex.startsWith(canonToPath) || destLex.equals(canonToPath)) continue;
                 payload = true;
-                File f = new File(to, normalized);
-                if (!f.getCanonicalPath().startsWith(canonTo + File.separator)) continue;
                 if (e.isDirectory()) {
+                    if (!f.getCanonicalPath().startsWith(canonTo + File.separator)) continue;
                     f.mkdirs();
                     continue;
                 }
                 File parent = f.getParentFile();
-                if (parent != null) parent.mkdirs();
+                if (parent != null) {
+                    parent.mkdirs();
+                    String parentCanon = parent.getCanonicalPath();
+                    if (!parentCanon.equals(canonTo) && !parentCanon.startsWith(canonTo + File.separator)) continue;
+                }
+                if (symlinks.contains(e.getName())) {
+                    String linkTarget = readSymlinkTarget(zip, e);
+                    Path linkParent = destLex.getParent();
+                    if (linkTarget == null || linkTarget.isEmpty() || linkTarget.indexOf('\0') >= 0
+                            || linkTarget.startsWith("/") || linkParent == null
+                            || !linkParent.resolve(linkTarget).normalize().startsWith(canonToPath)) {
+                        continue;
+                    }
+                    if (Files.isSymbolicLink(f.toPath()) || f.isFile()) f.delete();
+                    try {
+                        Os.symlink(linkTarget, f.getPath());
+                    } catch (ErrnoException err) {
+                        throw new IOException("Cannot create symlink " + f.getName() + ": " + err.getMessage(), err);
+                    }
+                    continue;
+                }
+                if (!f.getCanonicalPath().startsWith(canonTo + File.separator)) continue;
+                if (Files.isSymbolicLink(f.toPath())) f.delete();
                 try (InputStream in = zip.getInputStream(e); OutputStream out = new FileOutputStream(f)) {
                     for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
                 }
             }
         }
         return !any ? -1 : payload ? 0 : 1;
+    }
+
+    private static String readSymlinkTarget(ZipFile zip, ZipEntry e) throws IOException {
+        try (InputStream in = zip.getInputStream(e)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream(128);
+            byte[] b = new byte[512];
+            int total = 0;
+            for (int n; (n = in.read(b)) > 0; ) {
+                total += n;
+                if (total > 4096) return null;
+                out.write(b, 0, n);
+            }
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        }
     }
 
     private static long size(Context c, Uri u) {
@@ -306,8 +352,10 @@ final class IpaInstaller {
     }
 
     private static void deleteAll(File f) {
-        File[] children = f.listFiles();
-        if (children != null) for (File ch : children) deleteAll(ch);
+        if (!Files.isSymbolicLink(f.toPath())) {
+            File[] children = f.listFiles();
+            if (children != null) for (File ch : children) deleteAll(ch);
+        }
         f.delete();
     }
 }
