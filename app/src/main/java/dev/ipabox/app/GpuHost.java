@@ -4,7 +4,6 @@ package dev.ipabox.app;
 
 import android.content.Context;
 import android.hardware.display.DisplayManager;
-import android.provider.Settings;
 import android.util.Log;
 import android.view.Display;
 
@@ -19,10 +18,7 @@ import java.io.RandomAccessFile;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.Enumeration;
 import java.util.List;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipFile;
 
 /**
  * Hardware Vulkan GPU host launcher (libgpuhost.so + libreims_vgpu.so + libreims_vgpu_compile.so)
@@ -232,11 +228,14 @@ final class GpuHost {
     private static List<String> options(Context c, File home) {
         List<String> o = new ArrayList<>();
         Collections.addAll(o, "--gpu", SOCKET);
-        // Not cameracaptured, ISP provider or not: it creates compute and render pipelines
-        // the runtime refuses (StyleEngine's argument-buffer textures, a YCbCr transform's
-        // format) and retries the creation hundreds of times a second, each attempt a full
-        // translation in gpu-host.
-        Collections.addAll(o, "--gpu-not", "cameracaptured");
+        // cameracaptured is off the GPU only with no ISP provider: with one, its Metal
+        // device is what preview draws through, and excluding it crash-loops the daemon
+        // ('Output can't be nil'). The retry cost of its refused pipelines is handled host-side,
+        // where upstream gpu-host caches refused pipeline creates instead of re-translating them.
+        File cameraProvider = new File(home, "root/System/Library/MediaCapture/ISP.mediacapture");
+        if (!cameraProvider.isFile()) {
+            Collections.addAll(o, "--gpu-not", "cameracaptured");
+        }
         Collections.addAll(o,
                 "--guest-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
                 "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1",
@@ -246,15 +245,13 @@ final class GpuHost {
             Collections.addAll(o, "--guest-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
         }
         if (ContainerSettings.isHighRefreshEnabled(c)) {
-            // Pace iOS at the rate the system allows (respecting peak_refresh_rate and battery saver)
-            // rather than exceeding it with the highest advertised mode.
+            // Sample at boot ignoring low_power so battery saver doesn't latch the guest at 60 Hz
+            // for the entire session; PanelView caps at 60 Hz dynamically while saver is active.
             float allowed = 0;
             DisplayManager dm = c.getSystemService(DisplayManager.class);
             Display d = dm != null ? dm.getDisplay(Display.DEFAULT_DISPLAY) : null;
             if (d != null) {
-                float peak = Settings.System.getFloat(c.getContentResolver(), "peak_refresh_rate", 0);
-                if (Settings.Global.getInt(c.getContentResolver(), "low_power", 0) != 0)
-                    peak = Math.min(peak == 0 ? 60 : peak, 60);
+                float peak = android.provider.Settings.System.getFloat(c.getContentResolver(), "peak_refresh_rate", 0);
                 Display.Mode cur = d.getMode();
                 float active = cur != null ? cur.getRefreshRate() : 60f;
                 for (Display.Mode m : d.getSupportedModes()) {
@@ -280,24 +277,7 @@ final class GpuHost {
                 if (expected.equals(saved)) return;
             } catch (IOException ignored) { }
         }
-        try (ZipFile apk = new ZipFile(c.getApplicationInfo().sourceDir)) {
-            for (Enumeration<? extends ZipEntry> all = apk.entries(); all.hasMoreElements(); ) {
-                ZipEntry e = all.nextElement();
-                if (e.isDirectory() || !e.getName().startsWith(BUNDLE)) continue;
-                File f = new File(to, e.getName().substring(BUNDLE.length()));
-                if (!f.getCanonicalPath().startsWith(to.getCanonicalPath() + File.separator)) continue;
-                f.getParentFile().mkdirs();
-                try (InputStream in = apk.getInputStream(e)) {
-                    byte[] bytes = readAll(in);
-                    if (f.exists() && f.length() == bytes.length && Arrays.equals(bytes, readAll(f))) continue;
-                    File fresh = new File(f.getPath() + ".new");
-                    try (OutputStream out = new FileOutputStream(fresh)) {
-                        out.write(bytes);
-                    }
-                    if (!fresh.renameTo(f)) throw new IOException("cannot put " + f + " in place");
-                }
-            }
-        }
+        BundleAssets.install(new File(c.getApplicationInfo().sourceDir), BUNDLE, to, false, GuestFiles::chmod);
         try {
             File fresh = new File(stampFile.getPath() + ".new");
             try (OutputStream out = new FileOutputStream(fresh)) {

@@ -36,8 +36,8 @@ android {
         applicationId = "dev.ipabox.app"
         minSdk = 26
         targetSdk = 33
-        versionCode = 36
-        versionName = "0.9.0"
+        versionCode = 37
+        versionName = "0.10.0"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -93,9 +93,9 @@ android {
 }
 
 val upstreamApkProp = providers.gradleProperty("ipabox.upstreamApk")
-    .orElse(rootProject.layout.projectDirectory.file("build/upstream/iDroid-e86ae74a-custom.apk").asFile.absolutePath)
+    .orElse(rootProject.layout.projectDirectory.file("build/upstream/iDroid-72f59f75.apk").asFile.absolutePath)
 val gpuNativeDirProp = providers.gradleProperty("ipabox.gpuNativeDir")
-    .orElse(rootProject.layout.projectDirectory.dir("build/gpu-native-v083").asFile.absolutePath)
+    .orElse("")
 val ipaboxNativeDirProp = providers.gradleProperty("ipabox.nativeDir")
     .orElse(rootProject.layout.projectDirectory.dir("build/native").asFile.absolutePath)
 val daemonBinProp = providers.gradleProperty("ipabox.daemonBin")
@@ -105,7 +105,9 @@ val cliToolFile = rootProject.layout.projectDirectory.file("tools/ipabox-dev")
 
 val stageRuntimeBinaries = tasks.register("stageRuntimeBinaries") {
     inputs.file(upstreamApkProp)
-    inputs.dir(gpuNativeDirProp)
+    inputs.files(gpuNativeDirProp.map { dir ->
+        if (dir.isBlank()) files() else fileTree(dir)
+    })
     inputs.dir(ipaboxNativeDirProp)
     // A local build may use the upstream daemon. Track additions and removals too.
     inputs.files(daemonBinProp)
@@ -119,14 +121,15 @@ val stageRuntimeBinaries = tasks.register("stageRuntimeBinaries") {
 
     doLast {
         val upstreamApk = File(upstreamApkProp.get())
-        val gpuNativeDir = File(gpuNativeDirProp.get())
+        val gpuNativePath = gpuNativeDirProp.get()
+        val gpuNativeDir = if (gpuNativePath.isBlank()) null else File(gpuNativePath)
         val ipaboxNativeDir = File(ipaboxNativeDirProp.get())
         val daemonBin = File(daemonBinProp.get())
 
         if (!upstreamApk.isFile) {
             throw GradleException("Missing ipabox.upstreamApk: ${upstreamApk.absolutePath}")
         }
-        if (!gpuNativeDir.isDirectory) {
+        if (gpuNativeDir != null && !gpuNativeDir.isDirectory) {
             throw GradleException("Missing ipabox.gpuNativeDir: ${gpuNativeDir.absolutePath}")
         }
         if (!ipaboxNativeDir.isDirectory) {
@@ -140,12 +143,22 @@ val stageRuntimeBinaries = tasks.register("stageRuntimeBinaries") {
         val upstreamLibs = setOf(
             "libikernel.so",
             "libfwprep.so",
+            "libgpuhost.so",
+            "libreims_vgpu.so",
+            "libreims_vgpu_compile.so",
             "libvulkan_freedreno.so",
             "libidroid_vulkan.so",
             "libhook_impl.so",
             "libmain_hook.so",
             "libfile_redirect_hook.so",
             "libgsl_alloc_hook.so",
+        )
+        val skippedAssetPrefixes = listOf(
+            "audio-mac/",
+            "daemons-mac/",
+            "gpu-mac/",
+            "gpu-watch/",
+            "clip/",
         )
         val assetCanon = assetsRoot.canonicalPath + File.separator
         ZipFile(upstreamApk).use { zip ->
@@ -165,7 +178,7 @@ val stageRuntimeBinaries = tasks.register("stageRuntimeBinaries") {
                     }
                     name.startsWith("assets/") -> {
                         val rel = name.removePrefix("assets/")
-                        if (rel.isNotEmpty()) {
+                        if (rel.isNotEmpty() && skippedAssetPrefixes.none { rel.startsWith(it) }) {
                             val target = File(assetsRoot, rel)
                             if (!target.canonicalPath.startsWith(assetCanon)) {
                                 throw GradleException("Unsafe zip entry: $name")
@@ -186,10 +199,12 @@ val stageRuntimeBinaries = tasks.register("stageRuntimeBinaries") {
             src.copyTo(File(jniArm64, lib), overwrite = true)
         }
 
-        listOf("libgpuhost.so", "libreims_vgpu.so", "libreims_vgpu_compile.so").forEach { lib ->
-            val src = File(gpuNativeDir, lib)
-            if (!src.isFile) throw GradleException("Missing GPU native lib: ${src.absolutePath}")
-            src.copyTo(File(jniArm64, lib), overwrite = true)
+        if (gpuNativeDir != null) {
+            listOf("libgpuhost.so", "libreims_vgpu.so", "libreims_vgpu_compile.so").forEach { lib ->
+                val src = File(gpuNativeDir, lib)
+                if (!src.isFile) throw GradleException("Missing GPU native lib: ${src.absolutePath}")
+                src.copyTo(File(jniArm64, lib), overwrite = true)
+            }
         }
 
         if (!licenseSrc.isFile) {

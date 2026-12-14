@@ -62,6 +62,10 @@ final class Setup {
         prefs(c).edit().remove(SAVED_STEP).apply();
     }
 
+    static void clearDone(Context c) {
+        prefs(c).edit().remove(DONE).remove(SAVED_STEP).apply();
+    }
+
     static boolean firstBoot(Context c) {
         return !new File(Kernel.home(c), "root/private/var/mobile/Library/SpringBoard/IconState.plist").exists();
     }

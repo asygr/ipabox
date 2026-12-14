@@ -37,6 +37,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -52,6 +54,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -81,6 +84,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.IOException
 
 /**
@@ -238,6 +242,9 @@ private fun SettingsScreen(
                     var autoPrewarm by remember { mutableStateOf(ContainerSettings.isAutoPrewarmEnabled(context)) }
                     var showSystemTools by remember { mutableStateOf(ContainerSettings.isShowSystemToolsEnabled(context)) }
                     var storageStats by remember { mutableStateOf<AppRegistry.StorageStats?>(null) }
+                    var showDeleteSystemConfirm by remember { mutableStateOf(false) }
+                    var deletingSystem by remember { mutableStateOf(false) }
+                    var deleteSystemWasRunning by remember { mutableStateOf(false) }
                     var gpuEnabled by remember { mutableStateOf(ContainerSettings.isGpuEnabled(context)) }
                     var hzEnabled by remember { mutableStateOf(ContainerSettings.isHighRefreshEnabled(context)) }
                     var disableBackdrop by remember {
@@ -422,6 +429,40 @@ private fun SettingsScreen(
                                         ).show()
                                     }
                                 }
+                            },
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                        SettingsClickRow(
+                            title = stringResource(R.string.settings_delete_system),
+                            detail = if (deletingSystem) {
+                                stringResource(R.string.settings_delete_system_deleting)
+                            } else {
+                                stringResource(R.string.settings_delete_system_detail)
+                            },
+                            onClick = {
+                                if (deletingSystem) return@SettingsClickRow
+                                if (DownloadService.running() || DownloadService.installing()) {
+                                    Toast.makeText(
+                                        context,
+                                        R.string.settings_delete_system_busy,
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                    return@SettingsClickRow
+                                }
+                                val home = Kernel.home(appContext)
+                                val hasSystem = Kernel.hasFirmware(appContext) ||
+                                    File(home, "root").exists() ||
+                                    File(home, "firmware").exists()
+                                if (!hasSystem) {
+                                    Toast.makeText(
+                                        context,
+                                        R.string.settings_delete_system_not_installed,
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                    return@SettingsClickRow
+                                }
+                                deleteSystemWasRunning = Kernel.isRunning(appContext)
+                                showDeleteSystemConfirm = true
                             },
                         )
                         HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
@@ -710,6 +751,12 @@ private fun SettingsScreen(
                         )
                         HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
                         SettingsClickRow(
+                            title = stringResource(R.string.settings_qq_group),
+                            detail = stringResource(R.string.settings_qq_group_detail),
+                            onClick = { openQqGroup(context) },
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                        SettingsClickRow(
                             title = stringResource(R.string.settings_about),
                             detail = stringResource(R.string.settings_version, version),
                             onClick = { onNavigate(SettingsActivity.Page.ABOUT, null) },
@@ -728,6 +775,62 @@ private fun SettingsScreen(
                             currentVersion = version,
                             allowSkip = false,
                             onDismiss = { availableUpdate = null },
+                        )
+                    }
+
+                    if (showDeleteSystemConfirm) {
+                        val systemBytes = storageStats?.let { it.runtimeBytes + it.appsBytes + it.dataBytes } ?: 0L
+                        val sizeLabel = if (systemBytes > 0L) Setup.bytes(systemBytes) else "iOS"
+                        val body = buildString {
+                            append(stringResource(R.string.settings_delete_system_confirm_body))
+                            if (deleteSystemWasRunning) {
+                                append("\n\n")
+                                append(stringResource(R.string.settings_delete_system_confirm_running))
+                            }
+                        }
+                        AlertDialog(
+                            onDismissRequest = { showDeleteSystemConfirm = false },
+                            title = { Text(stringResource(R.string.settings_delete_system_confirm_title, sizeLabel)) },
+                            text = { Text(body) },
+                            confirmButton = {
+                                TextButton(
+                                    onClick = {
+                                        showDeleteSystemConfirm = false
+                                        deletingSystem = true
+                                        scope.launch(Dispatchers.IO) {
+                                            val beforeFree = Setup.freeStorage(appContext)
+                                            val fallbackBytes = storageStats?.let {
+                                                it.runtimeBytes + it.appsBytes + it.dataBytes
+                                            } ?: 0L
+                                            val moved = Kernel.deleteSystem(appContext)
+                                            val cleared = Kernel.finishDeleting(appContext)
+                                            val deltaFree = (Setup.freeStorage(appContext) - beforeFree).coerceAtLeast(0L)
+                                            val freed = if (deltaFree > 0L) deltaFree else fallbackBytes
+                                            val updatedStats = AppRegistry.computeStorageStats(appContext)
+                                            withContext(Dispatchers.Main) {
+                                                storageStats = updatedStats
+                                                deletingSystem = false
+                                                val msg = if (moved && cleared) {
+                                                    context.getString(R.string.settings_delete_system_done, Setup.bytes(freed))
+                                                } else {
+                                                    context.getString(R.string.settings_delete_system_failed)
+                                                }
+                                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                            }
+                                        }
+                                    },
+                                    colors = ButtonDefaults.textButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.error,
+                                    ),
+                                ) {
+                                    Text(stringResource(R.string.settings_delete_system_action))
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showDeleteSystemConfirm = false }) {
+                                    Text(stringResource(android.R.string.cancel))
+                                }
+                            },
                         )
                     }
                 }
@@ -925,6 +1028,26 @@ private fun readAsset(context: Context, name: String): String {
         context.assets.open(name).bufferedReader(Charsets.UTF_8).use { it.readText() }
     } catch (_: IOException) {
         context.getString(R.string.licenses_missing, name)
+    }
+}
+
+private const val QQ_GROUP_NUMBER = "1078522768"
+
+private fun openQqGroup(context: Context) {
+    val uri = Uri.parse(
+        "mqqapi://card/show_pslcard?src_type=internal&version=1&card_type=group&uin=$QQ_GROUP_NUMBER"
+    )
+    val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    try {
+        context.startActivity(intent)
+    } catch (_: Exception) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("QQ Group", QQ_GROUP_NUMBER))
+        Toast.makeText(
+            context,
+            context.getString(R.string.settings_qq_group_copied, QQ_GROUP_NUMBER),
+            Toast.LENGTH_SHORT,
+        ).show()
     }
 }
 

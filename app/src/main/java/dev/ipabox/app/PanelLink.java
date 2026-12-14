@@ -9,7 +9,6 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.util.concurrent.LinkedBlockingQueue;
 
 /**
  * TCP loopback panel link to ikernel (touches/keys out, power/refresh/fallback frames in).
@@ -20,13 +19,14 @@ final class PanelLink {
     static final int POWER = 0x57504449;
     private static final int TOUCH = 0x43544449;
     private static final int KEY = 0x594B4449;
-    private static final int TIME = 0x4D544449;
     private static final int NO_PICTURES = 0x504E4449;
     private static final int SENSOR_RATE = 0x52534449;
     private static final int SENSOR = 0x4E534449;
     private static final int DEVICE_MOTION = 0x4D444449;
 
     static final int DOWN = 0, MOVE = 1, UP = 2, CANCEL = 3;
+    static final int PAGE_KEYBOARD = 0x07, PAGE_CONSUMER = 0x0C;
+    static final int USAGE_RETURN = 0x28;
     static final int USAGE_POWER = 0x30, USAGE_VOLUME_UP = 0xE9, USAGE_VOLUME_DOWN = 0xEA;
 
     interface Listener {
@@ -39,13 +39,14 @@ final class PanelLink {
     private final Listener listener;
     private final android.content.Context context;
     private MotionSensors sensors;
-    private final LinkedBlockingQueue<byte[]> outgoing = new LinkedBlockingQueue<>();
+    private final Object queueLock = new Object();
+    private final PanelOutbox outbox = new PanelOutbox();
     private volatile boolean running = true;
     private boolean started;
     private int port = PORT;
     private volatile Socket socket;
-    private long touchTime;
     private volatile boolean ringer = true;
+    private volatile boolean ringerSet;
     private Thread reader, writer;
 
     PanelLink(Listener listener, android.content.Context context) {
@@ -80,42 +81,42 @@ final class PanelLink {
         }
         if (r != null) r.interrupt();
         if (w != null) w.interrupt();
+        synchronized (queueLock) {
+            queueLock.notifyAll();
+        }
         if (ms != null) ms.quit();
     }
 
-    synchronized void touch(long nanos, int finger, int phase, float x, float y) {
-        time(nanos);
-        send(packet(TOUCH).putInt(finger).putInt(phase).putFloat(x).putFloat(y));
+    void touch(long nanos, int finger, int phase, float x, float y) {
+        sendInput(true, nanos, packet(TOUCH).putInt(finger).putInt(phase).putFloat(x).putFloat(y));
     }
 
-    synchronized void sensor(long nanos, int sensor, float x, float y, float z) {
-        if (sensor != MotionSensors.ORIENTATION && outgoing.size() > 8) return;
-        time(nanos);
-        send(packet(SENSOR).putInt(sensor).putFloat(x).putFloat(y).putFloat(z));
+    void sensor(long nanos, int sensor, float x, float y, float z) {
+        ByteBuffer b = packet(SENSOR).putInt(sensor).putFloat(x).putFloat(y).putFloat(z);
+        if (sensor == MotionSensors.ORIENTATION) sendInput(true, nanos, b);
+        else sendSensor(nanos, b);
     }
 
-    synchronized void deviceMotion(long nanos, float[] m) {
-        if (outgoing.size() > 8) return;
-        time(nanos);
+    void deviceMotion(long nanos, float[] m) {
         ByteBuffer b = ByteBuffer.allocate(48).order(ByteOrder.LITTLE_ENDIAN).putInt(DEVICE_MOTION);
         for (float v : m) b.putFloat(v);
-        send(b.putInt(0));
-    }
-
-    private void time(long nanos) {
-        if (nanos != touchTime) {
-            touchTime = nanos;
-            send(packet(TIME).putLong(nanos).putLong(0));
-        }
+        sendSensor(nanos, b.putInt(0));
     }
 
     void key(int usage, boolean down) {
-        send(packet(KEY).putInt(0x0C).putInt(usage).putInt(down ? 1 : 0).putInt(0));
+        hidKey(PAGE_CONSUMER, usage, down);
+    }
+
+    /** Sends a HID key press/release on any usage page (0x07 keyboard, 0x0C consumer). */
+    void hidKey(int page, int usage, boolean down) {
+        send(packet(KEY).putInt(page).putInt(usage).putInt(down ? 1 : 0).putInt(0));
     }
 
     /** The ring/silent switch's position: at ring, or at silent. Each new server is told it. */
     void ringer(boolean ring) {
+        if (ringerSet && ringer == ring) return;
         ringer = ring;
+        ringerSet = true;
         sendRinger();
     }
 
@@ -128,7 +129,24 @@ final class PanelLink {
     }
 
     private void send(ByteBuffer packet) {
-        if (socket != null) outgoing.offer(packet.array());
+        sendInput(false, 0, packet);
+    }
+
+    private void sendInput(boolean hasTime, long nanos, ByteBuffer packet) {
+        synchronized (queueLock) {
+            if (socket == null) return;
+            outbox.enqueueInput(hasTime, nanos, packet.array());
+            queueLock.notify();
+        }
+    }
+
+    private void sendSensor(long nanos, ByteBuffer packet) {
+        synchronized (queueLock) {
+            if (socket == null) return;
+            if (outbox.enqueueSensor(nanos, packet.array())) {
+                queueLock.notify();
+            }
+        }
     }
 
     private void readLoop() {
@@ -142,9 +160,10 @@ final class PanelLink {
                 s.setTcpNoDelay(true);
                 synchronized (this) {
                     if (!running) break;
-                    outgoing.clear();
-                    touchTime = 0;
-                    socket = s;
+                    synchronized (queueLock) {
+                        outbox.reset();
+                        socket = s;
+                    }
                 }
                 if (DisplayLink.LOADED) send(packet(NO_PICTURES).putInt(1).putInt(0).putInt(0).putInt(0));
                 sendRinger();
@@ -177,7 +196,10 @@ final class PanelLink {
                 MotionSensors ms = sensors;
                 if (ms != null) ms.off();
                 synchronized (this) {
-                    socket = null;
+                    synchronized (queueLock) {
+                        socket = null;
+                        outbox.reset();
+                    }
                 }
                 if (notified) listener.onConnection(this, false);
             }
@@ -190,16 +212,27 @@ final class PanelLink {
     }
 
     private void writeLoop() {
+        byte[] batch = new byte[1024];
         while (running) {
+            int len;
+            Socket s;
+            synchronized (queueLock) {
+                while (running && (socket == null || outbox.isEmpty())) {
+                    try {
+                        queueLock.wait();
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                }
+                if (!running) return;
+                s = socket;
+                len = outbox.drainBatch(batch);
+            }
+            if (s == null || len == 0) continue;
             try {
-                byte[] packet = outgoing.take();
-                Socket s = socket;
-                if (s == null) continue;
                 OutputStream out = s.getOutputStream();
-                out.write(packet);
+                out.write(batch, 0, len);
                 out.flush();
-            } catch (InterruptedException e) {
-                return;
             } catch (IOException ignored) {
             }
         }

@@ -72,7 +72,13 @@ class Haptics implements HapticDetector.Sink {
     }
 
     static int amplitude(float strength) {
-        return Math.max(1, Math.min(255, Math.round(255 * strength)));
+        return Math.max(1, Math.min(255, Math.round(255 * felt(strength))));
+    }
+
+    /** Boosts light iOS taps (switches, keyboard) to a tactile floor while keeping intensity ordering. */
+    static float felt(float strength) {
+        float s = Math.max(0, Math.min(1, strength));
+        return 0.3f + 0.7f * (float) Math.sqrt(s);
     }
 
     @Override
@@ -82,7 +88,7 @@ class Haptics implements HapticDetector.Sink {
         if (primitives) {
             play(VibrationEffect.startComposition().addPrimitive(sharp && strength < 0.5f
                     ? VibrationEffect.Composition.PRIMITIVE_TICK : VibrationEffect.Composition.PRIMITIVE_CLICK,
-                    Math.max(0.05f, Math.min(1, strength))).compose());
+                    felt(strength)).compose());
             return;
         }
         if (Build.VERSION.SDK_INT >= 29) {

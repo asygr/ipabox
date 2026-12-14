@@ -2,7 +2,11 @@
 
 package dev.ipabox.app;
 
+import android.os.Build;
+import android.view.Display;
 import android.view.Surface;
+import android.view.SurfaceControl;
+import android.view.SurfaceView;
 
 /**
  * JNI bridge to libipaboxpanel.so (zero-copy SurfaceControl presentation).
@@ -21,9 +25,17 @@ final class DisplayLink {
     }
 
     static synchronized void surface(PanelView view, Surface surface) {
+        surface(view, view, surface);
+    }
+
+    static synchronized void surface(PanelView view, SurfaceView target, Surface surface) {
         if (!LOADED || (surface == null && owner != view)) return;
         owner = surface == null ? null : view;
-        setSurface(surface);
+        // Parent the GPU layer onto the view's own SurfaceControl when available (API 34+) so
+        // foldable cover-to-inner switches don't crop the child layer to the old canvas size.
+        SurfaceControl parent = surface != null && target != null && Build.VERSION.SDK_INT >= 34
+                ? target.getSurfaceControl() : null;
+        setSurface(surface, parent != null && parent.isValid() ? parent : null);
     }
 
     static synchronized void panel(PanelView view, int left, int top, int width, int height, boolean on) {
@@ -51,18 +63,29 @@ final class DisplayLink {
         if (view == owner) setFrameRate(hz);
     }
 
-    /** Hints Android ADPF that interactive touch/gesture work is starting. */
-    static void boost() {
-        if (LOADED) hintBoost();
+    /** Renewed as the finger moves. Only wait for a commit when guest and display clocks match. */
+    static synchronized void drag(PanelView view, int guestHz) {
+        if (!LOADED || view != owner || Build.VERSION.SDK_INT < 31) return;
+        Display d = view.getDisplay();
+        float hz = d == null ? 0 : d.getRefreshRate();
+        setPacing(ScrollPacing.dragWaitNanos(guestHz, hz), ScrollPacing.STOPPED_MS * 1_000_000L, true);
     }
 
-    private static native void setSurface(Surface surface);
+    /** Covers the fast initial phase of a flick; false cancels an active fling window. */
+    static synchronized void fling(PanelView view, boolean start) {
+        if (!LOADED || view != owner || Build.VERSION.SDK_INT < 31) return;
+        Display d = start ? view.getDisplay() : null;
+        long period = d == null ? 0 : Math.round(1e9 / Math.max(60, d.getRefreshRate()));
+        setPacing(period, 1_250_000_000L, false);
+    }
+
+    private static native void setPacing(long periodNanos, long durationNanos, boolean drag);
+    private static native void setSurface(Surface surface, SurfaceControl parent);
     private static native void setFrameRate(float hz);
     private static native void setAlpha(float alpha);
     private static native long frameCount();
     private static native long frameSizeNative();
     private static native void setPanel(int left, int top, int width, int height, boolean on);
-    private static native void hintBoost();
 
     private DisplayLink() { }
 }

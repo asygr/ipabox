@@ -136,6 +136,9 @@ class LauncherActivity : ComponentActivity() {
             return
         }
         enableEdgeToEdge()
+        if (Kernel.trash(this).exists()) {
+            Thread({ Kernel.finishDeleting(applicationContext) }, "finish-deleting").start()
+        }
         if (savedInstanceState == null) {
             handleIncomingIntent(intent)
         }
@@ -321,10 +324,7 @@ private fun launchIosApp(context: Context, bundleId: String, displayName: String
             Toast.LENGTH_LONG,
         ).show()
     }
-    val i = Intent(context, ContainerActivity::class.java)
-        .putExtra(ContainerActivity.EXTRA_BUNDLE_ID, bundleId)
-        .putExtra(ContainerActivity.EXTRA_APP_NAME, displayName)
-    context.startActivity(i)
+    context.startActivity(ContainerActivity.launchIntent(context, bundleId, displayName))
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

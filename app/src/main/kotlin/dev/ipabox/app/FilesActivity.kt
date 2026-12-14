@@ -442,9 +442,11 @@ private fun FilesScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Button(onClick = {
-                                val launch = Intent(context, ContainerActivity::class.java)
-                                    .putExtra(ContainerActivity.EXTRA_BUNDLE_ID, targetBundleId)
-                                    .putExtra(ContainerActivity.EXTRA_APP_NAME, targetAppName ?: targetBundleId)
+                                val launch = ContainerActivity.launchIntent(
+                                    context,
+                                    targetBundleId,
+                                    targetAppName ?: targetBundleId,
+                                )
                                 context.startActivity(launch)
                                 onFinish()
                             }) {

@@ -185,6 +185,17 @@
     <string name="settings_clear_cache">Clear container cache</string>
     <string name="settings_clear_cache_detail">Remove staging files and shader/pipeline caches</string>
     <string name="settings_cache_cleared">Freed %1$s of container cache.</string>
+    <string name="settings_delete_system">Delete / Reinstall iOS system</string>
+    <string name="settings_delete_system_detail">Free the storage used by iOS firmware, apps and data so you can reinstall</string>
+    <string name="settings_delete_system_deleting">Deleting iOS system…</string>
+    <string name="settings_delete_system_busy">Firmware download or installation is in progress. Pause it or wait for it to finish first.</string>
+    <string name="settings_delete_system_not_installed">No iOS system is currently installed.</string>
+    <string name="settings_delete_system_confirm_title">Delete iOS system (%1$s)?</string>
+    <string name="settings_delete_system_confirm_body">All installed IPA apps and container data will be removed along with the firmware. Your IpaBox app settings and logs are kept, and you can set up and prepare firmware again afterwards.</string>
+    <string name="settings_delete_system_confirm_running">The running iOS container will be stopped first.</string>
+    <string name="settings_delete_system_action">Delete</string>
+    <string name="settings_delete_system_done">iOS system deleted (%1$s freed)</string>
+    <string name="settings_delete_system_failed">Not all of the iOS system could be deleted.</string>
     <string name="settings_gpu_group">Graphics &amp; Performance (Restart to apply)</string>
     <string name="settings_gpu_enable">Hardware GPU rendering</string>
     <string name="settings_gpu_enable_detail">Vulkan Metal translator (Mali-G925 &amp; Adreno supported)</string>
@@ -196,6 +207,9 @@
     <string name="settings_logs_detail">Container, GPU host and setup logs in a ZIP archive</string>
     <string name="logs_collecting">Collecting logs…</string>
     <string name="logs_failed">Failed to collect logs: %1$s</string>
+    <string name="settings_qq_group">QQ Group</string>
+    <string name="settings_qq_group_detail">1078522768 · Tap to join</string>
+    <string name="settings_qq_group_copied">QQ not detected; group number %1$s copied.</string>
     <string name="settings_about">About IpaBox</string>
     <string name="settings_licenses">Licenses &amp; Credits</string>
     <string name="about_body">IpaBox is an iOS app container for Android (dev.ipabox.app), pairing a native Android app launcher and IPA manager with a Darwin/Mach runtime and Vulkan GPU acceleration.</string>
@@ -245,11 +259,12 @@
     <!-- Progress preview, floating overlay, and controls. -->
     <string name="btn_view_progress">View Progress</string>
     <string name="settings_floating_bar">In-app floating control bar</string>
-    <string name="settings_floating_bar_detail">Show a draggable right-edge handle inside iOS apps with live FPS and quick exit</string>
+    <string name="settings_floating_bar_detail">Show a draggable right-edge handle inside iOS apps with live FPS, quick exit, and open-app switching</string>
     <string name="settings_fill_screen">Fill screen</string>
     <string name="settings_fill_screen_detail">Stretch slightly to match tall phone screens and remove top/bottom black bars (turn off for exact 19.5:9 aspect ratio)</string>
     <string name="overlay_home">Home</string>
     <string name="overlay_stop">Stop</string>
+    <string name="overlay_closed_app">Closed %1$s</string>
 
     <!-- OTA / itms-services URL installer. -->
     <string name="btn_install_url">Install from URL / OTA</string>

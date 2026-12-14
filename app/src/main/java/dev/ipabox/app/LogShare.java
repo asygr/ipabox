@@ -29,7 +29,7 @@ final class LogShare {
     private static final int CRASH_REPORTS = 30;
     private static final String[] LOGS = {
         "ikernel.log", "gpu-host.log", "gpu-probe.log", "fwprep.log", "fwprep-job.log",
-        "fwprep-registry.log", "fwprep-camera.log",
+        "fwprep-registry.log", "fwprep-camera.log", "fwprep-locale.log",
     };
     private static final String[] SETTINGS = {"ikernel.args", "ikernel.run", "gpu-host.args", "gpu-driver"};
     private static final String[] CRASH_DIRS = {
@@ -48,7 +48,9 @@ final class LogShare {
         File zip = new File(dir, "ipabox-logs-" + stamp + ".zip");
         File home = Kernel.home(c);
         try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(zip))) {
-            text(out, "device.txt", "Collected " + new Date() + "\n\n" + SettingsActivity.device(c) + "\n" + listing(home));
+            text(out, "device.txt", "Collected " + new Date() + "\n\n" + SettingsActivity.device(c)
+                    + "- Saved IPv4 default route: " + NetworkSummary.ipv4(new File(home, "network-v4"))
+                    + "\n\n" + listing(home));
             for (String name : LOGS) tail(out, name, new File(home, name), LOG_TAIL);
             for (String name : SETTINGS) tail(out, name, new File(home, name), LOG_TAIL);
             tail(out, "ipabox-daemon.log", new File(home, "root/private/var/mobile/Media/IpaBoxControl/.daemon.log"), CRASH_TAIL);

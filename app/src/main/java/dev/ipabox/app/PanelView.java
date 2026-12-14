@@ -12,12 +12,15 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.os.Build;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.view.Choreographer;
 import android.view.Display;
 import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.view.VelocityTracker;
+import android.view.ViewConfiguration;
 import android.view.Window;
 import android.view.WindowManager;
 
@@ -52,6 +55,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private Bitmap frame;
     private boolean surfaceReady;
     private volatile boolean panelOn = true;
+    private volatile boolean appRevealAllowed = true;
     private boolean connected;
     private boolean ready;
     private long connectedAt;
@@ -326,8 +330,20 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     }
 
     private float shown(long now) {
+        if (!appRevealAllowed) return 0;
         if (splashStart == 0) return up(now) ? 1 : 0;
         return splashFade == 0 ? 0 : Math.min(1, (float) (now - splashFade) / SPLASH_FADE_MS);
+    }
+
+    /** Hard gate keeping the native GPU layer hidden until the requested iOS app has settled. */
+    void setAppRevealAllowed(boolean allowed) {
+        if (appRevealAllowed == allowed) return;
+        appRevealAllowed = allowed;
+        if (!allowed) {
+            DisplayLink.alpha(this, 0f);
+        }
+        draw();
+        post(this::keepMoving);
     }
 
     private void drawSplash(Canvas c, float t, float opacity) {
@@ -368,6 +384,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     @Override
     protected void onDetachedFromWindow() {
+        endFling();
         removeCallbacks(idleDisplayMode);
         super.onDetachedFromWindow();
     }
@@ -575,7 +592,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     }
 
     boolean showsIos() {
-        if (link == null || !panelOn || waking) return false;
+        if (!appRevealAllowed || link == null || !panelOn || waking) return false;
         synchronized (lock) {
             return connected && splashStart == 0;
         }
@@ -592,11 +609,50 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
     }
 
+    private final ScrollPacing scroll = new ScrollPacing();
+    private VelocityTracker velocity;
+    private boolean saverOn;
+
+    private void endFling() {
+        DisplayLink.fling(this, false);
+        if (velocity != null) velocity.recycle();
+        velocity = null;
+    }
+
+    private void trackScroll(MotionEvent e) {
+        if (!DisplayLink.LOADED || Build.VERSION.SDK_INT < 31) return;
+        int action = e.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            endFling();
+            PowerManager pm = getContext().getSystemService(PowerManager.class);
+            saverOn = pm != null && pm.isPowerSaveMode();
+            velocity = VelocityTracker.obtain();
+            scroll.down(e.getX(), e.getY(), ViewConfiguration.get(getContext()).getScaledTouchSlop());
+        } else if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_DOWN) {
+            endFling();
+        }
+        if (velocity == null) return;
+        velocity.addMovement(e);
+        if (action == MotionEvent.ACTION_MOVE) {
+            if (scroll.move(e.getX(), e.getY(), e.getEventTime())
+                    && !saverOn && requestedHz >= 90 && hasWindowFocus()) {
+                DisplayLink.drag(this, requestedHz);
+            }
+        } else if (action == MotionEvent.ACTION_UP) {
+            ViewConfiguration config = ViewConfiguration.get(getContext());
+            velocity.computeCurrentVelocity(1000);
+            double speed = Math.hypot(velocity.getXVelocity(), velocity.getYVelocity());
+            DisplayLink.fling(this, scroll.fling(e.getX(), e.getY(), e.getEventTime(), speed,
+                    config.getScaledMinimumFlingVelocity()));
+            velocity.recycle();
+            velocity = null;
+        }
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent e) {
         if (link == null) return false;
         int action = e.getActionMasked();
-        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) DisplayLink.boost();
         synchronized (lock) {
             if (splashStart != 0) {
                 if (up(SystemClock.uptimeMillis()) && splashFade == 0 && action == MotionEvent.ACTION_DOWN) {
@@ -619,6 +675,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             }
             return true;
         }
+        trackScroll(e);
         switch (action) {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN: {

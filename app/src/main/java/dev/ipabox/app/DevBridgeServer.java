@@ -515,12 +515,7 @@ final class DevBridgeServer {
         if (!Kernel.isRunning()) {
             Kernel.boot(app);
         }
-        Intent launch = new Intent(app, ContainerActivity.class)
-                .putExtra(ContainerActivity.EXTRA_BUNDLE_ID, bundleId)
-                .putExtra(ContainerActivity.EXTRA_APP_NAME, appName)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        app.startActivity(launch);
-        ContainerBridge.requestLaunch(app, bundleId);
+        app.startActivity(ContainerActivity.launchIntent(app, bundleId, appName));
     }
 
     private String versionName() {

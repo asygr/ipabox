@@ -86,6 +86,7 @@ final class Kernel {
 
     static synchronized State boot(Context c) {
         if (!hasFirmware(c)) return State.NO_FIRMWARE;
+        NetworkLink.start(c, home(c));
         if (process == null) panelPort = savedPort(c);
         boolean daemonUpdateNeeded = GuestFiles.needsDaemonUpdate(c, new File(home(c), "root"));
         if (!daemonUpdateNeeded && isHealthy(c)) {
@@ -122,6 +123,7 @@ final class Kernel {
             cmd.add(String.valueOf(port));
         }
         cmd.addAll(extra);
+        Locales.apply(c, new File(home, "root"));
         List<String> program = lines(new File(home, "ikernel.run"));
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);
         try {
@@ -199,6 +201,40 @@ final class Kernel {
         ContainerBridge.clearPendingLaunchCommands(c);
         ContainerBridge.clearLastLaunchResult(c);
         ContainerBridge.clearForegroundState(c);
+    }
+
+    /** Staging directory for deferred/retried deletion of a removed iOS system root. */
+    static File trash(Context c) {
+        return new File(c.getFilesDir(), "deleting");
+    }
+
+    /**
+     * Stops the running container and moves installed iOS system directories aside into {@link #trash}
+     * so setup sees no firmware immediately; {@link #finishDeleting} then frees the disk space.
+     */
+    static synchronized boolean deleteSystem(Context c) {
+        shutdown(c);
+        ContainerActivity.finishAllTasks();
+        Setup.clearDone(c);
+        File home = home(c), trash = trash(c);
+        trash.mkdirs();
+        boolean moved = true;
+        for (String name : new String[] {"root", "root.new", "firmware", "setup-by-script"}) {
+            File f = new File(home, name);
+            if (!f.exists()) continue;
+            File to = new File(trash, name + "-" + System.nanoTime());
+            if (!f.renameTo(to)) {
+                Log.w(TAG, "cannot move " + f + " aside");
+                moved = false;
+            }
+        }
+        return moved;
+    }
+
+    /** Removes anything {@link #deleteSystem} moved aside, including leftovers from an interrupted delete. */
+    static boolean finishDeleting(Context c) {
+        File trash = trash(c);
+        return !trash.exists() || FirmwareInstall.deleteTree(trash);
     }
 
     private static boolean panelAnswers() {

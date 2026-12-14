@@ -12,11 +12,13 @@ import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.TextUtils;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -28,6 +30,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -36,30 +39,128 @@ import android.window.BackEvent;
 import android.window.OnBackAnimationCallback;
 import android.window.OnBackInvokedDispatcher;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * Full-screen GPU container surface showing the running iOS display buffer and optionally
  * forwarding a requested bundleID launch once the guest runtime reaches home-ready.
  */
-public final class ContainerActivity extends Activity {
+public class ContainerActivity extends Activity {
+    public static final class Slot0 extends ContainerActivity { }
+    public static final class Slot1 extends ContainerActivity { }
+    public static final class Slot2 extends ContainerActivity { }
+    public static final class Slot3 extends ContainerActivity { }
+    public static final class Slot4 extends ContainerActivity { }
+    public static final class Slot5 extends ContainerActivity { }
+    public static final class Slot6 extends ContainerActivity { }
+    public static final class Slot7 extends ContainerActivity { }
+
     static final String EXTRA_BUNDLE_ID = "dev.ipabox.app.BUNDLE_ID";
     static final String EXTRA_APP_NAME = "dev.ipabox.app.APP_NAME";
     private static final long IMMERSIVE_REHIDE_DELAY_MS = 2000;
-    private static final long APP_SWITCH_SETTLE_MS = 420L;
+    private static final long REVEAL_SETTLE_COLD_MS = 650L;
+    private static final long REVEAL_SETTLE_SWITCH_MS = 450L;
+    private static final long REVEAL_LATCH_MS = 32L;
     private static volatile String lastActiveBundleId;
+    private static ContainerActivity activeSession;
+
+    private static final Class<?>[] SLOT_CLASSES = {
+        Slot0.class, Slot1.class, Slot2.class, Slot3.class,
+        Slot4.class, Slot5.class, Slot6.class, Slot7.class,
+    };
+    private static final Object SLOT_LOCK = new Object();
+    private static final String[] slotBundles = new String[SLOT_CLASSES.length];
+    private static final String[] slotNames = new String[SLOT_CLASSES.length];
+    private static final Bitmap[] slotIcons = new Bitmap[SLOT_CLASSES.length];
+    private static final long[] slotLastUsed = new long[SLOT_CLASSES.length];
+    private static final ContainerActivity[] slotActivities = new ContainerActivity[SLOT_CLASSES.length];
+    private static long slotUseSeq;
+
+    private static final class SlotEntry {
+        final int slot;
+        final String bundleId;
+        final String name;
+        final Bitmap icon;
+        final long lastUsed;
+
+        SlotEntry(int slot, String bundleId, String name, Bitmap icon, long lastUsed) {
+            this.slot = slot;
+            this.bundleId = bundleId;
+            this.name = name;
+            this.icon = icon;
+            this.lastUsed = lastUsed;
+        }
+    }
 
     static void clearLastActiveBundle() {
         lastActiveBundleId = null;
     }
 
+    private static int slotIndexOf(Class<?> cls) {
+        for (int i = 0; i < SLOT_CLASSES.length; i++) {
+            if (SLOT_CLASSES[i] == cls) return i;
+        }
+        return -1;
+    }
+
+    private static int allocateSlot(String bundleId) {
+        synchronized (SLOT_LOCK) {
+            for (int i = 0; i < SLOT_CLASSES.length; i++) {
+                if (bundleId.equals(slotBundles[i])) {
+                    slotLastUsed[i] = ++slotUseSeq;
+                    return i;
+                }
+            }
+            for (int i = 0; i < SLOT_CLASSES.length; i++) {
+                if (slotBundles[i] == null && slotActivities[i] == null) {
+                    slotBundles[i] = bundleId;
+                    slotNames[i] = null;
+                    slotIcons[i] = null;
+                    slotLastUsed[i] = ++slotUseSeq;
+                    return i;
+                }
+            }
+            int activeSlot = activeSession != null ? activeSession.mySlot : -1;
+            int victim = -1;
+            for (int i = 0; i < SLOT_CLASSES.length; i++) {
+                if (i == activeSlot) continue;
+                if (victim < 0 || slotLastUsed[i] < slotLastUsed[victim]) victim = i;
+            }
+            if (victim < 0) victim = 0;
+            slotBundles[victim] = bundleId;
+            slotNames[victim] = null;
+            slotIcons[victim] = null;
+            slotLastUsed[victim] = ++slotUseSeq;
+            return victim;
+        }
+    }
+
+    static Intent launchIntent(Context context, String bundleId, String appName) {
+        int slot = allocateSlot(bundleId);
+        return new Intent(context, SLOT_CLASSES[slot])
+                .setAction(Intent.ACTION_VIEW)
+                .setData(Uri.parse("ipabox://app/" + Uri.encode(bundleId)))
+                .putExtra(EXTRA_BUNDLE_ID, bundleId)
+                .putExtra(EXTRA_APP_NAME, appName)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT | Intent.FLAG_ACTIVITY_NEW_TASK);
+    }
+
+    private int mySlot = -1;
+
     private PanelLink link;
     private AudioLink sound;
     private HapticLink haptics;
     private CameraLink camera;
+    private final ReturnKey returnKey = new ReturnKey();
     private Thread bootWatch;
     private PanelView panel;
     private HomeReady homeReady;
     private String pendingBundleId;
+    private String pendingRevealBundleId;
+    private Bitmap sessionIcon;
     private volatile boolean kernelReadyForLaunch;
+    private volatile int sessionGen;
 
     private final Handler fpsHandler = new Handler(Looper.getMainLooper());
     private FrameLayout launchOverlay;
@@ -77,6 +178,9 @@ public final class ContainerActivity extends Activity {
     private boolean launchOverlayFadeScheduled;
     private View edgeHandle;
     private LinearLayout controlPill;
+    private View switcherDivider;
+    private HorizontalScrollView switcherScroll;
+    private LinearLayout switcherContainer;
     private TextView fpsLabel;
     private long lastFpsFrames;
     private long lastFpsTimeMs;
@@ -113,7 +217,7 @@ public final class ContainerActivity extends Activity {
         super.onCreate(savedInstanceState);
         if (Setup.needed(this)) {
             startActivity(new Intent(this, SetupActivity.class));
-            finish();
+            finishAndRemoveTask();
             return;
         }
         BatteryLink.start(this);
@@ -122,6 +226,9 @@ public final class ContainerActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
 
         panel = new PanelView(this);
+        if (ContainerBridge.hasDirectLaunchDaemon(this)) {
+            panel.setAppRevealAllowed(false);
+        }
         link = new PanelLink(panel, this);
         panel.setLink(link);
         homeReady = new HomeReady(this, panel, () -> dispatchPendingLaunch());
@@ -140,6 +247,7 @@ public final class ContainerActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 34) followBackGestures();
         else if (Build.VERSION.SDK_INT >= 33) takeBack();
 
+        mySlot = slotIndexOf(getClass());
         handleIntent(getIntent());
     }
 
@@ -156,14 +264,40 @@ public final class ContainerActivity extends Activity {
         String bundle = intent.getStringExtra(EXTRA_BUNDLE_ID);
         String appName = intent.getStringExtra(EXTRA_APP_NAME);
         if (bundle != null && !bundle.isEmpty()) {
+            boolean bundleChanged = !bundle.equals(sessionBundleId);
+            if (bundleChanged) sessionIcon = null;
+            String initialTitle = (appName != null && !appName.isEmpty()) ? appName : bundle;
+            if (mySlot >= 0) {
+                synchronized (SLOT_LOCK) {
+                    slotActivities[mySlot] = this;
+                    slotBundles[mySlot] = bundle;
+                    slotNames[mySlot] = initialTitle;
+                    if (bundleChanged) slotIcons[mySlot] = null;
+                    slotLastUsed[mySlot] = ++slotUseSeq;
+                }
+            }
+            setTaskDescription(new ActivityManager.TaskDescription(initialTitle));
+            boolean alreadyActive = activityStarted
+                    && bundle.equals(sessionBundleId)
+                    && bundle.equals(lastActiveBundleId);
+            if (alreadyActive && ContainerBridge.hasDirectLaunchDaemon(this)) {
+                String fg = ContainerBridge.readForegroundState(getApplicationContext());
+                String activePrefix = "ACTIVE " + bundle;
+                alreadyActive = fg != null && (fg.equals(activePrefix) || fg.startsWith(activePrefix + " "));
+            }
             switchingFromOtherApp = (lastActiveBundleId != null && !lastActiveBundleId.equals(bundle));
             sessionBundleId = bundle;
             sessionAppName = appName;
-            showLaunchOverlay(bundle, appName);
             updateRecentsIdentity(bundle, appName);
-            pendingBundleId = bundle;
-            if (kernelReadyForLaunch && homeReady != null && homeReady.isReadyNow()) {
-                dispatchPendingLaunch();
+            if (alreadyActive) {
+                hideLaunchOverlayImmediate();
+                if (panel != null) panel.setAppRevealAllowed(true);
+            } else {
+                showLaunchOverlay(bundle, appName);
+                pendingBundleId = bundle;
+                if (kernelReadyForLaunch && homeReady != null && homeReady.isReadyNow()) {
+                    dispatchPendingLaunch();
+                }
             }
         }
     }
@@ -183,7 +317,19 @@ public final class ContainerActivity extends Activity {
             final Bitmap finalIcon = icon;
             runOnUiThread(() -> {
                 if (!isFinishing() && !isDestroyed()) {
+                    if (bundleId.equals(sessionBundleId)) {
+                        sessionIcon = finalIcon;
+                        if (mySlot >= 0) {
+                            synchronized (SLOT_LOCK) {
+                                slotNames[mySlot] = label;
+                                slotIcons[mySlot] = finalIcon;
+                            }
+                        }
+                    }
                     setTaskDescription(new ActivityManager.TaskDescription(label, finalIcon));
+                    if (controlPill != null && controlPill.getVisibility() == View.VISIBLE) {
+                        refreshFloatingSwitcher();
+                    }
                     if (launchIconView != null && bundleId.equals(activeLaunchBundleId)) {
                         if (finalIcon != null) {
                             launchIconView.setImageBitmap(finalIcon);
@@ -199,12 +345,16 @@ public final class ContainerActivity extends Activity {
     }
 
     private synchronized void dispatchPendingLaunch() {
-        if (pendingBundleId == null) return;
+        if (pendingBundleId == null || !activityStarted) return;
+        final int myGen = sessionGen;
         final String target = pendingBundleId;
         pendingBundleId = null;
         final android.content.Context app = getApplicationContext();
-        runOnUiThread(() -> startLaunchPolling(target));
+        runOnUiThread(() -> {
+            if (sessionGen == myGen && activityStarted) startLaunchPolling(target);
+        });
         new Thread(() -> {
+            if (sessionGen != myGen || !activityStarted) return;
             ContainerBridge.clearLastLaunchResult(app);
             ContainerBridge.clearForegroundState(app);
             ContainerBridge.requestLaunch(app, target);
@@ -212,8 +362,8 @@ public final class ContainerActivity extends Activity {
     }
 
     private void backWithoutGesture() {
-        // Leave container warm in background and return to IpaBox home.
-        finish();
+        // Leave the warm container running in background and keep this iOS app as its own Recents card.
+        moveTaskToBack(true);
     }
 
     @android.annotation.TargetApi(34)
@@ -254,6 +404,30 @@ public final class ContainerActivity extends Activity {
                 this::backWithoutGesture);
     }
 
+    // Send both HID events on release: no repeated submits on a long press, and
+    // no stuck key if Android cancels the press or a dialog takes focus.
+    static final class ReturnKey {
+        private int pressed = KeyEvent.KEYCODE_UNKNOWN;
+
+        void cancel() {
+            pressed = KeyEvent.KEYCODE_UNKNOWN;
+        }
+
+        boolean handle(KeyEvent e, PanelLink link) {
+            if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                if (e.getRepeatCount() == 0) pressed = e.getKeyCode();
+                return true;
+            }
+            if (e.getAction() != KeyEvent.ACTION_UP || pressed != e.getKeyCode()) return false;
+            cancel();
+            if (!e.isCanceled()) {
+                link.hidKey(PanelLink.PAGE_KEYBOARD, PanelLink.USAGE_RETURN, true);
+                link.hidKey(PanelLink.PAGE_KEYBOARD, PanelLink.USAGE_RETURN, false);
+            }
+            return true;
+        }
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
         if (e.getKeyCode() == KeyEvent.KEYCODE_BACK) {
@@ -262,6 +436,17 @@ public final class ContainerActivity extends Activity {
         }
         int usage;
         switch (e.getKeyCode()) {
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER: {
+                View focused = getCurrentFocus();
+                boolean overlayVisible = launchOverlay != null && launchOverlay.getVisibility() == View.VISIBLE;
+                if (panel == null || link == null || !hasWindowFocus() || overlayVisible || !panel.showsIos()
+                        || (focused != null && focused != panel)) {
+                    returnKey.cancel();
+                    return super.dispatchKeyEvent(e);
+                }
+                return returnKey.handle(e, link) || super.dispatchKeyEvent(e);
+            }
             case KeyEvent.KEYCODE_VOLUME_UP: usage = PanelLink.USAGE_VOLUME_UP; break;
             case KeyEvent.KEYCODE_VOLUME_DOWN: usage = PanelLink.USAGE_VOLUME_DOWN; break;
             default: return super.dispatchKeyEvent(e);
@@ -343,6 +528,7 @@ public final class ContainerActivity extends Activity {
 
     @Override
     protected void onPause() {
+        returnKey.cancel();
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(reapplyImmersive);
         super.onPause();
@@ -354,6 +540,7 @@ public final class ContainerActivity extends Activity {
         if (hasFocus) {
             applyImmersiveMode();
         } else {
+            returnKey.cancel();
             View decor = getWindow().peekDecorView();
             if (decor != null) decor.removeCallbacks(reapplyImmersive);
         }
@@ -363,36 +550,76 @@ public final class ContainerActivity extends Activity {
     protected void onStart() {
         super.onStart();
         if (sessionBundleId == null && pendingBundleId == null) {
-            finish();
+            removeAppTask();
             return;
         }
-        if (sessionBundleId != null && pendingBundleId == null && ContainerBridge.hasDirectLaunchDaemon(this)) {
-            String fg = ContainerBridge.readForegroundState(getApplicationContext());
-            if (fg != null) {
+        if (mySlot >= 0 && sessionBundleId != null) {
+            synchronized (SLOT_LOCK) {
+                slotActivities[mySlot] = this;
+                slotBundles[mySlot] = sessionBundleId;
+                if (slotNames[mySlot] == null) {
+                    slotNames[mySlot] = (sessionAppName != null && !sessionAppName.isEmpty())
+                            ? sessionAppName
+                            : sessionBundleId;
+                }
+                if (sessionIcon != null) {
+                    slotIcons[mySlot] = sessionIcon;
+                }
+                slotLastUsed[mySlot] = ++slotUseSeq;
+            }
+        }
+        if (controlPill != null && controlPill.getVisibility() == View.VISIBLE) {
+            refreshFloatingSwitcher();
+        }
+        if (activeSession != null && activeSession != this) {
+            activeSession.detachSession();
+        }
+        activeSession = this;
+        final int myGen = ++sessionGen;
+        if (ContainerBridge.hasDirectLaunchDaemon(this)) {
+            if (sessionBundleId != null && pendingBundleId == null) {
+                String fg = ContainerBridge.readForegroundState(getApplicationContext());
+                String activePrefix = "ACTIVE " + sessionBundleId;
                 String exitedPrefix = "EXITED " + sessionBundleId;
                 String crashedPrefix = "CRASHED " + sessionBundleId;
-                if (fg.equals(crashedPrefix) || fg.startsWith(crashedPrefix + " ")) {
+                if (fg != null && (fg.equals(crashedPrefix) || fg.startsWith(crashedPrefix + " "))) {
                     sessionBundleId = null;
-                    finish();
+                    if (panel != null) panel.setAppRevealAllowed(false);
+                    hideLaunchOverlayImmediate();
+                    removeAppTask();
                     return;
                 }
-                if (fg.equals(exitedPrefix) || fg.startsWith(exitedPrefix + " ")) {
+                if (fg != null && (fg.equals(exitedPrefix) || fg.startsWith(exitedPrefix + " "))) {
                     long elapsedMs = parseElapsedMs(fg, exitedPrefix);
                     if (elapsedMs >= 0 && elapsedMs < 2500L) {
                         sessionBundleId = null;
-                        finish();
+                        if (panel != null) panel.setAppRevealAllowed(false);
+                        hideLaunchOverlayImmediate();
+                        removeAppTask();
                         return;
                     }
+                    switchingFromOtherApp = false;
                     showLaunchOverlay(sessionBundleId, sessionAppName);
                     pendingBundleId = sessionBundleId;
                 } else {
-                    fpsHandler.removeCallbacks(pollForegroundState);
-                    fpsHandler.post(pollForegroundState);
+                    boolean alreadyActive = Kernel.isRunning()
+                            && sessionBundleId.equals(lastActiveBundleId)
+                            && fg != null
+                            && (fg.equals(activePrefix) || fg.startsWith(activePrefix + " "));
+                    if (alreadyActive) {
+                        hideLaunchOverlayImmediate();
+                        if (panel != null) panel.setAppRevealAllowed(true);
+                        fpsHandler.removeCallbacks(pollForegroundState);
+                        fpsHandler.post(pollForegroundState);
+                    } else {
+                        switchingFromOtherApp = (lastActiveBundleId != null && !lastActiveBundleId.equals(sessionBundleId));
+                        showLaunchOverlay(sessionBundleId, sessionAppName);
+                        pendingBundleId = sessionBundleId;
+                    }
                 }
-            } else {
-                fpsHandler.removeCallbacks(pollForegroundState);
-                fpsHandler.post(pollForegroundState);
             }
+        } else if (panel != null) {
+            panel.setAppRevealAllowed(true);
         }
         activityStarted = true;
         kernelReadyForLaunch = false;
@@ -401,8 +628,10 @@ public final class ContainerActivity extends Activity {
         final AudioLink startSound = new AudioLink(this);
         sound = startSound;
         new Thread(() -> {
+            if (sessionGen != myGen || !activityStarted) return;
             boolean first = Setup.firstBoot(app);
             Kernel.State state = Kernel.boot(app);
+            if (sessionGen != myGen || !activityStarted) return;
             int port = Kernel.panelPort;
             if (state != Kernel.State.FAILED && port > 0) {
                 startLink.start(port);
@@ -411,16 +640,21 @@ public final class ContainerActivity extends Activity {
             kernelReadyForLaunch = (state == Kernel.State.RUNNING);
             homeReady.start();
             if (state == Kernel.State.FAILED) {
-                runOnUiThread(this::hideLaunchOverlayImmediate);
+                runOnUiThread(() -> {
+                    if (sessionGen == myGen) {
+                        if (panel != null) panel.setAppRevealAllowed(true);
+                        hideLaunchOverlayImmediate();
+                    }
+                });
                 String why = Kernel.why(app);
                 panel.setStatus(app.getString(R.string.status_failed),
                         why != null ? why : app.getString(R.string.status_failed_detail));
             } else if (first) {
                 panel.setStatus(app.getString(R.string.status_first_boot), app.getString(R.string.status_first_boot_detail));
             }
-            if (state == Kernel.State.RUNNING && Kernel.started()) watchBoot(app);
+            if (state == Kernel.State.RUNNING && Kernel.started()) watchBoot(app, myGen);
         }, "boot").start();
-        haptics = HapticLink.open(this);
+        haptics = HapticLink.open(this, startSound::outputLatencyMs);
         VolumeSync.setForeground(this, true);
         startLink.ringer(true);
         try {
@@ -438,15 +672,20 @@ public final class ContainerActivity extends Activity {
         }
     }
 
-    private void watchBoot(android.content.Context app) {
+    private void watchBoot(android.content.Context app, int myGen) {
         if (bootWatch != null && bootWatch.isAlive()) return;
         bootWatch = new Thread(() -> {
-            for (int i = 0; i < 150 && activityStarted; i++) {
+            for (int i = 0; i < 150 && activityStarted && sessionGen == myGen; i++) {
                 SystemClock.sleep(2000L);
-                if (!activityStarted) return;
+                if (!activityStarted || sessionGen != myGen) return;
                 if (!Kernel.ended()) continue;
                 String why = Kernel.why(app);
-                runOnUiThread(this::hideLaunchOverlayImmediate);
+                runOnUiThread(() -> {
+                    if (sessionGen == myGen) {
+                        if (panel != null) panel.setAppRevealAllowed(true);
+                        hideLaunchOverlayImmediate();
+                    }
+                });
                 panel.setStatus(app.getString(R.string.status_failed),
                         why != null ? why : app.getString(R.string.status_failed_detail));
                 return;
@@ -455,40 +694,167 @@ public final class ContainerActivity extends Activity {
         bootWatch.start();
     }
 
-    @Override
-    protected void onStop() {
+    private void detachSession() {
+        sessionGen++;
         activityStarted = false;
         kernelReadyForLaunch = false;
         if (bootWatch != null) {
             bootWatch.interrupt();
             bootWatch = null;
         }
+        if (panel != null && ContainerBridge.hasDirectLaunchDaemon(this)) {
+            panel.setAppRevealAllowed(false);
+        }
         if (haptics != null) {
             haptics.close();
             haptics = null;
         }
-        VolumeSync.setForeground(this, false);
+        if (activeSession == this) {
+            VolumeSync.setForeground(this, false);
+            activeSession = null;
+        }
         fpsHandler.removeCallbacks(fpsTick);
         fpsHandler.removeCallbacks(pollLaunchResult);
         fpsHandler.removeCallbacks(pollForegroundState);
+        fpsHandler.removeCallbacks(revealSettleTask);
         fpsHandler.removeCallbacks(fadeOutOverlayTask);
+        pendingRevealBundleId = null;
         hideLaunchOverlayImmediate();
         if (sound != null) {
             sound.stop();
             sound = null;
         }
         if (link != null) link.stop();
-        homeReady.stop();
+        if (homeReady != null) homeReady.stop();
         if (camera != null) {
             camera.close();
             camera = null;
         }
-        link = new PanelLink(panel, this);
-        panel.setLink(link);
+        if (panel != null) {
+            link = new PanelLink(panel, this);
+            panel.setLink(link);
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        if (activeSession == this) {
+            detachSession();
+        }
         super.onStop();
     }
 
+    static void finishAllTasks() {
+        List<ContainerActivity> toFinish = new ArrayList<>();
+        synchronized (SLOT_LOCK) {
+            for (int i = 0; i < SLOT_CLASSES.length; i++) {
+                if (slotActivities[i] != null) toFinish.add(slotActivities[i]);
+                slotActivities[i] = null;
+                slotBundles[i] = null;
+                slotNames[i] = null;
+                slotIcons[i] = null;
+            }
+        }
+        new Handler(Looper.getMainLooper()).post(() -> {
+            for (ContainerActivity act : toFinish) {
+                if (!act.isFinishing() && !act.isDestroyed()) {
+                    act.finishAndRemoveTask();
+                }
+            }
+        });
+    }
+
+    private void finishOtherSlots() {
+        List<ContainerActivity> toFinish = new ArrayList<>();
+        synchronized (SLOT_LOCK) {
+            for (int i = 0; i < SLOT_CLASSES.length; i++) {
+                if (i == mySlot) continue;
+                if (slotActivities[i] != null && slotActivities[i] != this) {
+                    toFinish.add(slotActivities[i]);
+                }
+                slotActivities[i] = null;
+                slotBundles[i] = null;
+                slotNames[i] = null;
+                slotIcons[i] = null;
+            }
+        }
+        for (ContainerActivity act : toFinish) {
+            if (!act.isFinishing() && !act.isDestroyed()) {
+                act.finishAndRemoveTask();
+            }
+        }
+    }
+
+    private void closeSlot(int slotIdx) {
+        if (slotIdx < 0 || slotIdx >= SLOT_CLASSES.length || slotIdx == mySlot) return;
+        ContainerActivity victim;
+        String closedName;
+        synchronized (SLOT_LOCK) {
+            String bundle = slotBundles[slotIdx];
+            if (bundle == null || bundle.equals(sessionBundleId)) return;
+            victim = slotActivities[slotIdx];
+            closedName = slotNames[slotIdx] != null ? slotNames[slotIdx] : bundle;
+            slotActivities[slotIdx] = null;
+            slotBundles[slotIdx] = null;
+            slotNames[slotIdx] = null;
+            slotIcons[slotIdx] = null;
+        }
+        if (victim != null && victim != this && !victim.isFinishing() && !victim.isDestroyed()) {
+            victim.finishAndRemoveTask();
+        }
+        Toast.makeText(this, getString(R.string.overlay_closed_app, closedName), Toast.LENGTH_SHORT).show();
+        refreshFloatingSwitcher();
+    }
+
+    private void removeAppTask() {
+        if (mySlot >= 0) {
+            synchronized (SLOT_LOCK) {
+                if (slotActivities[mySlot] == this) slotActivities[mySlot] = null;
+                slotBundles[mySlot] = null;
+                slotNames[mySlot] = null;
+                slotIcons[mySlot] = null;
+            }
+        }
+        finishAndRemoveTask();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (activeSession == this) {
+            detachSession();
+        }
+        if (mySlot >= 0) {
+            synchronized (SLOT_LOCK) {
+                if (slotActivities[mySlot] == this) {
+                    slotActivities[mySlot] = null;
+                    slotBundles[mySlot] = null;
+                    slotNames[mySlot] = null;
+                    slotIcons[mySlot] = null;
+                }
+            }
+        }
+        super.onDestroy();
+    }
+
     private final Runnable fadeOutOverlayTask = this::fadeOutLaunchOverlay;
+
+    private final Runnable revealSettleTask = () -> {
+        String target = pendingRevealBundleId;
+        if (!activityStarted || target == null || !target.equals(sessionBundleId)) return;
+        String fg = ContainerBridge.readForegroundState(getApplicationContext());
+        if (fg != null) {
+            String exitedPrefix = "EXITED " + target;
+            String crashedPrefix = "CRASHED " + target;
+            if (fg.equals(exitedPrefix) || fg.startsWith(exitedPrefix + " ")
+                    || fg.equals(crashedPrefix) || fg.startsWith(crashedPrefix + " ")) {
+                return;
+            }
+        }
+        lastActiveBundleId = target;
+        if (panel != null) panel.setAppRevealAllowed(true);
+        fpsHandler.removeCallbacks(fadeOutOverlayTask);
+        fpsHandler.postDelayed(fadeOutOverlayTask, REVEAL_LATCH_MS);
+    };
 
     private final Runnable pollLaunchResult = new Runnable() {
         @Override
@@ -518,20 +884,22 @@ public final class ContainerActivity extends Activity {
                 String reason = result.length() > failPrefix.length() ? result.substring(failPrefix.length()).trim() : "unknown";
                 String label = (activeLaunchAppName != null && !activeLaunchAppName.isEmpty()) ? activeLaunchAppName : target;
                 sessionBundleId = null;
+                if (panel != null) panel.setAppRevealAllowed(false);
                 hideLaunchOverlayImmediate();
                 Toast.makeText(ContainerActivity.this,
                         getString(R.string.direct_launch_failed, label, reason), Toast.LENGTH_LONG).show();
-                finish();
+                removeAppTask();
                 return;
             }
             if (launchDispatchedAtMs > 0 && SystemClock.uptimeMillis() - launchDispatchedAtMs >= 12000L) {
                 String label = (activeLaunchAppName != null && !activeLaunchAppName.isEmpty()) ? activeLaunchAppName : target;
                 Log.w("IpaBox", target + " launch timed out without foreground, returning to IpaBox");
                 sessionBundleId = null;
+                if (panel != null) panel.setAppRevealAllowed(false);
                 hideLaunchOverlayImmediate();
                 Toast.makeText(ContainerActivity.this,
                         getString(R.string.app_crashed_on_launch, label), Toast.LENGTH_LONG).show();
-                finish();
+                removeAppTask();
                 return;
             }
             fpsHandler.postDelayed(this, 50L);
@@ -557,22 +925,24 @@ public final class ContainerActivity extends Activity {
                     String label = (sessionAppName != null && !sessionAppName.isEmpty()) ? sessionAppName : target;
                     Log.i("IpaBox", target + " exited (" + elapsedMs + "ms), returning to IpaBox");
                     sessionBundleId = null;
+                    if (panel != null) panel.setAppRevealAllowed(false);
                     hideLaunchOverlayImmediate();
                     if (elapsedMs >= 0 && elapsedMs < 2500L) {
                         Toast.makeText(ContainerActivity.this,
                                 getString(R.string.app_exited_unexpectedly, label), Toast.LENGTH_LONG).show();
                     }
-                    finish();
+                    removeAppTask();
                     return;
                 } else if (state.equals(crashedPrefix) || state.startsWith(crashedPrefix + " ")) {
                     long elapsedMs = parseElapsedMs(state, crashedPrefix);
                     String label = (sessionAppName != null && !sessionAppName.isEmpty()) ? sessionAppName : target;
                     Log.w("IpaBox", target + " crashed on launch (" + elapsedMs + "ms), returning to IpaBox");
                     sessionBundleId = null;
+                    if (panel != null) panel.setAppRevealAllowed(false);
                     hideLaunchOverlayImmediate();
                     Toast.makeText(ContainerActivity.this,
                             getString(R.string.app_crashed_on_launch, label), Toast.LENGTH_LONG).show();
-                    finish();
+                    removeAppTask();
                     return;
                 }
             }
@@ -652,16 +1022,24 @@ public final class ContainerActivity extends Activity {
 
     private void showLaunchOverlay(String bundleId, String appName) {
         if (launchOverlay == null || !ContainerBridge.hasDirectLaunchDaemon(this)) return;
+        if (panel != null) panel.setAppRevealAllowed(false);
         fpsHandler.removeCallbacks(pollLaunchResult);
+        fpsHandler.removeCallbacks(revealSettleTask);
         fpsHandler.removeCallbacks(fadeOutOverlayTask);
+        pendingRevealBundleId = null;
         activeLaunchBundleId = bundleId;
         activeLaunchAppName = appName;
         launchOverlayShownAtMs = SystemClock.uptimeMillis();
         launchDispatchedAtMs = 0L;
         launchOkAtMs = 0L;
         String label = (appName != null && !appName.isEmpty()) ? appName : bundleId;
-        launchIconView.setImageDrawable(null);
-        launchIconView.setVisibility(View.GONE);
+        if (bundleId.equals(sessionBundleId) && sessionIcon != null) {
+            launchIconView.setImageBitmap(sessionIcon);
+            launchIconView.setVisibility(View.VISIBLE);
+        } else {
+            launchIconView.setImageDrawable(null);
+            launchIconView.setVisibility(View.GONE);
+        }
         launchTitleView.setText(getString(R.string.launching_app, label));
         launchOverlay.animate().cancel();
         launchOverlayFading = false;
@@ -673,20 +1051,18 @@ public final class ContainerActivity extends Activity {
     }
 
     private void revealLaunchedApp(String target) {
-        lastActiveBundleId = target;
         if (launchOverlay == null || launchOverlay.getVisibility() != View.VISIBLE
                 || launchOverlayFading || launchOverlayFadeScheduled) {
             return;
         }
-        if (switchingFromOtherApp) {
-            switchingFromOtherApp = false;
-            launchOverlayFadeScheduled = true;
-            fpsHandler.removeCallbacks(pollLaunchResult);
-            fpsHandler.removeCallbacks(fadeOutOverlayTask);
-            fpsHandler.postDelayed(fadeOutOverlayTask, APP_SWITCH_SETTLE_MS);
-        } else {
-            fadeOutLaunchOverlay();
-        }
+        pendingRevealBundleId = target;
+        launchOverlayFadeScheduled = true;
+        long settleMs = switchingFromOtherApp ? REVEAL_SETTLE_SWITCH_MS : REVEAL_SETTLE_COLD_MS;
+        switchingFromOtherApp = false;
+        fpsHandler.removeCallbacks(pollLaunchResult);
+        fpsHandler.removeCallbacks(revealSettleTask);
+        fpsHandler.removeCallbacks(fadeOutOverlayTask);
+        fpsHandler.postDelayed(revealSettleTask, settleMs);
     }
 
     private void startLaunchPolling(String bundleId) {
@@ -728,7 +1104,9 @@ public final class ContainerActivity extends Activity {
 
     private void hideLaunchOverlayImmediate() {
         fpsHandler.removeCallbacks(pollLaunchResult);
+        fpsHandler.removeCallbacks(revealSettleTask);
         fpsHandler.removeCallbacks(fadeOutOverlayTask);
+        pendingRevealBundleId = null;
         launchOverlayFading = false;
         launchOverlayFadeScheduled = false;
         activeLaunchBundleId = null;
@@ -756,8 +1134,7 @@ public final class ContainerActivity extends Activity {
         edgeHandle = handle;
 
         LinearLayout pill = new LinearLayout(this);
-        pill.setOrientation(LinearLayout.HORIZONTAL);
-        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setOrientation(LinearLayout.VERTICAL);
         pill.setPadding(dp(10), dp(6), dp(8), dp(6));
         GradientDrawable pillBg = new GradientDrawable();
         pillBg.setColor(0xE614181E);
@@ -767,35 +1144,70 @@ public final class ContainerActivity extends Activity {
         pill.setVisibility(View.GONE);
         controlPill = pill;
 
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
         fpsLabel = new TextView(this);
         fpsLabel.setText("-- FPS");
         fpsLabel.setTextColor(0xFF3DDC84);
         fpsLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         fpsLabel.setTypeface(Typeface.DEFAULT_BOLD);
         fpsLabel.setPadding(dp(2), 0, dp(8), 0);
-        pill.addView(fpsLabel);
+        topRow.addView(fpsLabel);
 
         TextView homeBtn = pillAction(getString(R.string.overlay_home), 0xFFF5F5F7, 0xFF242A32);
         homeBtn.setOnClickListener(v -> backWithoutGesture());
         LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         btnLp.rightMargin = dp(6);
-        pill.addView(homeBtn, btnLp);
+        topRow.addView(homeBtn, btnLp);
 
         TextView stopBtn = pillAction(getString(R.string.overlay_stop), 0xFFFF6961, 0xFF2D1E22);
         stopBtn.setOnClickListener(v -> {
+            if (panel != null) panel.setAppRevealAllowed(false);
             new Thread(Kernel::shutdown, "overlay-stop").start();
-            finish();
+            finishOtherSlots();
+            removeAppTask();
         });
-        pill.addView(stopBtn, btnLp);
+        topRow.addView(stopBtn, btnLp);
 
         TextView closeBtn = pillAction("×", 0xFF8E8E93, 0xFF242A32);
         closeBtn.setOnClickListener(v -> setOverlayExpanded(false));
-        pill.addView(closeBtn);
+        topRow.addView(closeBtn);
+
+        pill.addView(topRow, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        View divider = new View(this);
+        divider.setBackgroundColor(0x33FFFFFF);
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, dp(1)));
+        divLp.topMargin = dp(6);
+        divLp.bottomMargin = dp(6);
+        divider.setVisibility(View.GONE);
+        switcherDivider = divider;
+        pill.addView(divider, divLp);
+
+        HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setHorizontalScrollBarEnabled(false);
+        scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        scroll.setVisibility(View.GONE);
+        switcherScroll = scroll;
+
+        LinearLayout strip = new LinearLayout(this);
+        strip.setOrientation(LinearLayout.HORIZONTAL);
+        strip.setGravity(Gravity.CENTER_VERTICAL);
+        switcherContainer = strip;
+        scroll.addView(strip, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        pill.addView(scroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.END | Gravity.CENTER_VERTICAL);
+        plp.leftMargin = dp(10);
         plp.rightMargin = dp(10);
 
         handle.setOnTouchListener(new View.OnTouchListener() {
@@ -839,6 +1251,7 @@ public final class ContainerActivity extends Activity {
         if (expanded) {
             edgeHandle.setVisibility(View.GONE);
             controlPill.setVisibility(View.VISIBLE);
+            refreshFloatingSwitcher();
             lastFpsFrames = DisplayLink.frames();
             lastFpsTimeMs = SystemClock.uptimeMillis();
             fpsLabel.setText("-- FPS");
@@ -863,6 +1276,105 @@ public final class ContainerActivity extends Activity {
         bg.setCornerRadius(dp(10));
         tv.setBackground(bg);
         return tv;
+    }
+
+    private void refreshFloatingSwitcher() {
+        if (switcherContainer == null || switcherScroll == null || switcherDivider == null) return;
+        List<SlotEntry> entries = new ArrayList<>();
+        synchronized (SLOT_LOCK) {
+            for (int i = 0; i < SLOT_CLASSES.length; i++) {
+                String bundle = slotBundles[i];
+                if (bundle == null) continue;
+                String name = slotNames[i] != null ? slotNames[i] : bundle;
+                entries.add(new SlotEntry(i, bundle, name, slotIcons[i], slotLastUsed[i]));
+            }
+        }
+        if (entries.size() < 2) {
+            switcherDivider.setVisibility(View.GONE);
+            switcherScroll.setVisibility(View.GONE);
+            return;
+        }
+        entries.sort((a, b) -> {
+            boolean aCur = a.bundleId.equals(sessionBundleId);
+            boolean bCur = b.bundleId.equals(sessionBundleId);
+            if (aCur != bCur) return aCur ? -1 : 1;
+            return Long.compare(b.lastUsed, a.lastUsed);
+        });
+
+        switcherContainer.removeAllViews();
+        for (int i = 0; i < entries.size(); i++) {
+            SlotEntry entry = entries.get(i);
+            boolean active = entry.bundleId.equals(sessionBundleId);
+
+            LinearLayout chip = new LinearLayout(this);
+            chip.setOrientation(LinearLayout.VERTICAL);
+            chip.setGravity(Gravity.CENTER_HORIZONTAL);
+            chip.setPadding(dp(6), dp(4), dp(6), dp(4));
+            GradientDrawable chipBg = new GradientDrawable();
+            chipBg.setColor(active ? 0xFF1F2B24 : 0xFF242A32);
+            chipBg.setCornerRadius(dp(10));
+            if (active) chipBg.setStroke(Math.max(1, dp(1)), 0xFF3DDC84);
+            chip.setBackground(chipBg);
+
+            int iconSize = dp(28);
+            View iconView;
+            if (entry.icon != null) {
+                ImageView iv = new ImageView(this);
+                iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                iv.setImageBitmap(entry.icon);
+                iconView = iv;
+            } else {
+                TextView letter = new TextView(this);
+                String initial = entry.name.isEmpty() ? "?" : entry.name.substring(0, 1).toUpperCase();
+                letter.setText(initial);
+                letter.setTextColor(0xFFF5F5F7);
+                letter.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                letter.setTypeface(Typeface.DEFAULT_BOLD);
+                letter.setGravity(Gravity.CENTER);
+                letter.setBackgroundColor(HomeShortcuts.tileColor(entry.bundleId));
+                iconView = letter;
+            }
+            iconView.setClipToOutline(true);
+            iconView.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(7));
+                }
+            });
+            chip.addView(iconView, new LinearLayout.LayoutParams(iconSize, iconSize));
+
+            TextView nameView = new TextView(this);
+            nameView.setText(entry.name);
+            nameView.setTextColor(active ? 0xFFFFFFFF : 0xFFD0D4DC);
+            nameView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+            nameView.setSingleLine(true);
+            nameView.setEllipsize(TextUtils.TruncateAt.END);
+            nameView.setMaxWidth(dp(56));
+            nameView.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams nameLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            nameLp.topMargin = dp(3);
+            chip.addView(nameView, nameLp);
+
+            chip.setOnClickListener(v -> {
+                setOverlayExpanded(false);
+                if (!active) {
+                    startActivity(launchIntent(ContainerActivity.this, entry.bundleId, entry.name));
+                }
+            });
+            chip.setOnLongClickListener(v -> {
+                if (active) return false;
+                closeSlot(entry.slot);
+                return true;
+            });
+
+            LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            if (i + 1 < entries.size()) chipLp.rightMargin = dp(6);
+            switcherContainer.addView(chip, chipLp);
+        }
+        switcherDivider.setVisibility(View.VISIBLE);
+        switcherScroll.setVisibility(View.VISIBLE);
     }
 
     private int dp(float v) {

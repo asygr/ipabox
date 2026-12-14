@@ -7,12 +7,13 @@ import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.media.AudioTimestamp;
 import android.media.AudioTrack;
+import android.os.Build;
+import android.util.Log;
 
 import java.io.DataInputStream;
-import java.io.EOFException;
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
@@ -21,11 +22,18 @@ import java.nio.ByteOrder;
 
 /**
  * Container audio link client (reads PCM stream from guest iDroidAudio HAL on port 27043).
- * Pauses/flushes AudioTrack and drops audio focus when silent so AudioFlinger/DSP can sleep.
+ * Uses low-latency AudioTrack with a compact jitter cushion, stops on idle silence, manages
+ * audio focus, and exposes output latency so HapticLink stays synced with speaker output.
  */
 final class AudioLink {
-    private static final int FORMAT = 0x55414449;
-    private static final int IDLE_TIMEOUT_MS = 1500;
+    private static final String TAG = "IpaBoxAudio";
+    private static final int FORMAT = 0x55414449;  // 'IDAU'
+    private static final int IDLE_MS = 50;
+    private static final int TARGET_MS = 25;
+    private static final int BUFFER_MS = 60;
+    private static final int MAX_LAG_MS = 120;
+    private static final int MAX_SYNC_MS = 250;
+    private static final int DEFAULT_HAL_MS = 25;
 
     private final AudioManager audioManager;
     private volatile boolean running = true;
@@ -33,9 +41,14 @@ final class AudioLink {
     private int port = PanelLink.PORT + 1;
     private volatile Socket socket;
     private Thread thread;
+    private volatile int latencyMs;
 
     AudioLink(Context context) {
         this.audioManager = (AudioManager) context.getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
+    }
+
+    int outputLatencyMs() {
+        return latencyMs;
     }
 
     synchronized void start(int port) {
@@ -54,30 +67,17 @@ final class AudioLink {
             s = socket;
             t = thread;
         }
+        latencyMs = 0;
         if (s != null) {
             try { s.close(); } catch (IOException ignored) { }
         }
         if (t != null) t.interrupt();
     }
 
-    private boolean readPacket(InputStream in, byte[] buf) throws IOException {
-        int off = 0;
-        while (off < buf.length) {
-            try {
-                int n = in.read(buf, off, buf.length - off);
-                if (n < 0) throw new EOFException();
-                off += n;
-            } catch (SocketTimeoutException e) {
-                if (off == 0) return false;
-                if (!running) throw e;
-            }
-        }
-        return true;
-    }
-
     private void run() {
         long startedAt = android.os.SystemClock.uptimeMillis();
         byte[] header = new byte[16];
+        AudioTimestamp ts = new AudioTimestamp();
         AudioAttributes attrs = new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build();
@@ -96,8 +96,7 @@ final class AudioLink {
                     if (!running) break;
                     socket = s;
                 }
-                InputStream rawIn = s.getInputStream();
-                DataInputStream in = new DataInputStream(rawIn);
+                DataInputStream in = new DataInputStream(s.getInputStream());
                 in.readFully(header);
                 ByteBuffer h = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
                 int magic = h.getInt(), rate = h.getInt(), channels = h.getInt(), bits = h.getInt();
@@ -105,80 +104,171 @@ final class AudioLink {
                     throw new IOException("unexpected format");
                 int frame = channels * 2;
                 int mask = channels == 1 ? AudioFormat.CHANNEL_OUT_MONO : AudioFormat.CHANNEL_OUT_STEREO;
-                int tenth = rate / 10 * frame;
+                int minBytes = AudioTrack.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT);
+                if (minBytes <= 0) throw new IOException("AudioTrack.getMinBufferSize: " + minBytes);
+                int bufBytes = Math.max(minBytes, rate * BUFFER_MS / 1000 * frame);
+                bufBytes += (frame - bufBytes % frame) % frame;
                 track = new AudioTrack.Builder()
                         .setAudioAttributes(attrs)
                         .setAudioFormat(new AudioFormat.Builder()
                                 .setSampleRate(rate).setChannelMask(mask)
                                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-                        .setBufferSizeInBytes(Math.max(2 * tenth,
-                                AudioTrack.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT)))
+                        .setBufferSizeInBytes(bufBytes)
                         .setTransferMode(AudioTrack.MODE_STREAM)
+                        .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
                         .build();
-                byte[] samples = new byte[tenth / 10];
-                final int target = rate * 8 / 100;
+                int bufFrames = Math.max(1, track.getBufferSizeInFrames());
+                int target = Math.min(rate * TARGET_MS / 1000, Math.max(1, bufFrames / 2));
+                if (Build.VERSION.SDK_INT >= 31) track.setStartThresholdInFrames(target);
+                int maxLagBytes = Math.max(bufBytes, rate * MAX_LAG_MS / 1000 * frame);
+                int keepBytes = (target + rate * 15 / 1000) * frame;
+                byte[] buf = new byte[Math.max(frame, rate / 100 * frame)];
                 byte[] cushion = new byte[target * frame];
+                int carry = 0;
                 float level = 0;
-                int written = 0;
+                long written = 0;
+                long played = 0;
+                int lastHead = 0;
                 int playing = rate;
-                boolean active = false;
+                boolean rateAdjustable = true;
+                boolean trackActive = false;
+                long drainDeadline = 0;
+                int halLatencyMs = DEFAULT_HAL_MS;
                 while (running) {
-                    if (!readPacket(rawIn, samples)) {
-                        if (active) {
-                            track.pause();
-                            track.flush();
-                            active = false;
+                    if (trackActive && carry == 0) {
+                        int avail = in.available();
+                        int head = track.getPlaybackHeadPosition();
+                        int delta = head - lastHead;
+                        if (delta > 0) {
+                            played += delta;
+                            lastHead = head;
+                        }
+                        long aheadFrames = written - played;
+                        long totalLagBytes = Math.max(0L, aheadFrames) * frame + avail;
+                        if (totalLagBytes > maxLagBytes && avail >= frame) {
+                            long skip = Math.min(avail, totalLagBytes - keepBytes);
+                            skip -= skip % frame;
+                            while (skip > 0) {
+                                int drop = (int) Math.min(skip, buf.length);
+                                in.readFully(buf, 0, drop);
+                                skip -= drop;
+                            }
+                        }
+                    }
+                    int n;
+                    try {
+                        n = in.read(buf, carry, buf.length - carry);
+                    } catch (SocketTimeoutException e) {
+                        if (trackActive) {
+                            if (Build.VERSION.SDK_INT < 31 && written < bufFrames) {
+                                while (written < bufFrames) {
+                                    int pad = (int) Math.min(target, bufFrames - written);
+                                    writeFully(track, cushion, pad * frame);
+                                    written += pad;
+                                }
+                            }
+                            long now = android.os.SystemClock.uptimeMillis();
+                            if (drainDeadline == 0) drainDeadline = now + MAX_SYNC_MS;
+                            int delta = track.getPlaybackHeadPosition() - lastHead;
+                            long remaining = written - played - Math.max(0, delta);
+                            if (remaining > 0 && now < drainDeadline) {
+                                int waitMs = (int) Math.min(IDLE_MS, (remaining * 1000 + rate - 1) / rate);
+                                s.setSoTimeout(Math.max(1, waitMs));
+                                continue;
+                            }
+                            track.stop();
+                            if (rateAdjustable && playing != rate) {
+                                track.setPlaybackRate(rate);
+                                playing = rate;
+                            }
                             if (hasFocus && audioManager != null) {
                                 audioManager.abandonAudioFocusRequest(focusReq);
                                 hasFocus = false;
                             }
+                            trackActive = false;
+                            latencyMs = 0;
+                            written = 0;
+                            played = 0;
                             s.setSoTimeout(0);
-                            level = 0;
                         }
                         continue;
                     }
-                    if (!active) {
-                        s.setSoTimeout(IDLE_TIMEOUT_MS);
+                    if (n < 0) break;
+                    if (drainDeadline != 0) {
+                        drainDeadline = 0;
+                        if (trackActive) s.setSoTimeout(IDLE_MS);
+                    }
+                    int total = carry + n;
+                    int usable = total - (total % frame);
+                    int rem = total - usable;
+                    if (usable == 0) {
+                        carry = rem;
+                        continue;
+                    }
+                    if (!trackActive) {
                         if (!hasFocus && audioManager != null) {
                             audioManager.requestAudioFocus(focusReq);
                             hasFocus = true;
                         }
-                        if (playing != rate) {
-                            track.setPlaybackRate(rate);
-                            playing = rate;
-                        }
+                        lastHead = track.getPlaybackHeadPosition();
+                        written = 0;
+                        played = 0;
+                        int cw = writeFully(track, cushion, cushion.length);
+                        written += cw / frame;
+                        latencyMs = clampSyncMs(halLatencyMs + target * 1000 / rate);
                         track.play();
-                        active = true;
-                        written = track.getPlaybackHeadPosition();
-                        level = 0;
-                    }
-                    int ahead = written - track.getPlaybackHeadPosition();
-                    if (ahead <= 0) {
-                        written += Math.max(0, track.write(cushion, 0, cushion.length)) / frame;
+                        trackActive = true;
+                        int w = writeFully(track, buf, usable);
+                        written += w / frame;
                         level = target;
-                    } else if (ahead * frame + rawIn.available() > 3 * tenth) {
-                        int avail = rawIn.available();
-                        int skip = Math.min(avail, ahead * frame + avail - tenth);
-                        skip -= skip % frame;
-                        while (skip > 0) {
-                            int n = rawIn.read(samples, 0, Math.min(skip, samples.length));
-                            if (n <= 0) break;
-                            skip -= n;
+                        latencyMs = clampSyncMs(halLatencyMs + (int) (written * 1000L / rate));
+                        s.setSoTimeout(IDLE_MS);
+                    } else {
+                        int head = track.getPlaybackHeadPosition();
+                        int delta = head - lastHead;
+                        if (delta > 0) {
+                            played += delta;
+                            lastHead = head;
+                        }
+                        long ahead = written - played;
+                        if (ahead <= 0) {
+                            int cw = writeFully(track, cushion, cushion.length);
+                            written += cw / frame;
+                            ahead = cw / frame;
+                            level = target;
+                        }
+                        if (rateAdjustable) {
+                            level += (ahead - level) / 50f;
+                            float off = Math.max(-1f, Math.min(1f, (level - target) / target));
+                            int now = rate + Math.round(off * 10) * rate / 2000;
+                            if (now != playing) {
+                                if (track.setPlaybackRate(now) == AudioTrack.SUCCESS) {
+                                    playing = now;
+                                } else {
+                                    rateAdjustable = false;
+                                    playing = rate;
+                                }
+                            }
+                        }
+                        int w = writeFully(track, buf, usable);
+                        written += w / frame;
+                        long queuedFrames = Math.max(0L, written - played);
+                        int queuedMs = (int) (queuedFrames * 1000L / rate);
+                        int measured = measureLatencyMs(track, ts, written, rate, queuedMs);
+                        if (measured >= 0) {
+                            halLatencyMs = Math.max(0, Math.min(MAX_SYNC_MS, measured - queuedMs));
+                            latencyMs = clampSyncMs(measured);
+                        } else {
+                            latencyMs = clampSyncMs(halLatencyMs + queuedMs);
                         }
                     }
-                    level += (ahead - level) / 50;
-                    float off = Math.max(-1, Math.min(1, (level - target) / target));
-                    int now = rate + Math.round(off * 10) * rate / 2000;
-                    if (now != playing) {
-                        track.setPlaybackRate(now);
-                        playing = now;
-                    }
-                    int w = track.write(samples, 0, samples.length);
-                    if (w < 0) throw new IOException("AudioTrack: " + w);
-                    written += w / frame;
+                    if (rem > 0) System.arraycopy(buf, usable, buf, 0, rem);
+                    carry = rem;
                 }
-            } catch (IOException | RuntimeException ignored) {
+            } catch (IOException | RuntimeException e) {
+                if (running) Log.d(TAG, "audio link reconnect", e);
             } finally {
+                latencyMs = 0;
                 synchronized (this) {
                     socket = null;
                 }
@@ -191,5 +281,29 @@ final class AudioLink {
                 return;
             }
         }
+    }
+
+    private static int writeFully(AudioTrack track, byte[] samples, int length) throws IOException {
+        int offset = 0;
+        while (offset < length) {
+            int n = track.write(samples, offset, length - offset);
+            if (n <= 0) throw new IOException("AudioTrack write: " + n);
+            offset += n;
+        }
+        return offset;
+    }
+
+    private static int measureLatencyMs(AudioTrack track, AudioTimestamp ts, long written, int rate, int queuedMs) {
+        if (!track.getTimestamp(ts)) return -1;
+        if (ts.framePosition < 0 || ts.framePosition > written) return -1;
+        long nowNs = System.nanoTime();
+        long presentNs = ts.nanoTime + (written - ts.framePosition) * 1_000_000_000L / rate;
+        long delayMs = (presentNs - nowNs) / 1_000_000L;
+        if (delayMs < queuedMs - 20 || delayMs > MAX_SYNC_MS * 2L) return -1;
+        return (int) Math.max(0L, delayMs);
+    }
+
+    private static int clampSyncMs(int ms) {
+        return Math.max(0, Math.min(MAX_SYNC_MS, ms));
     }
 }

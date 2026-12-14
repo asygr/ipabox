@@ -14,7 +14,6 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
-import java.util.Enumeration;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -132,13 +131,16 @@ final class GuestFiles {
     private static boolean writeExecutable(File target, byte[] bytes) {
         try {
             target.getParentFile().mkdirs();
-            if (target.exists() && target.length() == bytes.length && Arrays.equals(bytes, readAll(target))) return true;
+            if (target.exists() && target.length() == bytes.length && Arrays.equals(bytes, readAll(target))) {
+                chmod(target, 0755);
+                return true;
+            }
             File fresh = new File(target.getPath() + ".new");
             try (OutputStream out = new FileOutputStream(fresh)) {
                 out.write(bytes);
             }
+            chmod(fresh, 0755);
             if (!fresh.renameTo(target)) return false;
-            target.setExecutable(true, false);
             return true;
         } catch (IOException e) {
             Log.w(TAG, "cannot install daemon", e);
@@ -211,7 +213,8 @@ final class GuestFiles {
     }
 
     private static void daemonJobs(Context c, File root) {
-        if (!new File(root, "System/Library/xpc/launchd.plist").exists()) return;
+        if (!new File(root, "System/Library/xpc/launchd.plist").exists()
+                && !new File(root, "System/Library/xpc/launchd.plist.orig").exists()) return;
         try {
             File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
             if (!fwprep.exists()) {
@@ -243,33 +246,23 @@ final class GuestFiles {
         }
     }
 
+    /** Applies exact POSIX permissions (e.g. 0755 or 0644), propagating errors as IOException. */
+    static void chmod(File f, int mode) throws IOException {
+        try {
+            android.system.Os.chmod(f.getPath(), mode);
+        } catch (android.system.ErrnoException e) {
+            throw new IOException("chmod " + Integer.toOctalString(mode) + " " + f, e);
+        }
+    }
+
     private static int copy(Context c, String prefix, File to) {
-        int files = 0;
-        try (ZipFile apk = new ZipFile(c.getApplicationInfo().sourceDir)) {
-            for (Enumeration<? extends ZipEntry> all = apk.entries(); all.hasMoreElements(); ) {
-                ZipEntry e = all.nextElement();
-                if (e.isDirectory() || !e.getName().startsWith(prefix)) continue;
-                files++;
-                File f = new File(to, e.getName().substring(prefix.length()));
-                if (!f.getCanonicalPath().startsWith(to.getCanonicalPath() + File.separator)) continue;
-                f.getParentFile().mkdirs();
-                byte[] bytes;
-                try (InputStream in = apk.getInputStream(e)) {
-                    bytes = readAll(in);
-                }
-                if (f.exists() && f.length() == bytes.length && Arrays.equals(bytes, readAll(f))) continue;
-                File fresh = new File(f.getPath() + ".new");
-                try (OutputStream out = new FileOutputStream(fresh)) {
-                    out.write(bytes);
-                }
-                if (!fresh.renameTo(f)) throw new IOException("cannot put " + f + " in place");
-                f.setExecutable(true, false);
-            }
+        try {
+            return BundleAssets.install(
+                    new File(c.getApplicationInfo().sourceDir), prefix, to, true, GuestFiles::chmod);
         } catch (IOException e) {
             Log.w(TAG, "cannot install " + prefix, e);
             return 0;
         }
-        return files;
     }
 
     private static byte[] readAll(InputStream in) throws IOException {

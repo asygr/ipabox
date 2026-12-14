@@ -185,6 +185,17 @@
     <string name="settings_clear_cache">清除容器缓存</string>
     <string name="settings_clear_cache_detail">清理安装临时文件与着色器/GPU 管线缓存</string>
     <string name="settings_cache_cleared">已清理 %1$s 容器缓存。</string>
+    <string name="settings_delete_system">删除 / 重装 iOS 系统</string>
+    <string name="settings_delete_system_detail">释放已安装系统、应用与数据占用的存储空间，便于重新安装</string>
+    <string name="settings_delete_system_deleting">正在删除 iOS 系统…</string>
+    <string name="settings_delete_system_busy">正在下载或安装固件，请先暂停或等待完成。</string>
+    <string name="settings_delete_system_not_installed">当前未安装 iOS 系统。</string>
+    <string name="settings_delete_system_confirm_title">删除已安装的 iOS 系统（%1$s）？</string>
+    <string name="settings_delete_system_confirm_body">系统内已安装的 IPA 应用和数据也会一并清空；IpaBox 设置与日志会保留。之后可重新导入或下载固件初始化使用。</string>
+    <string name="settings_delete_system_confirm_running">运行中的 iOS 容器会先停止。</string>
+    <string name="settings_delete_system_action">确认删除</string>
+    <string name="settings_delete_system_done">iOS 系统已删除，释放了 %1$s</string>
+    <string name="settings_delete_system_failed">部分系统文件未能完全删除。</string>
     <string name="settings_gpu_group">图形与性能（重启容器生效）</string>
     <string name="settings_gpu_enable">开启硬件 GPU 渲染</string>
     <string name="settings_gpu_enable_detail">Vulkan Metal 翻译器（支持 Mali-G925 与 Adreno）</string>
@@ -196,6 +207,9 @@
     <string name="settings_logs_detail">打包容器、GPU Host 与启动日志为 ZIP 文件</string>
     <string name="logs_collecting">正在收集日志…</string>
     <string name="logs_failed">收集日志失败：%1$s</string>
+    <string name="settings_qq_group">交流 QQ 群</string>
+    <string name="settings_qq_group_detail">1078522768 · 点击进群</string>
+    <string name="settings_qq_group_copied">未检测到 QQ，已复制群号 %1$s</string>
     <string name="settings_about">关于 IpaBox</string>
     <string name="settings_licenses">开源许可与致谢</string>
     <string name="about_body">IpaBox 是一个面向 Android 的 iOS 应用容器（dev.ipabox.app），提供原生应用管理与直启体验，底层结合 Darwin/Mach 用户态运行时与 Vulkan GPU 加速。</string>
@@ -245,11 +259,12 @@
     <!-- 下载进度预览与容器内悬浮控制条。 -->
     <string name="btn_view_progress">查看进度</string>
     <string name="settings_floating_bar">容器内悬浮控制条</string>
-    <string name="settings_floating_bar_detail">在运行 iOS 应用时右侧显示可拖动拉手，支持实时 FPS 与快速退出/停机</string>
+    <string name="settings_floating_bar_detail">在运行 iOS 应用时右侧显示可拖动拉手，支持实时 FPS、一键切换已打开应用与快速退出</string>
     <string name="settings_fill_screen">全屏铺满画面</string>
     <string name="settings_fill_screen_detail">自动适配手机屏幕比例以消除上下黑边（关闭则严格按 iPhone 19.5:9 原比例显示）</string>
     <string name="overlay_home">主页</string>
     <string name="overlay_stop">停止</string>
+    <string name="overlay_closed_app">已关闭 %1$s</string>
 
     <!-- OTA / itms-services 链接与扫码安装。 -->
     <string name="btn_install_url">链接 / 扫码安装</string>
