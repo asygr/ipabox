@@ -42,6 +42,7 @@ final class MotionSensors implements SensorEventListener {
 
     private final Sensor gravity;
     private int held;
+    private boolean reportOrientation;
 
     MotionSensors(Context context, PanelLink link) {
         this.context = context;
@@ -179,12 +180,17 @@ final class MotionSensors implements SensorEventListener {
         }
     };
 
+    void refreshOrientation() {
+        handler.post(() -> reportOrientation = true);
+    }
+
     private final SensorEventListener orientation = new SensorEventListener() {
         @Override
         public void onSensorChanged(SensorEvent e) {
             int now = Settings.System.getInt(resolver, Settings.System.ACCELEROMETER_ROTATION, 0) == 0
                     ? 1 : MotionAxes.fromGravity(e.values, G, displayRotation(), held);
-            if (now == held) return;
+            if (now == 0 || (now == held && !reportOrientation)) return;
+            reportOrientation = false;
             held = now;
             link.sensor(e.timestamp - (SystemClock.elapsedRealtimeNanos() - System.nanoTime()), ORIENTATION, now, 0, 0);
         }

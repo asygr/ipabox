@@ -6,6 +6,7 @@ import android.content.Context;
 import android.util.Log;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -103,15 +104,21 @@ final class FirmwareDownload {
             for (int i = 0; i < got.length; i++) got[i] = Math.max(0, Math.min(chunkSize(size, i), have - i * CHUNK));
             return got;
         }
-        try (BufferedReader r = new BufferedReader(new InputStreamReader(new FileInputStream(list), StandardCharsets.US_ASCII))) {
-            for (String line; (line = r.readLine()) != null; ) {
-                try {
-                    int plus = line.indexOf('+');
-                    int i = Integer.parseInt((plus < 0 ? line : line.substring(0, plus)).trim());
-                    if (i < 0 || i >= got.length) continue;
-                    long n = plus < 0 ? chunkSize(size, i) : Long.parseLong(line.substring(plus + 1).trim());
-                    if (n >= 0 && n <= chunkSize(size, i)) got[i] = Math.max(got[i], n);
-                } catch (NumberFormatException ignored) { }
+        try {
+            byte[] raw = readAll(list);
+            int end = raw.length;
+            while (end > 0 && raw[end - 1] != '\n') end--;
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(
+                    new ByteArrayInputStream(raw, 0, end), StandardCharsets.US_ASCII))) {
+                for (String line; (line = r.readLine()) != null; ) {
+                    try {
+                        int plus = line.indexOf('+');
+                        int i = Integer.parseInt((plus < 0 ? line : line.substring(0, plus)).trim());
+                        if (i < 0 || i >= got.length) continue;
+                        long n = plus < 0 ? chunkSize(size, i) : Long.parseLong(line.substring(plus + 1).trim());
+                        if (n >= 0 && n <= chunkSize(size, i)) got[i] = Math.max(got[i], n);
+                    } catch (NumberFormatException ignored) { }
+                }
             }
         } catch (IOException e) {
             Log.w(TAG, "cannot read " + list, e);
@@ -329,7 +336,7 @@ final class FirmwareDownload {
             for (int i = 0; i < got.length; i++) if (got[i] < chunkSize(size, i)) todo.add(i);
             status.phase = Phase.DOWNLOADING;
             try (RandomAccessFile file = new RandomAccessFile(part, "rw");
-                 FileOutputStream log = new FileOutputStream(list, true)) {
+                 FileOutputStream log = FirmwareChunkLog.append(list)) {
                 if (list.length() == 0) {
                     StringBuilder b = new StringBuilder();
                     for (int i = 0; i < got.length; i++)
@@ -508,7 +515,7 @@ final class FirmwareDownload {
 
     private byte[] get(long from, int count) throws IOException {
         HttpURLConnection c = from < 0 ? open(-count, -1) : open(from, from + count - 1);
-        try (InputStream in = c.getInputStream()) { return readAll(in); }
+        try (InputStream in = c.getInputStream()) { return FirmwareRange.metadata(in, count); }
         finally {
             connections.remove(c);
             c.disconnect();
@@ -529,28 +536,19 @@ final class FirmwareDownload {
         c.setRequestProperty("Accept-Encoding", "identity");
         c.setRequestProperty("Range", from < 0 ? "bytes=" + from : "bytes=" + from + "-" + to);
         if (etag != null) c.setRequestProperty("If-Range", etag);
-        int code;
         try {
-            code = c.getResponseCode();
+            int code = c.getResponseCode();
+            if (code == 200) throw new Failed("firmware changed on server", false);
+            if (code == 404 || code == 410) throw new Failed("firmware unavailable (" + code + ")", false);
+            if (code != 206) throw new IOException("HTTP " + code);
+            if (!FirmwareRange.sameArchive(c.getHeaderField("Content-Range"), IPSW_SIZE, from, to))
+                throw new Failed("unexpected firmware size", false);
+            if (etag == null) etag = c.getHeaderField("ETag");
+            return c;
         } catch (IOException e) {
             connections.remove(c);
             c.disconnect();
             throw e;
         }
-        if (code != 206) {
-            c.disconnect();
-            connections.remove(c);
-            if (code == 200) throw new Failed("firmware changed on server", false);
-            if (code == 404 || code == 410) throw new Failed("firmware unavailable (" + code + ")", false);
-            throw new IOException("HTTP " + code);
-        }
-        String range = c.getHeaderField("Content-Range");
-        if (range != null && range.contains("/")) {
-            String total = range.substring(range.indexOf('/') + 1).trim();
-            if (!total.equals("*") && Long.parseLong(total) != IPSW_SIZE)
-                throw new Failed("unexpected firmware size", false);
-        }
-        if (etag == null) etag = c.getHeaderField("ETag");
-        return c;
     }
 }

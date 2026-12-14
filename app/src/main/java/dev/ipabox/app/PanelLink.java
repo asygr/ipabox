@@ -45,6 +45,7 @@ final class PanelLink {
     private boolean started;
     private int port = PORT;
     private volatile Socket socket;
+    private volatile boolean firstTouch;
     private volatile boolean ringer = true;
     private volatile boolean ringerSet;
     private Thread reader, writer;
@@ -88,6 +89,11 @@ final class PanelLink {
     }
 
     void touch(long nanos, int finger, int phase, float x, float y) {
+        if (firstTouch && phase == DOWN) {
+            firstTouch = false;
+            MotionSensors ms = sensors;
+            if (ms != null) ms.refreshOrientation();
+        }
         sendInput(true, nanos, packet(TOUCH).putInt(finger).putInt(phase).putFloat(x).putFloat(y));
     }
 
@@ -162,6 +168,7 @@ final class PanelLink {
                     if (!running) break;
                     synchronized (queueLock) {
                         outbox.reset();
+                        firstTouch = true;
                         socket = s;
                     }
                 }

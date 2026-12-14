@@ -132,6 +132,11 @@ final class IpaInstaller {
             }
             File payloadDir = new File(part, "Payload");
             normalizeExtractedAppPlists(payloadDir);
+            String incomplete = IpaPayload.check(part);
+            if (incomplete != null) {
+                deleteAll(part);
+                return new InstallResult(false, incomplete, null, null);
+            }
             String[] meta = readBundleMetadata(payloadDir);
             if (!part.renameTo(new File(inbox, entry))) {
                 deleteAll(part);
@@ -230,7 +235,7 @@ final class IpaInstaller {
         while (name.startsWith("/")) name = name.substring(1);
         if (!name.regionMatches(true, 0, "Payload/", 0, 8)) return null;
         String rel = name.substring(8);
-        if (rel.isEmpty() || rel.startsWith("._")) return null;
+        if (rel.isEmpty() || IpaPayload.sidecar(name)) return null;
         return "Payload/" + Normalizer.normalize(rel, Normalizer.Form.NFD);
     }
 

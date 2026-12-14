@@ -8,6 +8,7 @@ exports:
   - targets: [ arm64-ios, arm64e-ios ]
     symbols:
       - _access
+      - _calloc
       - _chmod
       - _close
       - _dispatch_async_f
@@ -16,6 +17,7 @@ exports:
       - _dlsym
       - ___error
       - _free
+      - _lseek
       - _malloc
       - _memcmp
       - _memcpy
@@ -26,6 +28,7 @@ exports:
       - __NSConcreteGlobalBlock
       - _open
       - _read
+      - _realloc
       - _rename
       - _sleep
       - _snprintf
@@ -35,6 +38,7 @@ exports:
       - _strerror
       - _strlen
       - _strncmp
+      - _strrchr
       - _unlink
       - _usleep
       - _vsnprintf

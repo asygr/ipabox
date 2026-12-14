@@ -35,6 +35,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class PanelView extends SurfaceView implements SurfaceHolder.Callback, PanelLink.Listener {
     private volatile int requestedHz;
     private int activeDisplayModeId;
+    private float activeRefreshRate;
     private long lastModeCheckFrames;
     private volatile boolean modeIdle;
     private final Runnable idleDisplayMode = this::checkIdleDisplayMode;
@@ -195,9 +196,17 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
     }
 
+    private static float phoneAspect(Context context) {
+        try {
+            PhoneDisplay display = Kernel.phoneDisplay(context);
+            if (display != null) return (float) display.width / display.height;
+        } catch (IllegalArgumentException ignored) { }
+        return DEFAULT_ASPECT;
+    }
+
     private void layoutScreen(int width, int height) {
         if (width <= 0 || height <= 0) return;
-        float aspect = DEFAULT_ASPECT;
+        float aspect = phoneAspect(getContext());
         boolean hasFrame;
         long hostSize = 0;
         synchronized (lock) {
@@ -226,7 +235,19 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         float w = Math.min(width, height * aspect), h = w / aspect;
         float left = (width - w) / 2, top = (height - h) / 2;
         synchronized (lock) {
-            screen.set(left, top, left + w, top + h);
+            int l = Math.round(left);
+            int t = Math.round(top);
+            int r = Math.round(left + w);
+            int b = Math.round(top + h);
+            if (w <= width) {
+                l = Math.max(0, l);
+                r = Math.min(width, r);
+            }
+            if (h <= height) {
+                t = Math.max(0, t);
+                b = Math.min(height, b);
+            }
+            screen.set(l, t, r, b);
         }
         placeLayer();
     }
@@ -237,8 +258,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         synchronized (lock) {
             l = Math.round(screen.left);
             t = Math.round(screen.top);
-            w = Math.round(screen.width());
-            h = Math.round(screen.height());
+            w = Math.round(screen.right) - l;
+            h = Math.round(screen.bottom) - t;
             alpha = shown(SystemClock.uptimeMillis());
         }
         DisplayLink.alpha(this, alpha);
@@ -248,8 +269,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private void draw() {
         float alpha;
         boolean byFrame;
+        boolean layerOnScreen = DisplayLink.onScreen(this);
         synchronized (lock) {
             if (!surfaceReady) return;
+            if (layerOnScreen) frame = null;
             byFrame = frame == null;
         }
         if (byFrame) layoutByFrameSize();
@@ -281,6 +304,17 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         int w = getWidth(), h = getHeight();
         if (w <= 0 || h <= 0) return;
         layoutScreen(w, h);
+    }
+
+    /** Clears any stale CPU fallback bitmap once the GPU layer has completed on screen. */
+    void onLayerShown() {
+        if (!DisplayLink.onScreen(this)) return;
+        boolean hadFrame;
+        synchronized (lock) {
+            hadFrame = frame != null;
+            frame = null;
+        }
+        if (hadFrame) draw();
     }
 
     private void keepMoving() {
@@ -366,6 +400,19 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     @Override
     public void onFrame(int width, int height, ByteBuffer pixels) {
+        if (DisplayLink.onScreen(this)) {
+            boolean hadFrame;
+            synchronized (lock) {
+                hadFrame = frame != null;
+                frame = null;
+                ++linkFrames;
+            }
+            if (hadFrame) draw();
+            if (modeIdle && hasActiveDisplayTarget() && panelOn) {
+                post(this::boostDisplayMode);
+            }
+            return;
+        }
         boolean resized = false;
         synchronized (lock) {
             if (frame == null || frame.getWidth() != width || frame.getHeight() != height) {
@@ -377,7 +424,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
         if (resized) layoutScreen(getWidth(), getHeight());
         draw();
-        if (modeIdle && activeDisplayModeId != 0 && panelOn) {
+        if (modeIdle && hasActiveDisplayTarget() && panelOn) {
             post(this::boostDisplayMode);
         }
     }
@@ -398,7 +445,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         if (on) post(this::boostDisplayMode);
         else post(() -> {
             removeCallbacks(idleDisplayMode);
-            setPreferredDisplayMode(0);
+            setPreferredDisplay(0, 0f);
         });
     }
 
@@ -409,13 +456,20 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         post(() -> applyDisplayMode(hz));
     }
 
+    private boolean hasActiveDisplayTarget() {
+        return activeDisplayModeId != 0 || activeRefreshRate > 0f;
+    }
+
     private void applyDisplayMode(int hz) {
         Display display = getDisplay();
         if (display == null || !(getContext() instanceof Activity)) return;
         Display.Mode now = display.getMode(), best = null;
+        boolean oneSize = true;
         for (Display.Mode m : display.getSupportedModes()) {
-            if (m.getPhysicalWidth() != now.getPhysicalWidth() || m.getPhysicalHeight() != now.getPhysicalHeight())
+            if (m.getPhysicalWidth() != now.getPhysicalWidth() || m.getPhysicalHeight() != now.getPhysicalHeight()) {
+                oneSize = false;
                 continue;
+            }
             boolean enough = m.getRefreshRate() > hz - 1, bestEnough = best != null && best.getRefreshRate() > hz - 1;
             if (best == null || (enough && !bestEnough)
                     || (enough == bestEnough && (enough ? m.getRefreshRate() < best.getRefreshRate()
@@ -423,47 +477,52 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 best = m;
         }
         if (best == null) return;
+        int modeId = oneSize ? 0 : best.getModeId();
+        float rate = oneSize ? best.getRefreshRate() : 0f;
         if (Build.VERSION.SDK_INT >= 30 && DisplayLink.LOADED && hz > 60) {
-            activeDisplayModeId = best.getModeId();
+            activeDisplayModeId = modeId;
+            activeRefreshRate = rate;
             if (panelOn) boostDisplayMode();
             else {
                 removeCallbacks(idleDisplayMode);
-                setPreferredDisplayMode(0);
+                setPreferredDisplay(0, 0f);
             }
         } else {
             activeDisplayModeId = 0;
+            activeRefreshRate = 0f;
             removeCallbacks(idleDisplayMode);
-            setPreferredDisplayMode(best.getModeId());
+            setPreferredDisplay(modeId, rate);
         }
     }
 
-    private void setPreferredDisplayMode(int modeId) {
+    private void setPreferredDisplay(int modeId, float rate) {
         if (!(getContext() instanceof Activity)) return;
-        modeIdle = (modeId == 0 && activeDisplayModeId != 0);
+        modeIdle = (modeId == 0 && rate == 0f && hasActiveDisplayTarget());
         Window window = ((Activity) getContext()).getWindow();
         WindowManager.LayoutParams attrs = window.getAttributes();
-        if (attrs.preferredDisplayModeId == modeId) return;
+        if (attrs.preferredDisplayModeId == modeId && attrs.preferredRefreshRate == rate) return;
         attrs.preferredDisplayModeId = modeId;
+        attrs.preferredRefreshRate = rate;
         window.setAttributes(attrs);
     }
 
     private void boostDisplayMode() {
-        if (activeDisplayModeId == 0 || !panelOn) return;
+        if (!hasActiveDisplayTarget() || !panelOn) return;
         modeIdle = false;
-        setPreferredDisplayMode(activeDisplayModeId);
+        setPreferredDisplay(activeDisplayModeId, activeRefreshRate);
         lastModeCheckFrames = DisplayLink.frames();
         removeCallbacks(idleDisplayMode);
         postDelayed(idleDisplayMode, IDLE_VRR_MS);
     }
 
     private void checkIdleDisplayMode() {
-        if (activeDisplayModeId == 0) return;
+        if (!hasActiveDisplayTarget()) return;
         long now = DisplayLink.frames();
         if (panelOn && now != lastModeCheckFrames) {
             lastModeCheckFrames = now;
             postDelayed(idleDisplayMode, IDLE_VRR_MS);
         } else {
-            setPreferredDisplayMode(0);
+            setPreferredDisplay(0, 0f);
         }
     }
 
@@ -482,7 +541,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             java.util.Arrays.fill(pointerOfFinger, -1);
             post(() -> {
                 removeCallbacks(idleDisplayMode);
-                setPreferredDisplayMode(0);
+                setPreferredDisplay(0, 0f);
             });
         }
         draw();

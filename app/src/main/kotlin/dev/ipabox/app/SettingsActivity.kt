@@ -250,6 +250,9 @@ private fun SettingsScreen(
                     var disableBackdrop by remember {
                         mutableStateOf(ContainerSettings.isDisableBackdropCompute(context))
                     }
+                    var hwVideoDecode by remember {
+                        mutableStateOf(ContainerSettings.isHwVideoDecodeEnabled(context))
+                    }
                     var floatingBar by remember {
                         mutableStateOf(ContainerSettings.isFloatingBarEnabled(context))
                     }
@@ -513,6 +516,16 @@ private fun SettingsScreen(
                             onCheckedChange = {
                                 disableBackdrop = it
                                 ContainerSettings.setDisableBackdropCompute(context, it)
+                            },
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                        SettingsSwitchRow(
+                            title = stringResource(R.string.settings_hw_video_decode),
+                            detail = stringResource(R.string.settings_hw_video_decode_detail),
+                            checked = hwVideoDecode,
+                            onCheckedChange = {
+                                hwVideoDecode = it
+                                ContainerSettings.setHwVideoDecodeEnabled(context, it)
                             },
                         )
                         HorizontalDivider(modifier = Modifier.padding(start = 16.dp))

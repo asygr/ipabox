@@ -36,8 +36,8 @@ android {
         applicationId = "dev.ipabox.app"
         minSdk = 26
         targetSdk = 33
-        versionCode = 37
-        versionName = "0.10.0"
+        versionCode = 38
+        versionName = "0.11.0"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -94,6 +94,8 @@ android {
 
 val upstreamApkProp = providers.gradleProperty("ipabox.upstreamApk")
     .orElse(rootProject.layout.projectDirectory.file("build/upstream/iDroid-72f59f75.apk").asFile.absolutePath)
+val customNativeDirProp = providers.gradleProperty("ipabox.customNativeDir")
+    .orElse(rootProject.layout.projectDirectory.dir("build/custom-native").asFile.absolutePath)
 val gpuNativeDirProp = providers.gradleProperty("ipabox.gpuNativeDir")
     .orElse("")
 val ipaboxNativeDirProp = providers.gradleProperty("ipabox.nativeDir")
@@ -105,6 +107,10 @@ val cliToolFile = rootProject.layout.projectDirectory.file("tools/ipabox-dev")
 
 val stageRuntimeBinaries = tasks.register("stageRuntimeBinaries") {
     inputs.file(upstreamApkProp)
+    inputs.files(customNativeDirProp.map { dir ->
+        val f = File(dir)
+        if (f.isDirectory) fileTree(f) else files()
+    })
     inputs.files(gpuNativeDirProp.map { dir ->
         if (dir.isBlank()) files() else fileTree(dir)
     })
@@ -121,6 +127,7 @@ val stageRuntimeBinaries = tasks.register("stageRuntimeBinaries") {
 
     doLast {
         val upstreamApk = File(upstreamApkProp.get())
+        val customNativeDir = File(customNativeDirProp.get())
         val gpuNativePath = gpuNativeDirProp.get()
         val gpuNativeDir = if (gpuNativePath.isBlank()) null else File(gpuNativePath)
         val ipaboxNativeDir = File(ipaboxNativeDirProp.get())
@@ -197,6 +204,19 @@ val stageRuntimeBinaries = tasks.register("stageRuntimeBinaries") {
             val src = File(ipaboxNativeDir, lib)
             if (!src.isFile) throw GradleException("Missing IpaBox native lib: ${src.absolutePath}")
             src.copyTo(File(jniArm64, lib), overwrite = true)
+        }
+
+        if (customNativeDir.isDirectory) {
+            listOf(
+                "libikernel.so",
+                "libfwprep.so",
+                "libgpuhost.so",
+                "libreims_vgpu.so",
+                "libreims_vgpu_compile.so",
+            ).forEach { lib ->
+                val src = File(customNativeDir, lib)
+                if (src.isFile) src.copyTo(File(jniArm64, lib), overwrite = true)
+            }
         }
 
         if (gpuNativeDir != null) {

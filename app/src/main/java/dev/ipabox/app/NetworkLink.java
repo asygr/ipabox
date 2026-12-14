@@ -128,9 +128,8 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
         }
     }
 
-    // isPrivateDnsActive arrived with Private DNS in API 28; below API 28 there is
-    // no Private DNS policy to respect.
     private static boolean privateDnsActive(LinkProperties properties) {
-        return Build.VERSION.SDK_INT >= 28 && properties.isPrivateDnsActive();
+        return Build.VERSION.SDK_INT >= 28
+                && (properties.getPrivateDnsServerName() != null || properties.isPrivateDnsActive());
     }
 }

@@ -20,6 +20,7 @@ public final class ContainerSettings {
     private static final String KEY_GPU = "gpu_enabled";
     private static final String KEY_HZ = "high_refresh_enabled";
     private static final String KEY_DISABLE_BACKDROP = "disable_backdrop_compute";
+    private static final String KEY_HW_VIDEO_DECODE = "hw_video_decode_enabled";
     private static final String KEY_DEV_BRIDGE = "dev_bridge_enabled";
     private static final String KEY_DEV_LAN = "dev_bridge_lan";
     private static final String KEY_DEV_TOKEN = "dev_bridge_token";
@@ -59,6 +60,14 @@ public final class ContainerSettings {
 
     static void setDisableBackdropCompute(Context c, boolean disabled) {
         prefs(c).edit().putBoolean(KEY_DISABLE_BACKDROP, disabled).apply();
+    }
+
+    static boolean isHwVideoDecodeEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_HW_VIDEO_DECODE, false);
+    }
+
+    static void setHwVideoDecodeEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean(KEY_HW_VIDEO_DECODE, enabled).apply();
     }
 
     static boolean isDevBridgeEnabled(Context c) {

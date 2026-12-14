@@ -28,7 +28,10 @@ final class Kernel {
     private static final long HOST_EXIT_MS = 3000;
     /** Active panel link port (audio link uses {@code panelPort + 1}); relocated if 27042/27043 are busy. */
     static volatile int panelPort = PanelLink.PORT;
+    private static final String AVC_DECODER = "--avc-decoder";
+    private static final String HEVC_DECODER = "--hevc-decoder";
     private static Process process;
+    private static VideoDecoderLink video;
     private static volatile boolean bootedWithGpu;
 
     enum State { NO_FIRMWARE, RUNNING, FAILED }
@@ -84,12 +87,23 @@ final class Kernel {
         return !expectGpu || isGpuHostRunning();
     }
 
+    static PhoneDisplay phoneDisplay(Context c) {
+        return phoneDisplay(c, lines(new File(home(c), "ikernel.args")));
+    }
+
+    private static PhoneDisplay phoneDisplay(Context c, List<String> extra) {
+        PhoneDisplay base = ContainerSettings.isFillScreenEnabled(c)
+                ? PhoneDisplay.forScreen(c) : new PhoneDisplay(390, 3);
+        return base.effective(extra);
+    }
+
     static synchronized State boot(Context c) {
         if (!hasFirmware(c)) return State.NO_FIRMWARE;
         NetworkLink.start(c, home(c));
         if (process == null) panelPort = savedPort(c);
         boolean daemonUpdateNeeded = GuestFiles.needsDaemonUpdate(c, new File(home(c), "root"));
         if (!daemonUpdateNeeded && isHealthy(c)) {
+            if (video == null) video = VideoDecoderLink.reattach(home(c));
             if (ContainerSettings.isKeepAliveEnabled(c)) ContainerKeepAliveService.start(c);
             return State.RUNNING;
         }
@@ -97,8 +111,19 @@ final class Kernel {
         BatteryLink.start(c);
         File home = home(c);
         List<String> extra = lines(new File(home, "ikernel.args"));
+        List<String> decoders = takeDecoderOptions(extra);
+        if (ContainerSettings.isHwVideoDecodeEnabled(c)) {
+            if (!decoders.contains(AVC_DECODER)) decoders.add(AVC_DECODER);
+            if (!decoders.contains(HEVC_DECODER)) decoders.add(HEVC_DECODER);
+        }
         Integer override = overridePort(extra);
         int port = override != null ? override : freePorts();
+        PhoneDisplay display = null;
+        try {
+            display = phoneDisplay(c, extra);
+        } catch (IllegalArgumentException e) {
+            Log.w(TAG, "invalid --phone-display", e);
+        }
         HomeReady.forget(c);
         ContainerBridge.clearPendingLaunchCommands(c);
         ContainerBridge.clearLastLaunchResult(c);
@@ -110,22 +135,29 @@ final class Kernel {
         cmd.add(new File(home, "root").getPath());
         cmd.add("--battery-socket");
         cmd.add(BatteryLink.socketPath(c).getPath());
+        if (display != null && !extra.contains("--phone-display")) {
+            cmd.add("--phone-display");
+            cmd.add(display.spec());
+        }
         GuestFiles.install(c, new File(home, "root"));
-        List<String> gpu = GpuHost.start(c, home);
+        List<String> gpu = GpuHost.start(c, home, display);
         bootedWithGpu = !gpu.isEmpty();
         cmd.addAll(gpu);
         if (gpu.isEmpty()) {
-            cmd.add("--guest-env");
+            cmd.add("--system-env");
             cmd.add("CA_DISABLE_ASYNCHRONOUS=1");
         }
         if (override == null && port != PanelLink.PORT) {
             cmd.add("--panel-port");
             cmd.add(String.valueOf(port));
         }
+        int beforeExtra = cmd.size();
         cmd.addAll(extra);
         Locales.apply(c, new File(home, "root"));
         List<String> program = lines(new File(home, "ikernel.run"));
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);
+        video = VideoDecoderLink.forBoot(home, !decoders.isEmpty());
+        if (video != null) cmd.addAll(beforeExtra, decoders);
         try {
             process = new ProcessBuilder(cmd)
                     .directory(home)
@@ -138,8 +170,26 @@ final class Kernel {
             if (ContainerSettings.isKeepAliveEnabled(c)) ContainerKeepAliveService.start(c);
             return State.RUNNING;
         } catch (IOException e) {
+            closeVideo();
             Log.e(TAG, "cannot start ikernel", e);
             return State.FAILED;
+        }
+    }
+
+    private static List<String> takeDecoderOptions(List<String> args) {
+        List<String> requested = new ArrayList<>();
+        for (int i = 0; i < args.size() && args.get(i).startsWith("-"); ) {
+            if (AVC_DECODER.equals(args.get(i)) || HEVC_DECODER.equals(args.get(i))) {
+                requested.add(args.remove(i));
+            } else i += 2;
+        }
+        return requested;
+    }
+
+    private static void closeVideo() {
+        if (video != null) {
+            video.close();
+            video = null;
         }
     }
 
@@ -327,6 +377,7 @@ final class Kernel {
     }
 
     private static void killAll() {
+        closeVideo();
         long began = android.os.SystemClock.uptimeMillis();
         GpuHost.clearHostProcess();
         File[] entries = new File("/proc").listFiles();

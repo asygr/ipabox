@@ -54,9 +54,18 @@ final class DisplayLink {
         return LOADED ? frameSizeNative() : 0;
     }
 
+    static synchronized boolean onScreen(PanelView view) {
+        return LOADED && view == owner && onScreenNative();
+    }
+
     private static void onFrameSize() {
         PanelView view = owner;
         if (view != null) view.post(view::layoutByFrameSize);
+    }
+
+    private static void onLayerShown() {
+        PanelView view = owner;
+        if (view != null) view.post(view::onLayerShown);
     }
 
     static synchronized void frameRate(PanelView view, float hz) {
@@ -85,6 +94,7 @@ final class DisplayLink {
     private static native void setAlpha(float alpha);
     private static native long frameCount();
     private static native long frameSizeNative();
+    private static native boolean onScreenNative();
     private static native void setPanel(int left, int top, int width, int height, boolean on);
 
     private DisplayLink() { }

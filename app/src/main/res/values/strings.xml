@@ -203,6 +203,8 @@
     <string name="settings_hz_enable_detail">Use ASurfaceTransaction frame rate lock when screen supports &gt;60 Hz</string>
     <string name="settings_backdrop_disable">Disable CA backdrop compute</string>
     <string name="settings_backdrop_disable_detail">Reduces compute dispatch storms and frame spikes on Mali/mobile GPUs</string>
+    <string name="settings_hw_video_decode">Hardware video decoding (H.264 / HEVC)</string>
+    <string name="settings_hw_video_decode_detail">Experimental: decode AVPlayer video with Android MediaCodec</string>
     <string name="settings_logs">Share logs</string>
     <string name="settings_logs_detail">Container, GPU host and setup logs in a ZIP archive</string>
     <string name="logs_collecting">Collecting logs…</string>

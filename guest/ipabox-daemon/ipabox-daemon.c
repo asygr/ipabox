@@ -99,6 +99,9 @@ extern int usleep(unsigned int useconds);
 extern int vsnprintf(char* str, size_t size, const char* format, va_list ap);
 extern long write(int fd, const void* buf, size_t nbyte);
 
+#define IPABOX_DARWIN_LIBC_DECLARED 1
+#include "adhoc_sign_freestanding.h"
+
 extern void* dispatch_get_global_queue(long identifier, unsigned long flags);
 extern void dispatch_async_f(void* queue, void* context, void (*work)(void*));
 extern uint32_t notify_register_dispatch(const char* name, int* out_token, void* queue,
@@ -355,6 +358,75 @@ static void* container_url(const char* cls_name, void* bundle_id_ns, void** err)
   return msg0(c, "url");
 }
 
+static const char kSideloadTeam[] = "IDROIDAPPS";
+
+static void* bundle_info_for_dir(void* dir_ns, void* info_cache) {
+  void* nsdict_cls = cls_named("NSDictionary");
+  void* cached = msg1(info_cache, "objectForKey:", dir_ns);
+  if (cached) {
+    return objc_opt_isKindOfClass(cached, nsdict_cls) ? cached : NULL;
+  }
+  void* plist_ns = msg1(dir_ns, "stringByAppendingPathComponent:", ns_str("Info.plist"));
+  void* data = ((void* (*)(void*, void*, void*, uintptr_t, void**))objc_msgSend)(
+      cls_named("NSData"), sel("dataWithContentsOfFile:options:error:"), plist_ns, 0, NULL);
+  void* info = data
+      ? ((void* (*)(void*, void*, void*, uintptr_t, uintptr_t*, void**))objc_msgSend)(
+            cls_named("NSPropertyListSerialization"),
+            sel("propertyListWithData:options:format:error:"), data, 0, NULL, NULL)
+      : NULL;
+  void* nsstr_cls = cls_named("NSString");
+  void* bid = objc_opt_isKindOfClass(info, nsdict_cls)
+      ? msg1(info, "objectForKey:", ns_str("CFBundleIdentifier"))
+      : NULL;
+  bool ok = objc_opt_isKindOfClass(bid, nsstr_cls) && ns_utf8(bid) && ns_utf8(bid)[0] != '\0';
+  void* sentinel = ok ? info : msg0(cls_named("NSNull"), "null");
+  if (sentinel) msg2(info_cache, "setObject:forKey:", sentinel, dir_ns);
+  return ok ? info : NULL;
+}
+
+static enum AdhocSignResult sign_bundle_macho(void* fm, void* path_ns, void* info_cache) {
+  void* attrs = msg2(fm, "attributesOfItemAtPath:error:", path_ns, NULL);
+  if (!attrs) return ADHOC_SIGN_SKIPPED;
+  const char* ftype = ns_utf8(msg1(attrs, "objectForKey:", ns_str("NSFileType")));
+  if (!ftype || strcmp(ftype, "NSFileTypeRegular") != 0) return ADHOC_SIGN_SKIPPED;
+
+  void* dir_ns = msg0(path_ns, "stringByDeletingLastPathComponent");
+  void* last_ns = msg0(path_ns, "lastPathComponent");
+  void* info = bundle_info_for_dir(dir_ns, info_cache);
+  void* nsstr_cls = cls_named("NSString");
+  void* ident_ns = info ? msg1(info, "objectForKey:", ns_str("CFBundleIdentifier")) : last_ns;
+  const char* ident = ns_utf8(ident_ns);
+  if (!ident || !ident[0]) return ADHOC_SIGN_SKIPPED;
+
+  void* exe = info ? msg1(info, "objectForKey:", ns_str("CFBundleExecutable")) : NULL;
+  const char* dir_ext = ns_utf8(msg0(dir_ns, "pathExtension"));
+  bool is_bundle = dir_ext && (strcmp(dir_ext, "app") == 0 || strcmp(dir_ext, "appex") == 0);
+  bool is_main = is_bundle && objc_opt_isKindOfClass(exe, nsstr_cls) &&
+                 msg_bool1(exe, "isEqualToString:", last_ns);
+
+  struct AdhocSignInfo sign = {ident, kSideloadTeam, NULL, 0, NULL, 0};
+  uint8_t* xml = NULL;
+  uint8_t* der = NULL;
+  if (is_main &&
+      !adhoc_app_entitlements(kSideloadTeam, ident, &xml, &sign.ents_xml_len, &der,
+                              &sign.ents_der_len)) {
+    return ADHOC_SIGN_ERROR;
+  }
+  sign.ents_xml = xml;
+  sign.ents_der = der;
+
+  const char* cpath = ns_fs_path(path_ns);
+  enum AdhocSignResult sr = cpath ? adhoc_sign_file_info(cpath, &sign) : ADHOC_SIGN_ERROR;
+  free(xml);
+  free(der);
+  if (is_main && sr == ADHOC_SIGN_SIGNED) {
+    const char* lname = ns_utf8(last_ns);
+    log_msg("%s: signed with keychain access group %s.%s", lname ? lname : ident, kSideloadTeam,
+            ident);
+  }
+  return sr;
+}
+
 static const char* ns_err_desc(void* err) {
   if (!err) return "unknown error";
   const char* s = ns_utf8(msg0(err, "localizedDescription"));
@@ -429,13 +501,35 @@ static bool install_entry(const char* entry_name, char* display_buf, size_t disp
 
   const char* app_cpath = ns_fs_path(app_ns);
   if (app_cpath) chmod(app_cpath, 0755);
+  void* info_cache = msg0(cls_named("NSMutableDictionary"), "dictionary");
+  if (info_cache) msg2(info_cache, "setObject:forKey:", info, app_ns);
   void* enumerator = msg1(fm, "enumeratorAtPath:", app_ns);
+  unsigned signed_count = 0;
   for (;;) {
+    void* rel_pool = objc_autoreleasePoolPush();
     void* rel = msg0(enumerator, "nextObject");
-    if (!rel) break;
+    if (!rel) {
+      objc_autoreleasePoolPop(rel_pool);
+      break;
+    }
     void* full = msg1(app_ns, "stringByAppendingPathComponent:", rel);
     const char* p = ns_fs_path(full);
     if (p) chmod(p, 0755);
+    enum AdhocSignResult sr = sign_bundle_macho(fm, full, info_cache);
+    if (sr == ADHOC_SIGN_SIGNED) {
+      ++signed_count;
+    } else if (sr == ADHOC_SIGN_ERROR) {
+      const char* rel_c = ns_utf8(rel);
+      log_msg("failed to ad-hoc sign %s", rel_c ? rel_c : "?");
+      snprintf(err_buf, err_cap, "Could not ad-hoc sign %s.", rel_c ? rel_c : "binary");
+      objc_autoreleasePoolPop(rel_pool);
+      return false;
+    }
+    objc_autoreleasePoolPop(rel_pool);
+  }
+  if (signed_count > 0) {
+    const char* bid_early = ns_utf8(bundle_id_ns);
+    log_msg("%s: ad-hoc signed %u Mach-O binaries", bid_early ? bid_early : "?", signed_count);
   }
 
   void* err = NULL;

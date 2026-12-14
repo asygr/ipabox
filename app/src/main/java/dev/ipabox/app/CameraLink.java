@@ -51,6 +51,8 @@ final class CameraLink implements Closeable {
     private static final class Client {
         final LocalSocket socket;
         final boolean front;
+        // Camera handler only. Each shutter byte needs its own frame on a preview-only stream.
+        int pendingPreviewShots;
 
         Client(LocalSocket socket, boolean front) {
             this.socket = socket;
@@ -69,7 +71,6 @@ final class CameraLink implements Closeable {
     private ImageReader stillReader;
     private CameraCaptureSession session;
     private Integer cameraRotation;
-    private boolean previewShot;
     private int copyRotation;
 
     CameraLink(Activity activity) throws IOException {
@@ -306,7 +307,6 @@ final class CameraLink implements Closeable {
             Size still = stillSize(activity, info, sizes);
             Size preview = previewSize(activity, sizes);
             if (preview == null) preview = still;
-            previewShot = false;
             reader = makeReader(client, out, preview, 0);
             if (!still.equals(preview))
                 stillReader = makeReader(client, out, still, 1);
@@ -377,8 +377,11 @@ final class CameraLink implements Closeable {
                     copyPlane(planes[1], frame, payload + width * height, width / 2, height / 2, 2, row, rotation);
                     copyPlane(planes[2], frame, payload + width * height + 1, width / 2, height / 2, 2, row, rotation);
                     if (tag == 0) {
-                        frame[0] = (byte) (previewShot ? 1 : 0);
-                        previewShot = false;
+                        frame[0] = 0;
+                        if (client.pendingPreviewShots > 0) {
+                            frame[0] = 1;
+                            client.pendingPreviewShots--;
+                        }
                     }
                 }
                 sending = true;
@@ -396,8 +399,8 @@ final class CameraLink implements Closeable {
     }
 
     private void captureStill(Client client) {
-        if (current != client || session == null) return;
-        if (stillReader == null) { previewShot = true; return; }
+        if (current != client || activeClient != client || session == null) return;
+        if (stillReader == null) { client.pendingPreviewShots++; return; }
         try {
             CaptureRequest shot = request(CameraDevice.TEMPLATE_STILL_CAPTURE, stillReader.getSurface());
             session.capture(shot, new CameraCaptureSession.CaptureCallback() {
