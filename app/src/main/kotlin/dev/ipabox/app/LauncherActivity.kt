@@ -19,6 +19,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,9 +30,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items as listItems
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -40,25 +44,57 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.AddToHomeScreen
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.Book
+import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.Calculate
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.DirectionsRun
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material.icons.outlined.Mail
+import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Newspaper
+import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Podcasts
 import androidx.compose.material.icons.outlined.PowerSettingsNew
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.ShoppingBag
+import androidx.compose.material.icons.outlined.ShowChart
+import androidx.compose.material.icons.outlined.Straighten
+import androidx.compose.material.icons.outlined.Translate
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Tv
+import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.outlined.Watch
+import androidx.compose.ui.unit.Dp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -314,6 +350,8 @@ private data class LauncherSnapshot(
     val showSystemTools: Boolean = true,
     val userApps: List<AppRegistry.AppInfo> = emptyList(),
     val systemApps: List<AppRegistry.AppInfo> = emptyList(),
+    val pinnedApps: Set<String> = emptySet(),
+    val unpinnedUserApps: Set<String> = emptySet(),
 )
 
 private fun launchIosApp(context: Context, bundleId: String, displayName: String) {
@@ -350,6 +388,7 @@ private fun LauncherScreen(
     var selectedAppMenu by remember { mutableStateOf<AppRegistry.AppInfo?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var pendingConfirm by remember { mutableStateOf<Pair<AppRegistry.AppInfo, AppConfirmAction>?>(null) }
+    var showManagePinnedDialog by remember { mutableStateOf(false) }
     var showOtaDialog by remember { mutableStateOf(false) }
     var otaInitialUrl by remember { mutableStateOf("") }
     var availableUpdate by remember { mutableStateOf<UpdateChecker.ReleaseInfo?>(null) }
@@ -431,14 +470,20 @@ private fun LauncherScreen(
             val gpu = ContainerSettings.isGpuEnabled(appContext)
             val showSystemTools = ContainerSettings.isShowSystemToolsEnabled(appContext)
             val userApps = if (setupNeeded) emptyList() else AppRegistry.scanUserApps(appContext)
-            val systemApps = if (setupNeeded || !showSystemTools) emptyList() else AppRegistry.scanSystemApps(appContext)
+            val systemApps = if (setupNeeded) emptyList() else AppRegistry.scanSystemApps(appContext)
+            val pinnedApps = if (setupNeeded) emptySet() else ContainerSettings.getPinnedApps(appContext)
+            val unpinnedUserApps = if (setupNeeded) emptySet() else ContainerSettings.getUnpinnedUserApps(appContext)
+            val topApps = userApps.filter { it.bundleId !in unpinnedUserApps } +
+                systemApps.filter { it.bundleId in pinnedApps }
+            val allUnpinnedApps = userApps.filter { it.bundleId in unpinnedUserApps } +
+                systemApps.filter { it.bundleId !in pinnedApps }
             val sig = if (setupNeeded) {
                 null
             } else {
-                (userApps + systemApps).joinToString("|") { "${it.bundleId}=${it.displayName}" }
+                (topApps + allUnpinnedApps).joinToString("|") { "${it.bundleId}=${it.displayName}" }
             }
             if (!setupNeeded && sig != prevSig) {
-                HomeShortcuts.syncShortcuts(appContext, userApps, systemApps)
+                HomeShortcuts.syncShortcuts(appContext, topApps, allUnpinnedApps)
             }
             LauncherSnapshot(
                 loaded = true,
@@ -447,10 +492,36 @@ private fun LauncherScreen(
                 showSystemTools = showSystemTools,
                 userApps = userApps,
                 systemApps = systemApps,
+                pinnedApps = pinnedApps,
+                unpinnedUserApps = unpinnedUserApps,
             ) to sig
         }
         lastShortcutSig = result.second
         state = result.first
+    }
+
+    fun togglePinToTop(app: AppRegistry.AppInfo, pinned: Boolean) {
+        ContainerSettings.setPinnedToTop(appContext, app.bundleId, app.system, pinned)
+        val nextPinned = if (app.system) {
+            if (pinned) state.pinnedApps + app.bundleId else state.pinnedApps - app.bundleId
+        } else {
+            state.pinnedApps
+        }
+        val nextUnpinnedUser = if (!app.system) {
+            if (pinned) state.unpinnedUserApps - app.bundleId else state.unpinnedUserApps + app.bundleId
+        } else {
+            state.unpinnedUserApps
+        }
+        val nextState = state.copy(pinnedApps = nextPinned, unpinnedUserApps = nextUnpinnedUser)
+        state = nextState
+        val nextTop = nextState.userApps.filter { it.bundleId !in nextUnpinnedUser } +
+            nextState.systemApps.filter { it.bundleId in nextPinned }
+        val nextRest = nextState.userApps.filter { it.bundleId in nextUnpinnedUser } +
+            nextState.systemApps.filter { it.bundleId !in nextPinned }
+        lastShortcutSig = (nextTop + nextRest).joinToString("|") { "${it.bundleId}=${it.displayName}" }
+        scope.launch(Dispatchers.IO) {
+            HomeShortcuts.syncShortcuts(appContext, nextTop, nextRest)
+        }
     }
 
     val pickIpaLauncher = rememberLauncherForActivityResult(
@@ -531,16 +602,35 @@ private fun LauncherScreen(
         },
     ) { innerPadding ->
         val trimmedQuery = searchQuery.trim()
-        val filteredUserApps = remember(state.userApps, trimmedQuery) {
-            if (trimmedQuery.isEmpty()) state.userApps
-            else state.userApps.filter {
+        val topApps = remember(state.userApps, state.systemApps, state.pinnedApps, state.unpinnedUserApps) {
+            state.userApps.filter { it.bundleId !in state.unpinnedUserApps } +
+                state.systemApps.filter { it.bundleId in state.pinnedApps }
+        }
+        val bottomApps = remember(
+            state.userApps,
+            state.systemApps,
+            state.pinnedApps,
+            state.unpinnedUserApps,
+            state.showSystemTools,
+        ) {
+            val unpinnedUsers = state.userApps.filter { it.bundleId in state.unpinnedUserApps }
+            val unpinnedSystems = if (state.showSystemTools) {
+                state.systemApps.filter { it.bundleId !in state.pinnedApps }
+            } else {
+                emptyList()
+            }
+            unpinnedUsers + unpinnedSystems
+        }
+        val filteredTopApps = remember(topApps, trimmedQuery) {
+            if (trimmedQuery.isEmpty()) topApps
+            else topApps.filter {
                 it.displayName.contains(trimmedQuery, ignoreCase = true) ||
                     it.bundleId.contains(trimmedQuery, ignoreCase = true)
             }
         }
-        val filteredSystemApps = remember(state.systemApps, trimmedQuery) {
-            if (trimmedQuery.isEmpty()) state.systemApps
-            else state.systemApps.filter {
+        val filteredBottomApps = remember(bottomApps, trimmedQuery) {
+            if (trimmedQuery.isEmpty()) bottomApps
+            else bottomApps.filter {
                 it.displayName.contains(trimmedQuery, ignoreCase = true) ||
                     it.bundleId.contains(trimmedQuery, ignoreCase = true)
             }
@@ -614,7 +704,7 @@ private fun LauncherScreen(
                     )
                 }
 
-                if (trimmedQuery.isNotEmpty() && filteredUserApps.isEmpty() && (!state.showSystemTools || filteredSystemApps.isEmpty())) {
+                if (trimmedQuery.isNotEmpty() && filteredTopApps.isEmpty() && filteredBottomApps.isEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         Text(
                             text = stringResource(R.string.search_apps_empty),
@@ -627,19 +717,21 @@ private fun LauncherScreen(
                         )
                     }
                 } else {
-                    if (trimmedQuery.isEmpty() || filteredUserApps.isNotEmpty()) {
+                    if (trimmedQuery.isEmpty() || filteredTopApps.isNotEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
+                            val canCustomize = state.userApps.isNotEmpty() || state.systemApps.isNotEmpty()
                             SectionHeader(
-                                title = stringResource(R.string.section_installed_apps),
-                                trailingHint = if (filteredUserApps.isNotEmpty()) stringResource(R.string.section_hint_long_press) else null,
+                                title = stringResource(R.string.section_pinned_apps),
+                                actionLabel = if (canCustomize) stringResource(R.string.section_manage_pinned) else null,
+                                onAction = if (canCustomize) { { showManagePinnedDialog = true } } else null,
                             )
                         }
-                        if (filteredUserApps.isEmpty()) {
+                        if (filteredTopApps.isEmpty()) {
                             item(span = { GridItemSpan(maxLineSpan) }) {
                                 EmptyAppsCard()
                             }
                         } else {
-                            items(filteredUserApps, key = { "user_${it.bundleId}" }) { app ->
+                            items(filteredTopApps, key = { "top_${it.bundleId}" }) { app ->
                                 IosAppTile(
                                     app = app,
                                     onLaunch = { launchIosApp(context, app.bundleId, app.displayName) },
@@ -648,11 +740,14 @@ private fun LauncherScreen(
                             }
                         }
                     }
-                    if (state.showSystemTools && filteredSystemApps.isNotEmpty()) {
+                    if (filteredBottomApps.isNotEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
-                            SectionHeader(stringResource(R.string.section_system_tools))
+                            SectionHeader(
+                                title = stringResource(R.string.section_all_ios_apps),
+                                trailingHint = stringResource(R.string.section_hint_long_press_pin),
+                            )
                         }
-                        items(filteredSystemApps, key = { "sys_${it.bundleId}" }) { app ->
+                        items(filteredBottomApps, key = { "all_${it.bundleId}" }) { app ->
                             IosAppTile(
                                 app = app,
                                 onLaunch = { launchIosApp(context, app.bundleId, app.displayName) },
@@ -712,6 +807,35 @@ private fun LauncherScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(stringResource(R.string.app_launch))
+                    }
+                    val isPinnedTop = if (app.system) {
+                        app.bundleId in state.pinnedApps
+                    } else {
+                        app.bundleId !in state.unpinnedUserApps
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            val nextPinned = !isPinnedTop
+                            selectedAppMenu = null
+                            togglePinToTop(app, nextPinned)
+                            Toast.makeText(
+                                context,
+                                context.getString(
+                                    if (nextPinned) R.string.app_pinned_top_done else R.string.app_unpinned_top_done,
+                                    app.displayName,
+                                ),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PushPin,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(stringResource(if (isPinnedTop) R.string.app_unpin_top else R.string.app_pin_top))
                     }
                     FilledTonalButton(
                         onClick = {
@@ -841,6 +965,17 @@ private fun LauncherScreen(
                     Text(stringResource(R.string.cancel))
                 }
             },
+        )
+    }
+
+    if (showManagePinnedDialog) {
+        ManagePinnedAppsDialog(
+            userApps = state.userApps,
+            systemApps = state.systemApps,
+            pinnedApps = state.pinnedApps,
+            unpinnedUserApps = state.unpinnedUserApps,
+            onTogglePin = { app, pinned -> togglePinToTop(app, pinned) },
+            onDismiss = { showManagePinnedDialog = false },
         )
     }
 
@@ -1239,7 +1374,12 @@ private fun SetupRequiredCard(
 }
 
 @Composable
-private fun SectionHeader(title: String, trailingHint: String? = null) {
+private fun SectionHeader(
+    title: String,
+    trailingHint: String? = null,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1253,12 +1393,246 @@ private fun SectionHeader(title: String, trailingHint: String? = null) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontWeight = FontWeight.SemiBold,
         )
-        if (!trailingHint.isNullOrEmpty()) {
+        if (!actionLabel.isNullOrEmpty() && onAction != null) {
+            TextButton(
+                onClick = onAction,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                modifier = Modifier.height(28.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Tune,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = actionLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+        } else if (!trailingHint.isNullOrEmpty()) {
             Text(
                 text = trailingHint,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+@Composable
+private fun ManagePinnedAppsDialog(
+    userApps: List<AppRegistry.AppInfo>,
+    systemApps: List<AppRegistry.AppInfo>,
+    pinnedApps: Set<String>,
+    unpinnedUserApps: Set<String>,
+    onTogglePin: (AppRegistry.AppInfo, Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var filter by remember { mutableStateOf("") }
+    val trimmed = filter.trim()
+    val filteredUsers = remember(userApps, trimmed) {
+        if (trimmed.isEmpty()) userApps
+        else userApps.filter {
+            it.displayName.contains(trimmed, ignoreCase = true) ||
+                it.bundleId.contains(trimmed, ignoreCase = true)
+        }
+    }
+    val filteredSystems = remember(systemApps, trimmed) {
+        if (trimmed.isEmpty()) systemApps
+        else systemApps.filter {
+            it.displayName.contains(trimmed, ignoreCase = true) ||
+                it.bundleId.contains(trimmed, ignoreCase = true)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.manage_pinned_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = stringResource(R.string.manage_pinned_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = filter,
+                    onValueChange = { filter = it },
+                    singleLine = true,
+                    shape = RoundedCornerShape(20.dp),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = null,
+                        )
+                    },
+                    trailingIcon = {
+                        if (filter.isNotEmpty()) {
+                            IconButton(onClick = { filter = "" }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = stringResource(R.string.cancel),
+                                )
+                            }
+                        }
+                    },
+                    placeholder = { Text(stringResource(R.string.search_apps_hint)) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (filteredUsers.isEmpty() && filteredSystems.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.search_apps_empty),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 20.dp),
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 380.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        if (filteredUsers.isNotEmpty()) {
+                            item(key = "hdr_users") {
+                                Text(
+                                    text = stringResource(R.string.manage_pinned_user_group),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
+                                )
+                            }
+                            listItems(filteredUsers, key = { "dlg_u_${it.bundleId}" }) { app ->
+                                val isPinned = app.bundleId !in unpinnedUserApps
+                                PinnedPickerRow(
+                                    app = app,
+                                    checked = isPinned,
+                                    onCheckedChange = { onTogglePin(app, it) },
+                                )
+                            }
+                        }
+                        if (filteredSystems.isNotEmpty()) {
+                            item(key = "hdr_systems") {
+                                Text(
+                                    text = stringResource(R.string.manage_pinned_system_group),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+                                )
+                            }
+                            listItems(filteredSystems, key = { "dlg_s_${it.bundleId}" }) { app ->
+                                val isPinned = app.bundleId in pinnedApps
+                                PinnedPickerRow(
+                                    app = app,
+                                    checked = isPinned,
+                                    onCheckedChange = { onTogglePin(app, it) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) {
+                Text(stringResource(R.string.done))
+            }
+        },
+    )
+}
+
+@Composable
+private fun PinnedPickerRow(
+    app: AppRegistry.AppInfo,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+    ) {
+        AppIconGraphic(
+            app = app,
+            size = 36.dp,
+            cornerRadius = 9.dp,
+            vectorSize = 18.dp,
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = app.displayName,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = app.bundleId,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Checkbox(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+        )
+    }
+}
+
+@Composable
+private fun AppIconGraphic(
+    app: AppRegistry.AppInfo,
+    size: Dp,
+    cornerRadius: Dp,
+    vectorSize: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val bmp = app.icon
+    if (bmp != null) {
+        Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = app.displayName,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+                .size(size)
+                .clip(RoundedCornerShape(cornerRadius)),
+        )
+    } else {
+        val sysIcon = if (app.system) systemToolVectorIcon(app.bundleId) else null
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = modifier
+                .size(size)
+                .clip(RoundedCornerShape(cornerRadius))
+                .background(Color(HomeShortcuts.tileColor(app.bundleId))),
+        ) {
+            if (sysIcon != null) {
+                Icon(
+                    imageVector = sysIcon,
+                    contentDescription = app.displayName,
+                    tint = Color.White,
+                    modifier = Modifier.size(vectorSize),
+                )
+            } else {
+                val initial = if (app.displayName.isEmpty()) "?" else app.displayName.take(1).uppercase()
+                Text(
+                    text = initial,
+                    style = if (size >= 50.dp) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                )
+            }
         }
     }
 }
@@ -1306,62 +1680,13 @@ private fun IosAppTile(
             .padding(vertical = 4.dp, horizontal = 2.dp),
     ) {
         Box(modifier = Modifier.size(64.dp)) {
-            val bmp = app.icon
-            if (bmp != null) {
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = app.displayName,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(58.dp)
-                        .align(Alignment.BottomCenter)
-                        .clip(RoundedCornerShape(14.dp)),
-                )
-            } else if (app.system) {
-                val sysIcon = systemToolVectorIcon(app.bundleId)
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(58.dp)
-                        .align(Alignment.BottomCenter)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(HomeShortcuts.tileColor(app.bundleId))),
-                ) {
-                    if (sysIcon != null) {
-                        Icon(
-                            imageVector = sysIcon,
-                            contentDescription = app.displayName,
-                            tint = Color.White,
-                            modifier = Modifier.size(28.dp),
-                        )
-                    } else {
-                        val initial = if (app.displayName.isEmpty()) "?" else app.displayName.take(1).uppercase()
-                        Text(
-                            text = initial,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                        )
-                    }
-                }
-            } else {
-                val initial = if (app.displayName.isEmpty()) "?" else app.displayName.take(1).uppercase()
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(58.dp)
-                        .align(Alignment.BottomCenter)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(HomeShortcuts.tileColor(app.bundleId))),
-                ) {
-                    Text(
-                        text = initial,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                    )
-                }
-            }
+            AppIconGraphic(
+                app = app,
+                size = 58.dp,
+                cornerRadius = 14.dp,
+                vectorSize = 28.dp,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
 
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer,
@@ -1402,5 +1727,35 @@ private fun systemToolVectorIcon(bundleId: String): ImageVector? = when (bundleI
     "com.apple.mobiletimer" -> Icons.Outlined.Schedule
     "com.apple.calculator" -> Icons.Outlined.Calculate
     "com.apple.mobilecal" -> Icons.Outlined.CalendarMonth
+    "com.apple.Maps" -> Icons.Outlined.Map
+    "com.apple.weather" -> Icons.Outlined.Cloud
+    "com.apple.Passbook" -> Icons.Outlined.AccountBalanceWallet
+    "com.apple.reminders" -> Icons.Outlined.Checklist
+    "com.apple.Music" -> Icons.Outlined.MusicNote
+    "com.apple.iBooks" -> Icons.Outlined.MenuBook
+    "com.apple.VoiceMemos" -> Icons.Outlined.Mic
+    "com.apple.shortcuts" -> Icons.Outlined.Bolt
+    "com.apple.tips" -> Icons.Outlined.Lightbulb
+    "com.apple.stocks" -> Icons.Outlined.ShowChart
+    "com.apple.compass" -> Icons.Outlined.Explore
+    "com.apple.measure" -> Icons.Outlined.Straighten
+    "com.apple.Translate" -> Icons.Outlined.Translate
+    "com.apple.freeform" -> Icons.Outlined.Brush
+    "com.apple.journal" -> Icons.Outlined.Book
+    "com.apple.MobileAddressBook" -> Icons.Outlined.Contacts
+    "com.apple.mobilemail" -> Icons.Outlined.Mail
+    "com.apple.Health" -> Icons.Outlined.FavoriteBorder
+    "com.apple.Fitness" -> Icons.Outlined.DirectionsRun
+    "com.apple.podcasts" -> Icons.Outlined.Podcasts
+    "com.apple.news" -> Icons.Outlined.Newspaper
+    "com.apple.AppStore" -> Icons.Outlined.ShoppingBag
+    "com.apple.MobileSMS" -> Icons.Outlined.ChatBubbleOutline
+    "com.apple.facetime" -> Icons.Outlined.Videocam
+    "com.apple.mobilephone" -> Icons.Outlined.Phone
+    "com.apple.Magnifier" -> Icons.Outlined.Search
+    "com.apple.findmy" -> Icons.Outlined.LocationOn
+    "com.apple.Home" -> Icons.Outlined.Home
+    "com.apple.Bridge" -> Icons.Outlined.Watch
+    "com.apple.tv" -> Icons.Outlined.Tv
     else -> null
 }

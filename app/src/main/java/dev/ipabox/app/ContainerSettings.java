@@ -6,6 +6,9 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 import java.security.SecureRandom;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * Persisted container runtime, GPU, and developer debugging bridge settings.
@@ -31,6 +34,8 @@ public final class ContainerSettings {
     private static final String KEY_FILL_SCREEN = "fill_screen";
     private static final String KEY_SHOW_SYSTEM_TOOLS = "show_system_tools";
     private static final String KEY_THEME_MODE = "theme_mode";
+    private static final String KEY_PINNED_APPS = "launcher_pinned_apps";
+    private static final String KEY_UNPINNED_USER_APPS = "launcher_unpinned_user_apps";
 
     private ContainerSettings() { }
 
@@ -142,6 +147,51 @@ public final class ContainerSettings {
     public static void setThemeMode(Context c, int mode) {
         int clean = (mode == THEME_LIGHT || mode == THEME_DARK) ? mode : THEME_SYSTEM;
         prefs(c).edit().putInt(KEY_THEME_MODE, clean).apply();
+    }
+
+    static Set<String> getPinnedApps(Context c) {
+        Set<String> raw = prefs(c).getStringSet(KEY_PINNED_APPS, null);
+        return raw == null ? new HashSet<>() : new HashSet<>(raw);
+    }
+
+    static Set<String> getUnpinnedUserApps(Context c) {
+        Set<String> raw = prefs(c).getStringSet(KEY_UNPINNED_USER_APPS, null);
+        return raw == null ? new HashSet<>() : new HashSet<>(raw);
+    }
+
+    static boolean isPinnedToTop(Context c, String bundleId, boolean isSystem) {
+        if (bundleId == null || bundleId.isEmpty()) return false;
+        return isSystem
+                ? getPinnedApps(c).contains(bundleId)
+                : !getUnpinnedUserApps(c).contains(bundleId);
+    }
+
+    static void setPinnedToTop(Context c, String bundleId, boolean isSystem, boolean pinned) {
+        if (bundleId == null || bundleId.isEmpty()) return;
+        if (isSystem) {
+            Set<String> next = getPinnedApps(c);
+            if (pinned) next.add(bundleId);
+            else next.remove(bundleId);
+            prefs(c).edit().putStringSet(KEY_PINNED_APPS, next).apply();
+        } else {
+            Set<String> next = getUnpinnedUserApps(c);
+            if (pinned) next.remove(bundleId);
+            else next.add(bundleId);
+            prefs(c).edit().putStringSet(KEY_UNPINNED_USER_APPS, next).apply();
+        }
+    }
+
+    static void removeAppPinState(Context c, String bundleId) {
+        if (bundleId == null || bundleId.isEmpty()) return;
+        Set<String> pinned = getPinnedApps(c);
+        Set<String> unpinned = getUnpinnedUserApps(c);
+        boolean changedPinned = pinned.remove(bundleId);
+        boolean changedUnpinned = unpinned.remove(bundleId);
+        if (!changedPinned && !changedUnpinned) return;
+        SharedPreferences.Editor editor = prefs(c).edit();
+        if (changedPinned) editor.putStringSet(KEY_PINNED_APPS, pinned);
+        if (changedUnpinned) editor.putStringSet(KEY_UNPINNED_USER_APPS, unpinned);
+        editor.apply();
     }
 
     static synchronized String getDevBridgeToken(Context c) {

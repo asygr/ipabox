@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -36,6 +37,37 @@ final class AppRegistry {
             "com.apple.mobilecal"
     );
     private static final Set<String> PREFERRED_SYSTEM_SET = new HashSet<>(PREFERRED_SYSTEM_APPS);
+    private static final Set<String> HIDDEN_SYSTEM_BUNDLES = new HashSet<>(Arrays.asList(
+            "com.apple.springboard",
+            "com.apple.PreBoard",
+            "com.apple.purplebuddy",
+            "com.apple.Diagnostics",
+            "com.apple.DiagnosticsService",
+            "com.apple.FieldTest",
+            "com.apple.WebSheet",
+            "com.apple.TrustMe",
+            "com.apple.AdSheetPhone",
+            "com.apple.InCallService",
+            "com.apple.DemoApp",
+            "com.apple.iCloud",
+            "com.apple.Siri",
+            "com.apple.Spotlight",
+            "com.apple.CheckerBoard",
+            "com.apple.DataActivation",
+            "com.apple.ScreenTimeUnlock",
+            "com.apple.PrintStatus",
+            "com.apple.CoreAuthUI",
+            "com.apple.Batteries",
+            "com.apple.Family",
+            "com.apple.LoginUI",
+            "com.apple.SOSBuddy",
+            "com.apple.Setup",
+            "com.apple.webapp",
+            "com.apple.webapp1",
+            "com.apple.mobilesms.compose",
+            "com.apple.RemoteiCloudQuotaUI",
+            "com.apple.carkit.DNDBuddy"
+    ));
     private static final LruCache<String, AppInfo> APP_CACHE = new LruCache<String, AppInfo>(8 << 20) {
         @Override protected int sizeOf(String key, AppInfo info) {
             return 512 + (info.icon == null ? 0 : info.icon.getAllocationByteCount());
@@ -65,6 +97,43 @@ final class AppRegistry {
 
     private AppRegistry() { }
 
+    static boolean isAppleSystemBundleId(String bundleId) {
+        return bundleId != null && bundleId.startsWith("com.apple.");
+    }
+
+    static boolean isLaunchableSystemApp(String bundleId, Map<String, Object> map) {
+        if (bundleId == null || bundleId.isEmpty()) return false;
+        if (PREFERRED_SYSTEM_SET.contains(bundleId)) return true;
+        String exec = BinaryPlist.getString(map, "CFBundleExecutable");
+        if (exec == null || exec.isEmpty()) return false;
+        String pkgType = BinaryPlist.getString(map, "CFBundlePackageType");
+        if (pkgType != null && !"APPL".equals(pkgType)) return false;
+        if (isPlistTrue(map.get("LSUIElement")) || isPlistTrue(map.get("LSBackgroundOnly"))) return false;
+        Object tags = map.get("SBAppTags");
+        if (tags instanceof List<?>) {
+            for (Object tag : (List<?>) tags) {
+                if (tag instanceof String && "hidden".equalsIgnoreCase((String) tag)) {
+                    return false;
+                }
+            }
+        }
+        if (Boolean.FALSE.equals(map.get("SBIconVisibilityDefaultVisible"))) return false;
+        if (HIDDEN_SYSTEM_BUNDLES.contains(bundleId)) return false;
+        String lower = bundleId.toLowerCase(Locale.ROOT);
+        return !lower.endsWith("viewservice")
+                && !lower.endsWith("uiservice")
+                && !lower.endsWith("compositionservice")
+                && !lower.endsWith("authui")
+                && !lower.endsWith("authdialog")
+                && !lower.endsWith("extension")
+                && !lower.endsWith("widget")
+                && !lower.endsWith("service");
+    }
+
+    private static boolean isPlistTrue(Object v) {
+        return Boolean.TRUE.equals(v) || (v instanceof String && "1".equals(((String) v).trim()));
+    }
+
     static List<AppInfo> scanUserApps(Context c) {
         File containers = new File(Kernel.home(c), "root/private/var/containers/Bundle/Application");
         List<AppInfo> apps = new ArrayList<>();
@@ -76,7 +145,7 @@ final class AppRegistry {
             if (items == null) continue;
             for (File item : items) {
                 if (!item.isDirectory() || !item.getName().endsWith(".app")) continue;
-                AppInfo info = readApp(item, containerDir, false, null);
+                AppInfo info = readApp(item, containerDir, false, null, false, false);
                 if (info != null) apps.add(info);
             }
         }
@@ -85,21 +154,45 @@ final class AppRegistry {
     }
 
     static List<AppInfo> scanSystemApps(Context c) {
+        Map<String, AppInfo> byId = new LinkedHashMap<>();
         File sysDir = new File(Kernel.home(c), "root/Applications");
-        List<AppInfo> apps = new ArrayList<>();
         File[] items = sysDir.listFiles();
-        if (items == null) return apps;
-        for (File item : items) {
-            if (!item.isDirectory() || !item.getName().endsWith(".app")) continue;
-            AppInfo info = readApp(item, item, true, PREFERRED_SYSTEM_SET);
-            if (info == null) continue;
-            String friendly = systemToolLabel(c, info.bundleId, info.displayName);
-            apps.add(new AppInfo(info.bundleId, friendly, info.version, info.bundleDir,
-                    info.containerDir, info.icon, true));
+        if (items != null) {
+            for (File item : items) {
+                if (!item.isDirectory() || !item.getName().endsWith(".app")) continue;
+                AppInfo info = readApp(item, item, true, null, true, false);
+                if (info == null) continue;
+                String friendly = systemToolLabel(c, info.bundleId, info.displayName);
+                byId.putIfAbsent(info.bundleId, new AppInfo(info.bundleId, friendly, info.version,
+                        info.bundleDir, info.containerDir, info.icon, true));
+            }
         }
-        Collections.sort(apps, (a, b) -> Integer.compare(
-                PREFERRED_SYSTEM_APPS.indexOf(a.bundleId),
-                PREFERRED_SYSTEM_APPS.indexOf(b.bundleId)));
+        File containers = new File(Kernel.home(c), "root/private/var/containers/Bundle/Application");
+        File[] dirs = containers.listFiles();
+        if (dirs != null) {
+            for (File containerDir : dirs) {
+                if (!containerDir.isDirectory()) continue;
+                File[] containerItems = containerDir.listFiles();
+                if (containerItems == null) continue;
+                for (File item : containerItems) {
+                    if (!item.isDirectory() || !item.getName().endsWith(".app")) continue;
+                    AppInfo info = readApp(item, containerDir, true, null, true, true);
+                    if (info == null) continue;
+                    String friendly = systemToolLabel(c, info.bundleId, info.displayName);
+                    byId.putIfAbsent(info.bundleId, new AppInfo(info.bundleId, friendly, info.version,
+                            info.bundleDir, info.containerDir, info.icon, true));
+                }
+            }
+        }
+        List<AppInfo> apps = new ArrayList<>(byId.values());
+        Collections.sort(apps, (a, b) -> {
+            int ia = PREFERRED_SYSTEM_APPS.indexOf(a.bundleId);
+            int ib = PREFERRED_SYSTEM_APPS.indexOf(b.bundleId);
+            if (ia >= 0 && ib >= 0) return Integer.compare(ia, ib);
+            if (ia >= 0) return -1;
+            if (ib >= 0) return 1;
+            return a.displayName.compareToIgnoreCase(b.displayName);
+        });
         return apps;
     }
 
@@ -121,7 +214,6 @@ final class AppRegistry {
                 }
             }
         }
-        if (!PREFERRED_SYSTEM_SET.contains(bundleId)) return false;
         File sysDir = new File(Kernel.home(c), "root/Applications");
         File[] sysItems = sysDir.listFiles();
         if (sysItems != null) {
@@ -134,11 +226,12 @@ final class AppRegistry {
     }
 
     /**
-     * Finds a single installed user or curated system app, decoding at most that one app's icon.
+     * Finds a single installed user or system app, decoding at most that one app's icon.
      */
     static AppInfo findApp(Context c, String bundleId) {
         if (bundleId == null || bundleId.isEmpty()) return null;
         Set<String> target = Collections.singleton(bundleId);
+        boolean appleSystem = isAppleSystemBundleId(bundleId);
         File containers = new File(Kernel.home(c), "root/private/var/containers/Bundle/Application");
         File[] dirs = containers.listFiles();
         if (dirs != null) {
@@ -148,18 +241,24 @@ final class AppRegistry {
                 if (items == null) continue;
                 for (File item : items) {
                     if (!item.isDirectory() || !item.getName().endsWith(".app")) continue;
-                    AppInfo info = readApp(item, containerDir, false, target);
-                    if (info != null) return info;
+                    AppInfo info = readApp(item, containerDir, appleSystem, target, false, appleSystem);
+                    if (info != null) {
+                        if (appleSystem) {
+                            String friendly = systemToolLabel(c, info.bundleId, info.displayName);
+                            return new AppInfo(info.bundleId, friendly, info.version, info.bundleDir,
+                                    info.containerDir, info.icon, true);
+                        }
+                        return info;
+                    }
                 }
             }
         }
-        if (!PREFERRED_SYSTEM_SET.contains(bundleId)) return null;
         File sysDir = new File(Kernel.home(c), "root/Applications");
         File[] sysItems = sysDir.listFiles();
         if (sysItems != null) {
             for (File item : sysItems) {
                 if (!item.isDirectory() || !item.getName().endsWith(".app")) continue;
-                AppInfo info = readApp(item, item, true, target);
+                AppInfo info = readApp(item, item, true, target, false, false);
                 if (info != null) {
                     String friendly = systemToolLabel(c, info.bundleId, info.displayName);
                     return new AppInfo(info.bundleId, friendly, info.version, info.bundleDir,
@@ -182,6 +281,36 @@ final class AppRegistry {
             case "com.apple.mobiletimer": resId = R.string.sys_app_clock; break;
             case "com.apple.calculator": resId = R.string.sys_app_calculator; break;
             case "com.apple.mobilecal": resId = R.string.sys_app_calendar; break;
+            case "com.apple.Maps": resId = R.string.sys_app_maps; break;
+            case "com.apple.weather": resId = R.string.sys_app_weather; break;
+            case "com.apple.Passbook": resId = R.string.sys_app_wallet; break;
+            case "com.apple.reminders": resId = R.string.sys_app_reminders; break;
+            case "com.apple.Music": resId = R.string.sys_app_music; break;
+            case "com.apple.iBooks": resId = R.string.sys_app_books; break;
+            case "com.apple.VoiceMemos": resId = R.string.sys_app_voice_memos; break;
+            case "com.apple.shortcuts": resId = R.string.sys_app_shortcuts; break;
+            case "com.apple.tips": resId = R.string.sys_app_tips; break;
+            case "com.apple.stocks": resId = R.string.sys_app_stocks; break;
+            case "com.apple.compass": resId = R.string.sys_app_compass; break;
+            case "com.apple.measure": resId = R.string.sys_app_measure; break;
+            case "com.apple.Translate": resId = R.string.sys_app_translate; break;
+            case "com.apple.freeform": resId = R.string.sys_app_freeform; break;
+            case "com.apple.journal": resId = R.string.sys_app_journal; break;
+            case "com.apple.MobileAddressBook": resId = R.string.sys_app_contacts; break;
+            case "com.apple.mobilemail": resId = R.string.sys_app_mail; break;
+            case "com.apple.Health": resId = R.string.sys_app_health; break;
+            case "com.apple.Fitness": resId = R.string.sys_app_fitness; break;
+            case "com.apple.podcasts": resId = R.string.sys_app_podcasts; break;
+            case "com.apple.news": resId = R.string.sys_app_news; break;
+            case "com.apple.AppStore": resId = R.string.sys_app_appstore; break;
+            case "com.apple.MobileSMS": resId = R.string.sys_app_messages; break;
+            case "com.apple.facetime": resId = R.string.sys_app_facetime; break;
+            case "com.apple.mobilephone": resId = R.string.sys_app_phone; break;
+            case "com.apple.Magnifier": resId = R.string.sys_app_magnifier; break;
+            case "com.apple.findmy": resId = R.string.sys_app_findmy; break;
+            case "com.apple.Home": resId = R.string.sys_app_home; break;
+            case "com.apple.Bridge": resId = R.string.sys_app_watch; break;
+            case "com.apple.tv": resId = R.string.sys_app_tv; break;
             default: break;
         }
         return resId != 0 ? c.getString(resId) : fallback;
@@ -261,6 +390,7 @@ final class AppRegistry {
             deleteRecursively(dataDir);
         }
         HomeShortcuts.removeForApp(c, app.bundleId);
+        ContainerSettings.removeAppPinState(c, app.bundleId);
         return true;
     }
 
@@ -374,10 +504,13 @@ final class AppRegistry {
         }
     }
 
-    private static AppInfo readApp(File appDir, File containerDir, boolean system, Set<String> allowedBundleIds) {
+    private static AppInfo readApp(File appDir, File containerDir, boolean system,
+                                   Set<String> allowedBundleIds, boolean requireLaunchableSystem,
+                                   boolean requireAppleBundleId) {
         File plist = new File(appDir, "Info.plist");
         if (!plist.isFile()) return null;
-        String cacheKey = appDir.getPath() + ":" + plist.lastModified() + ":" + plist.length();
+        String cacheKey = appDir.getPath() + ":" + plist.lastModified() + ":" + plist.length()
+                + (system ? ":sys:" : ":usr:") + Locale.getDefault().toLanguageTag();
         AppInfo cached = APP_CACHE.get(cacheKey);
         if (cached != null) {
             return allowedBundleIds == null || allowedBundleIds.contains(cached.bundleId) ? cached : null;
@@ -386,6 +519,9 @@ final class AppRegistry {
             Map<String, Object> map = BinaryPlist.parse(plist);
             String bundleId = BinaryPlist.getString(map, "CFBundleIdentifier");
             if (bundleId == null || bundleId.isEmpty()) return null;
+            if (!system && isAppleSystemBundleId(bundleId)) return null;
+            if (requireAppleBundleId && !isAppleSystemBundleId(bundleId)) return null;
+            if (requireLaunchableSystem && !isLaunchableSystemApp(bundleId, map)) return null;
             if (allowedBundleIds != null && !allowedBundleIds.contains(bundleId)) return null;
             String displayName = BinaryPlist.getString(map, "CFBundleDisplayName");
             if (displayName == null || displayName.isEmpty()) displayName = BinaryPlist.getString(map, "CFBundleName");

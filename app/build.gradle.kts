@@ -96,6 +96,8 @@ val upstreamApkProp = providers.gradleProperty("ipabox.upstreamApk")
     .orElse(rootProject.layout.projectDirectory.file("build/upstream/iDroid-72f59f75.apk").asFile.absolutePath)
 val customNativeDirProp = providers.gradleProperty("ipabox.customNativeDir")
     .orElse(rootProject.layout.projectDirectory.dir("build/custom-native").asFile.absolutePath)
+val customGpuBundleDirProp = providers.gradleProperty("ipabox.customGpuBundleDir")
+    .orElse(rootProject.layout.projectDirectory.dir("build/custom-gpu-bundle/reims-graphics.bundle").asFile.absolutePath)
 val gpuNativeDirProp = providers.gradleProperty("ipabox.gpuNativeDir")
     .orElse("")
 val ipaboxNativeDirProp = providers.gradleProperty("ipabox.nativeDir")
@@ -108,6 +110,10 @@ val cliToolFile = rootProject.layout.projectDirectory.file("tools/ipabox-dev")
 val stageRuntimeBinaries = tasks.register("stageRuntimeBinaries") {
     inputs.file(upstreamApkProp)
     inputs.files(customNativeDirProp.map { dir ->
+        val f = File(dir)
+        if (f.isDirectory) fileTree(f) else files()
+    })
+    inputs.files(customGpuBundleDirProp.map { dir ->
         val f = File(dir)
         if (f.isDirectory) fileTree(f) else files()
     })
@@ -128,6 +134,7 @@ val stageRuntimeBinaries = tasks.register("stageRuntimeBinaries") {
     doLast {
         val upstreamApk = File(upstreamApkProp.get())
         val customNativeDir = File(customNativeDirProp.get())
+        val customGpuBundleDir = File(customGpuBundleDirProp.get())
         val gpuNativePath = gpuNativeDirProp.get()
         val gpuNativeDir = if (gpuNativePath.isBlank()) null else File(gpuNativePath)
         val ipaboxNativeDir = File(ipaboxNativeDirProp.get())
@@ -225,6 +232,12 @@ val stageRuntimeBinaries = tasks.register("stageRuntimeBinaries") {
                 if (!src.isFile) throw GradleException("Missing GPU native lib: ${src.absolutePath}")
                 src.copyTo(File(jniArm64, lib), overwrite = true)
             }
+        }
+
+        if (customGpuBundleDir.isDirectory && File(customGpuBundleDir, "reims-graphics").isFile) {
+            val bundleDst = File(assetsRoot, "gpu/reims-graphics.bundle")
+            if (bundleDst.exists()) bundleDst.deleteRecursively()
+            customGpuBundleDir.copyRecursively(bundleDst, overwrite = true)
         }
 
         if (!licenseSrc.isFile) {
