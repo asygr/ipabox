@@ -359,7 +359,7 @@ private fun SetupScreen(
             val elapsedSec = ((SystemClock.uptimeMillis() - startMs) / 1000L).toInt()
             firstBootElapsedSec = elapsedSec
             val (iconReady, homeReady, running) = withContext(Dispatchers.IO) {
-                Triple(!Setup.firstBoot(appContext), HomeReady.isReady(appContext), Kernel.isRunning(appContext))
+                Triple(!Setup.firstBoot(appContext), HomeReady.isReady(appContext), Kernel.isHealthy(appContext))
             }
             firstBootIconReady = iconReady
             if (iconReady && homeReady) {
