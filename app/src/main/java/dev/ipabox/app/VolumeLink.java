@@ -17,13 +17,15 @@ import java.util.concurrent.LinkedBlockingQueue;
  */
 final class VolumeLink {
     private static final int MAGIC = 0x4C564449;  // 'IDVL'
+    private static final int REPLAY = 0x52564449; // 'IDVR': initial replay before this link
 
     interface Listener {
-        void onVolume(float volume);
+        void onVolume(float volume, boolean replay);
     }
 
     private final String path;
     private final Listener listener;
+    private final Runnable onConnected;
     private final LinkedBlockingQueue<Float> outgoing = new LinkedBlockingQueue<>();
     private volatile boolean running = true;
     private volatile LocalSocket socket;
@@ -31,8 +33,13 @@ final class VolumeLink {
     private Thread thread;
 
     VolumeLink(String socketPath, Listener listener) {
+        this(socketPath, listener, null);
+    }
+
+    VolumeLink(String socketPath, Listener listener, Runnable onConnected) {
         this.path = socketPath;
         this.listener = listener;
+        this.onConnected = onConnected;
     }
 
     void set(float volume) {
@@ -64,6 +71,7 @@ final class VolumeLink {
                 s.connect(new LocalSocketAddress(path, LocalSocketAddress.Namespace.FILESYSTEM));
                 socket = s;
                 outgoing.clear();
+                if (onConnected != null) onConnected.run();
                 w = new Thread(() -> write(s), "volume-link-out");
                 writer = w;
                 w.start();
@@ -71,7 +79,10 @@ final class VolumeLink {
                 while (running) {
                     in.readFully(record);
                     ByteBuffer b = ByteBuffer.wrap(record).order(ByteOrder.LITTLE_ENDIAN);
-                    if (b.getInt() == MAGIC) listener.onVolume(b.getFloat());
+                    int magic = b.getInt();
+                    float volume = b.getFloat();
+                    if (magic == MAGIC) listener.onVolume(volume, false);
+                    else if (magic == REPLAY) listener.onVolume(volume, true);
                 }
             } catch (IOException e) {
                 // Guest audio HAL not up yet, or exited: retry.

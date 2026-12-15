@@ -298,6 +298,9 @@
     <string name="ota_failed">安装失败：%1$s</string>
     <string name="launching_app">正在启动 %1$s…</string>
     <string name="launching_app_hint">正在 iOS 容器中拉起应用</string>
+    <string name="waiting_ios_boot_hint">正在等待 iOS 系统启动就绪…</string>
+    <string name="waiting_ios_first_boot_hint">首次启动正在初始化系统，耗时较长请稍候…</string>
+    <string name="ios_boot_timed_out">iOS 系统启动超时，请在设置中停止容器后重试，或导出日志反馈。</string>
     <string name="direct_launch_failed">直启 %1$s 失败（%2$s），可在容器内手动打开。</string>
     <string name="app_exited_unexpectedly">%1$s 已意外退出。</string>
     <string name="app_crashed_on_launch">%1$s 启动时闪退，可在「设置 → 分享诊断日志」中查看原因。</string>
@@ -451,7 +454,7 @@
     <string name="settings_storage_manage_group">维护与重置</string>
     <string name="settings_container_permissions_group">系统权限</string>
     <string name="settings_lite_mode">容器精简模式</string>
-    <string name="settings_lite_mode_detail">禁用 iOS 桌面小组件、动态壁纸与非必要后台服务，大幅减少进程数与内存占用并加快启动（重启容器生效）</string>
+    <string name="settings_lite_mode_detail">可选：精简非必要 iOS 后台服务以减少进程数与内存占用（重启容器生效）</string>
     <string name="settings_summary_lite_on">精简模式</string>
     <string name="settings_mic">麦克风</string>
     <string name="settings_mic_disabled">已关闭 · 下次启动 iOS 时不会显示麦克风。</string>

@@ -62,6 +62,9 @@ public class ContainerActivity extends Activity {
     private static final long REVEAL_SETTLE_COLD_MS = 650L;
     private static final long REVEAL_SETTLE_SWITCH_MS = 450L;
     private static final long REVEAL_LATCH_MS = 32L;
+    private static final long BOOT_READY_HINT_DELAY_MS = 15_000L;
+    private static final long BOOT_READY_TIMEOUT_MS = 90_000L;
+    private static final long BOOT_READY_FIRST_BOOT_TIMEOUT_MS = 150_000L;
     private static volatile String lastActiveBundleId;
     private static ContainerActivity activeSession;
 
@@ -175,6 +178,7 @@ public class ContainerActivity extends Activity {
     private FrameLayout launchOverlay;
     private ImageView launchIconView;
     private TextView launchTitleView;
+    private TextView launchSubtitleView;
     private String activeLaunchBundleId;
     private String activeLaunchAppName;
     private String sessionBundleId;
@@ -663,7 +667,11 @@ public class ContainerActivity extends Activity {
                 startSound.start(AudioLink.socketPath(app));
             }
             kernelReadyForLaunch = (state == Kernel.State.RUNNING);
-            homeReady.start();
+            if (homeReady != null) {
+                synchronized (homeReady) {
+                    if (!startLink.stopped()) homeReady.start();
+                }
+            }
             if (state == Kernel.State.FAILED) {
                 runOnUiThread(() -> {
                     if (sessionGen == myGen) {
@@ -748,6 +756,7 @@ public class ContainerActivity extends Activity {
             activeSession = null;
         }
         fpsHandler.removeCallbacks(fpsTick);
+        fpsHandler.removeCallbacks(pollBootReady);
         fpsHandler.removeCallbacks(pollLaunchResult);
         fpsHandler.removeCallbacks(pollForegroundState);
         fpsHandler.removeCallbacks(revealSettleTask);
@@ -910,6 +919,41 @@ public class ContainerActivity extends Activity {
         fpsHandler.postDelayed(fadeOutOverlayTask, REVEAL_LATCH_MS);
     };
 
+    private final Runnable pollBootReady = new Runnable() {
+        @Override
+        public void run() {
+            if (!activityStarted || launchOverlay == null || launchOverlay.getVisibility() != View.VISIBLE
+                    || launchDispatchedAtMs != 0L || activeLaunchBundleId == null) {
+                return;
+            }
+            if (Kernel.ended()) {
+                if (panel != null) panel.setAppRevealAllowed(true);
+                hideLaunchOverlayImmediate();
+                return;
+            }
+            long elapsedMs = SystemClock.uptimeMillis() - launchOverlayShownAtMs;
+            boolean firstBoot = Setup.firstBoot(getApplicationContext());
+            if (elapsedMs >= BOOT_READY_HINT_DELAY_MS && launchSubtitleView != null) {
+                launchSubtitleView.setText(firstBoot
+                        ? R.string.waiting_ios_first_boot_hint
+                        : R.string.waiting_ios_boot_hint);
+            }
+            long timeoutMs = firstBoot ? BOOT_READY_FIRST_BOOT_TIMEOUT_MS : BOOT_READY_TIMEOUT_MS;
+            if (elapsedMs >= timeoutMs) {
+                String target = activeLaunchBundleId;
+                Log.w("IpaBox", target + " timed out waiting for iOS home-ready (" + elapsedMs + "ms), returning to IpaBox");
+                pendingBundleId = null;
+                sessionBundleId = null;
+                if (panel != null) panel.setAppRevealAllowed(false);
+                hideLaunchOverlayImmediate();
+                Toast.makeText(ContainerActivity.this, R.string.ios_boot_timed_out, Toast.LENGTH_LONG).show();
+                removeAppTask();
+                return;
+            }
+            fpsHandler.postDelayed(this, 1000L);
+        }
+    };
+
     private final Runnable pollLaunchResult = new Runnable() {
         @Override
         public void run() {
@@ -1069,6 +1113,7 @@ public class ContainerActivity extends Activity {
         center.addView(launchTitleView, tlp);
 
         TextView subtitle = new TextView(this);
+        launchSubtitleView = subtitle;
         subtitle.setText(R.string.launching_app_hint);
         subtitle.setTextColor(0xFF9EA4B0);
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
@@ -1089,6 +1134,7 @@ public class ContainerActivity extends Activity {
     private void showLaunchOverlay(String bundleId, String appName) {
         if (launchOverlay == null || !ContainerBridge.hasDirectLaunchDaemon(this)) return;
         if (panel != null) panel.setAppRevealAllowed(false);
+        fpsHandler.removeCallbacks(pollBootReady);
         fpsHandler.removeCallbacks(pollLaunchResult);
         fpsHandler.removeCallbacks(revealSettleTask);
         fpsHandler.removeCallbacks(fadeOutOverlayTask);
@@ -1107,6 +1153,9 @@ public class ContainerActivity extends Activity {
             launchIconView.setVisibility(View.GONE);
         }
         launchTitleView.setText(getString(R.string.launching_app, label));
+        if (launchSubtitleView != null) {
+            launchSubtitleView.setText(R.string.launching_app_hint);
+        }
         launchOverlay.animate().cancel();
         launchOverlayFading = false;
         launchOverlayFadeScheduled = false;
@@ -1114,6 +1163,7 @@ public class ContainerActivity extends Activity {
         launchOverlay.setFocusable(true);
         launchOverlay.setAlpha(1f);
         launchOverlay.setVisibility(View.VISIBLE);
+        fpsHandler.postDelayed(pollBootReady, 1000L);
     }
 
     private void revealLaunchedApp(String target) {
@@ -1132,6 +1182,10 @@ public class ContainerActivity extends Activity {
     }
 
     private void startLaunchPolling(String bundleId) {
+        fpsHandler.removeCallbacks(pollBootReady);
+        if (launchSubtitleView != null) {
+            launchSubtitleView.setText(R.string.launching_app_hint);
+        }
         if (ContainerBridge.hasDirectLaunchDaemon(this) && sessionBundleId != null) {
             fpsHandler.removeCallbacks(pollForegroundState);
             fpsHandler.postDelayed(pollForegroundState, 50L);
@@ -1145,6 +1199,7 @@ public class ContainerActivity extends Activity {
     }
 
     private void fadeOutLaunchOverlay() {
+        fpsHandler.removeCallbacks(pollBootReady);
         fpsHandler.removeCallbacks(pollLaunchResult);
         fpsHandler.removeCallbacks(fadeOutOverlayTask);
         if (launchOverlay == null || launchOverlay.getVisibility() != View.VISIBLE || launchOverlayFading) return;
@@ -1169,6 +1224,7 @@ public class ContainerActivity extends Activity {
     }
 
     private void hideLaunchOverlayImmediate() {
+        fpsHandler.removeCallbacks(pollBootReady);
         fpsHandler.removeCallbacks(pollLaunchResult);
         fpsHandler.removeCallbacks(revealSettleTask);
         fpsHandler.removeCallbacks(fadeOutOverlayTask);

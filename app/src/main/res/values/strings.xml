@@ -298,6 +298,9 @@
     <string name="ota_failed">Install failed: %1$s</string>
     <string name="launching_app">Launching %1$s…</string>
     <string name="launching_app_hint">Starting inside iOS container</string>
+    <string name="waiting_ios_boot_hint">Waiting for iOS system to finish starting…</string>
+    <string name="waiting_ios_first_boot_hint">First iOS boot initialization takes longer, please wait…</string>
+    <string name="ios_boot_timed_out">iOS took too long to finish starting. Try stopping the container in Settings and retrying, or export logs.</string>
     <string name="direct_launch_failed">Direct launch failed for %1$s (%2$s). You can open it manually inside the container.</string>
     <string name="app_exited_unexpectedly">%1$s exited unexpectedly.</string>
     <string name="app_crashed_on_launch">%1$s closed during launch. Check Settings → Share logs for details.</string>
@@ -451,7 +454,7 @@
     <string name="settings_storage_manage_group">Maintenance &amp; Reset</string>
     <string name="settings_container_permissions_group">System Permissions</string>
     <string name="settings_lite_mode">Lite Container Mode</string>
-    <string name="settings_lite_mode_detail">Disable iOS Home widgets, live wallpapers, and unneeded background daemons to reduce processes and RAM and speed up boot (restart container to apply)</string>
+    <string name="settings_lite_mode_detail">Optional: prune unneeded background daemons to reduce processes and RAM (restart container to apply)</string>
     <string name="settings_summary_lite_on">Lite mode</string>
     <string name="settings_mic">Microphone</string>
     <string name="settings_mic_disabled">Off · The microphone will be hidden the next time iOS starts.</string>

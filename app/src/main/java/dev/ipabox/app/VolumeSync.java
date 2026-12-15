@@ -32,6 +32,9 @@ final class VolumeSync {
     private static float guestVolume = -1f;
     private static float sentVolume = -1f;
     private static volatile long guestAt;
+    private static volatile int volumeAtHide = -1;
+    private static boolean muteReplay;
+    private static volatile boolean linkDecided;
     private static volatile boolean visible;
     private static boolean active;
     private static final Handler handler = new Handler(Looper.getMainLooper());
@@ -85,12 +88,19 @@ final class VolumeSync {
     /** Updates foreground visibility; stops the bridge when hidden unless keep-alive is running. */
     static synchronized void setForeground(Context c, boolean foreground) {
         if (foreground) {
+            boolean wasActive = active;
             ensureStarted(c);
             visible = true;
-            sentVolume = -1f;
-            sendPhoneVolume();
+            if (wasActive) {
+                decideReturn();
+            } else {
+                sendPhoneVolume();
+            }
         } else {
             visible = false;
+            if (audio != null) {
+                volumeAtHide = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+            }
             if (!ContainerKeepAliveService.isRunning()) {
                 stop();
             }
@@ -115,6 +125,8 @@ final class VolumeSync {
         guestVolume = -1f;
         sentVolume = -1f;
         guestAt = 0L;
+        muteReplay = false;
+        linkDecided = false;
     }
 
     @android.annotation.SuppressLint("UnspecifiedRegisterReceiverFlag")
@@ -124,9 +136,12 @@ final class VolumeSync {
         audio = app.getSystemService(AudioManager.class);
         max = audio != null ? Math.max(1, audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)) : 1;
         guestVolume = -1f;
-        sentVolume = -1f;
+        sentVolume = app.getSharedPreferences("volume", Context.MODE_PRIVATE).getFloat("sent", -1f);
         guestAt = 0L;
-        link = new VolumeLink(new File(app.getFilesDir(), "volume.sock").getPath(), VolumeSync::onGuestVolume);
+        muteReplay = false;
+        linkDecided = false;
+        link = new VolumeLink(new File(app.getFilesDir(), "volume.sock").getPath(),
+                VolumeSync::onGuestVolume, VolumeSync::onConnected);
         link.start();
         IntentFilter filter = new IntentFilter(VOLUME_CHANGED);
         if (Build.VERSION.SDK_INT >= 33) {
@@ -142,16 +157,61 @@ final class VolumeSync {
         handler.postDelayed(poll, 1000L);
     }
 
-    private static synchronized void onGuestVolume(float v) {
+    private static synchronized void onConnected() {
+        if (active) decideReturn();
+    }
+
+    private static synchronized void decideReturn() {
+        muteReplay = false;
+        if (audio == null) {
+            linkDecided = true;
+            return;
+        }
+        int step = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+        int atHide = volumeAtHide;
+        volumeAtHide = -1;
+        try {
+            int known;
+            if (atHide >= 0) known = atHide;
+            else if (sentVolume >= 0f) known = Math.round(sentVolume * max);
+            else return;
+            if (step == known) return;
+            muteReplay = true;
+            guestVolume = step / (float) max;
+            sentVolume = guestVolume;
+            saveSentVolume(guestVolume);
+            VolumeLink l = link;
+            if (l != null) l.set(guestVolume);
+        } finally {
+            linkDecided = true;
+        }
+    }
+
+    private static void saveSentVolume(float v) {
+        if (app != null) {
+            app.getSharedPreferences("volume", Context.MODE_PRIVATE).edit().putFloat("sent", v).apply();
+        }
+    }
+
+    private static synchronized void onGuestVolume(float v, boolean replay) {
         if (!active) return;
+        if (replay) {
+            if (muteReplay) {
+                muteReplay = false;
+                return;
+            }
+        } else if (muteReplay) {
+            muteReplay = false;
+        }
         guestVolume = v;
         guestAt = SystemClock.uptimeMillis();
         sentVolume = v;
+        saveSentVolume(v);
         applyGuestVolume();
     }
 
     private static void applyGuestVolume() {
-        if (!visible || audio == null) return;
+        if (!visible || !linkDecided || audio == null) return;
         float v = guestVolume;
         if (v < 0f) return;
         int step = Math.round(v * max);
@@ -169,6 +229,7 @@ final class VolumeSync {
         if (landing) return;
         if (sentVolume >= 0f && Math.abs(v - sentVolume) <= 0.5f / max) return;
         sentVolume = v;
+        saveSentVolume(v);
         VolumeLink l = link;
         if (l != null) l.set(v);
     }

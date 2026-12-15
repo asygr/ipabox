@@ -266,7 +266,7 @@ public final class ContainerSettings {
     }
 
     static boolean isLiteModeEnabled(Context c) {
-        return prefs(c).getBoolean(KEY_LITE_MODE, true);
+        return prefs(c).getBoolean(KEY_LITE_MODE, false);
     }
 
     static void setLiteModeEnabled(Context c, boolean enabled) {

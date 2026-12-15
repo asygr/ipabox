@@ -76,6 +76,11 @@ final class PanelLink {
         writer.start();
     }
 
+    /** True once stop() has retired this link (distinguished from temporary socket disconnects). */
+    synchronized boolean stopped() {
+        return !running;
+    }
+
     void stop() {
         HostSocket s;
         Thread r, w;
