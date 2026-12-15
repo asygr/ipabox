@@ -78,10 +78,8 @@ jobs:
       - name: Assemble debug APK with pinned runtime assets
         run: |
           apk="$PWD/build/ci/runtime.apk"
-          curl --fail --location --retry 3 -o "$apk" https://github.com/wkbin/IpaBox/releases/download/v0.5.9/IpaBox-v0.5.9-release.apk
-          echo "403691a2620ee1b754c408df4e099af7d4a68e3c0b71c34e282394026d384508  $apk" | sha256sum --check
-          mkdir -p build/gpu-native-v050
-          unzip -j "$apk" 'lib/arm64-v8a/libgpuhost.so' 'lib/arm64-v8a/libreims_vgpu*.so' -d build/gpu-native-v050
+          curl --fail --location --retry 3 -o "$apk" https://github.com/wkbin/IpaBox/releases/download/v0.14.0/IpaBox-v0.14.0-release.apk
+          echo "f0f6d39d42be77f3ad2eda752f461b6ad981ba82f1b0ff3d57341e6a3ff66462  $apk" | sha256sum --check
           # The release also contains app-owned assets and generated ART profiles.
           zip -qd "$apk" assets/dev-console.html 'assets/dexopt/*' assets/tools/ipabox-dev assets/daemon/ipabox-daemon
           gradle :app:assembleDebug "-Pipabox.upstreamApk=$apk"
