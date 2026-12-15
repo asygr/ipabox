@@ -11,7 +11,6 @@ import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Bidirectional volume bridge between iOS iDroidAudio HAL and Android STREAM_MUSIC via volume.sock.
@@ -28,6 +27,7 @@ final class VolumeLink {
     private final LinkedBlockingQueue<Float> outgoing = new LinkedBlockingQueue<>();
     private volatile boolean running = true;
     private volatile LocalSocket socket;
+    private volatile Thread writer;
     private Thread thread;
 
     VolumeLink(String socketPath, Listener listener) {
@@ -50,6 +50,8 @@ final class VolumeLink {
         if (s != null) {
             try { s.close(); } catch (IOException ignored) { }
         }
+        Thread w = writer;
+        if (w != null) w.interrupt();
         if (thread != null) thread.interrupt();
     }
 
@@ -57,12 +59,14 @@ final class VolumeLink {
         byte[] record = new byte[8];
         while (running) {
             LocalSocket s = new LocalSocket();
+            Thread w = null;
             try {
                 s.connect(new LocalSocketAddress(path, LocalSocketAddress.Namespace.FILESYSTEM));
                 socket = s;
                 outgoing.clear();
-                Thread writer = new Thread(() -> write(s), "volume-link-out");
-                writer.start();
+                w = new Thread(() -> write(s), "volume-link-out");
+                writer = w;
+                w.start();
                 DataInputStream in = new DataInputStream(s.getInputStream());
                 while (running) {
                     in.readFully(record);
@@ -73,6 +77,10 @@ final class VolumeLink {
                 // Guest audio HAL not up yet, or exited: retry.
             } finally {
                 socket = null;
+                if (w != null) {
+                    if (writer == w) writer = null;
+                    w.interrupt();
+                }
                 try { s.close(); } catch (IOException ignored) { }
             }
             try {
@@ -87,8 +95,8 @@ final class VolumeLink {
         try {
             OutputStream out = s.getOutputStream();
             while (running && socket == s) {
-                Float v = outgoing.poll(200, TimeUnit.MILLISECONDS);
-                if (v == null) continue;
+                Float v = outgoing.take();
+                if (!running || socket != s) break;
                 ByteBuffer b = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN);
                 b.putInt(MAGIC).putFloat(v);
                 out.write(b.array());

@@ -13,15 +13,14 @@ import android.os.Build;
 import android.util.Log;
 
 import java.io.DataInputStream;
+import java.io.File;
 import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
 /**
- * Container audio link client (reads PCM stream from guest iDroidAudio HAL on port 27043).
+ * Container audio link client (reads PCM stream from guest iDroidAudio HAL over private Unix socket).
  * Uses low-latency AudioTrack with a compact jitter cushion, stops on idle silence, manages
  * audio focus, and exposes output latency so HapticLink stays synced with speaker output.
  */
@@ -38,8 +37,8 @@ final class AudioLink {
     private final AudioManager audioManager;
     private volatile boolean running = true;
     private boolean started;
-    private int port = PanelLink.PORT + 1;
-    private volatile Socket socket;
+    private File path;
+    private volatile HostSocket socket;
     private Thread thread;
     private volatile int latencyMs;
 
@@ -51,16 +50,21 @@ final class AudioLink {
         return latencyMs;
     }
 
-    synchronized void start(int port) {
-        if (!running || started || port <= 0) return;
-        this.port = port;
+    /** The socket a system serves the speaker on, beside the device's root (--audio-socket). */
+    static File socketPath(Context c) {
+        return new File(Kernel.home(c), "audio.sock");
+    }
+
+    synchronized void start(File path) {
+        if (!running || started || path == null) return;
+        this.path = path;
         started = true;
         thread = new Thread(this::run, "audio-link");
         thread.start();
     }
 
     void stop() {
-        Socket s;
+        HostSocket s;
         Thread t;
         synchronized (this) {
             running = false;
@@ -89,9 +93,7 @@ final class AudioLink {
         while (running) {
             AudioTrack track = null;
             boolean hasFocus = false;
-            try (Socket s = new Socket()) {
-                s.connect(new InetSocketAddress("127.0.0.1", port), 1000);
-                s.setTcpNoDelay(true);
+            try (HostSocket s = HostSocket.connect(path)) {
                 synchronized (this) {
                     if (!running) break;
                     socket = s;
@@ -159,7 +161,12 @@ final class AudioLink {
                     try {
                         n = in.read(buf, carry, buf.length - carry);
                     } catch (SocketTimeoutException e) {
-                        if (trackActive) {
+                        n = 0;
+                    }
+                    // A clean speaker close can follow the final PCM write immediately.
+                    // Drain on EOF too, before release discards the queued frames.
+                    if (n <= 0) {
+                        if (trackActive && running) {
                             if (Build.VERSION.SDK_INT < 31 && written < bufFrames) {
                                 while (written < bufFrames) {
                                     int pad = (int) Math.min(target, bufFrames - written);
@@ -172,8 +179,17 @@ final class AudioLink {
                             int delta = track.getPlaybackHeadPosition() - lastHead;
                             long remaining = written - played - Math.max(0, delta);
                             if (remaining > 0 && now < drainDeadline) {
-                                int waitMs = (int) Math.min(IDLE_MS, (remaining * 1000 + rate - 1) / rate);
-                                s.setSoTimeout(Math.max(1, waitMs));
+                                int waitMs = Math.max(1, (int) Math.min(IDLE_MS, (remaining * 1000 + rate - 1) / rate));
+                                if (n < 0) {
+                                    // EOF reads return immediately. Wait for the head instead.
+                                    try {
+                                        Thread.sleep(waitMs);
+                                    } catch (InterruptedException stop) {
+                                        return;
+                                    }
+                                } else {
+                                    s.setSoTimeout(waitMs);
+                                }
                                 continue;
                             }
                             track.stop();
@@ -191,9 +207,9 @@ final class AudioLink {
                             played = 0;
                             s.setSoTimeout(0);
                         }
+                        if (n < 0) break;
                         continue;
                     }
-                    if (n < 0) break;
                     if (drainDeadline != 0) {
                         drainDeadline = 0;
                         if (trackActive) s.setSoTimeout(IDLE_MS);

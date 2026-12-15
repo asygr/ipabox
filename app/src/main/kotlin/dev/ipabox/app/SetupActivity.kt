@@ -789,12 +789,12 @@ private fun GpuStepContent(probe: GpuHost.Probe?) {
         }
     } else {
         val (detailRes, tone) = when (probe) {
-            GpuHost.Probe.YES -> R.string.gpu_ok to CheckTone.OK
+            GpuHost.Probe.YES, GpuHost.Probe.APPS -> R.string.gpu_ok to CheckTone.OK
             GpuHost.Probe.NO_HOST -> R.string.gpu_no_host to CheckTone.WARNING
-            GpuHost.Probe.REFUSED -> R.string.gpu_refused to CheckTone.WARNING
+            GpuHost.Probe.SERVICES, GpuHost.Probe.REFUSED -> R.string.gpu_refused to CheckTone.WARNING
         }
         StatusCheckRow(stringResource(R.string.gpu_title), stringResource(detailRes), tone)
-        if (probe != GpuHost.Probe.YES) {
+        if (probe != GpuHost.Probe.YES && probe != GpuHost.Probe.APPS) {
             val context = LocalContext.current
             val detail = remember(probe) { GpuHost.probeDetail(context, probe) }
             var copied by remember(probe) { mutableStateOf(false) }

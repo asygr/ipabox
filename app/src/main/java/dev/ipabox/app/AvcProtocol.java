@@ -201,12 +201,19 @@ final class AvcProtocol {
 
     long submitted() { return submitted; }
 
+    // 旧帧迟到时仍要等当前请求的帧，播放器可能在回调前不再送包。
+    boolean awaitingLatest() { return pending.contains(submitted * 1000); }
+
     int takeTag(long pts) throws IOException {
+        // B 帧可能改变输出顺序，按原时间戳找回 tag，禁止重复回传。
         if (!pending.remove(pts)) throw new IOException("Unmatched output timestamp");
         return (int) (pts / 1000);
     }
 
-    void checkReply(boolean outputEos) throws IOException {
+    void checkReply(boolean outputEos, boolean decodeOrder) throws IOException {
+        // 按解码顺序出帧时，空回复会让等待回调的播放器和等下一包的线程相互等待。
+        if (decodeOrder && size != 0 && awaitingLatest())
+            throw new IOException("Timed out waiting for the current AVC picture");
         if (outputEos != (size == 0) || (outputEos && !pending.isEmpty()))
             throw new IOException("Incomplete video drain");
     }

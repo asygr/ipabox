@@ -1,0 +1,282 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package dev.ipabox.app;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
+import android.os.SystemClock;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructPollfd;
+import android.system.StructStat;
+import android.util.Log;
+
+import java.io.File;
+import java.io.FileDescriptor;
+import java.io.IOException;
+
+/**
+ * Bridges Android microphone PCM samples over private FIFOs (mic-pcm.fifo / mic-demand.fifo)
+ * to guest iDroidAudio CoreAudio capture while a container activity holds window focus.
+ */
+final class MicLink {
+    static final int REQUEST = 396;
+    private static final String PCM = "mic-pcm.fifo";
+    private static final String DEMAND = "mic-demand.fifo";
+    private final Context app;
+    private volatile Thread worker;
+    private final Object gate = new Object();
+    private FileDescriptor wakeWriter;  // guarded by gate
+
+    static boolean optedIn(Context c) {
+        return ContainerSettings.isMicEnabled(c);
+    }
+
+    static boolean enabled(Context c) {
+        return optedIn(c) &&
+                c.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    static void toggle(Activity a, boolean on) {
+        if (on && a.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            a.requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST);
+            return;
+        }
+        ContainerSettings.setMicEnabled(a, on);
+    }
+
+    MicLink(Context context) {
+        this.app = context.getApplicationContext();
+    }
+
+    // Only cold boot can expose a new input device; reconnect checks existing pipes without creating new ones.
+    static void prepare(Context c, File home) {
+        if (!enabled(c)) {
+            removePipes(home);
+            return;
+        }
+        for (String name : new String[]{PCM, DEMAND}) {
+            try {
+                Os.mkfifo(new File(home, name).getPath(), 0600);
+            } catch (ErrnoException e) {
+                if (e.errno != OsConstants.EEXIST) {
+                    Log.w("MicLink", "FIFO unavailable", e);
+                    removePipes(home);
+                    return;
+                }
+            }
+        }
+        if (!prepared(home)) removePipes(home);
+    }
+
+    private static void removePipes(File home) {
+        for (String name : new String[]{PCM, DEMAND}) {
+            String path = new File(home, name).getPath();
+            try {
+                StructStat st = Os.lstat(path);
+                if (OsConstants.S_ISFIFO(st.st_mode) && st.st_uid == Os.getuid()) Os.remove(path);
+            } catch (ErrnoException e) {
+                if (e.errno != OsConstants.ENOENT) Log.w("MicLink", "Cannot remove microphone FIFO", e);
+            }
+        }
+    }
+
+    private static boolean privatePipe(StructStat st) {
+        return OsConstants.S_ISFIFO(st.st_mode) && st.st_uid == Os.getuid() &&
+                st.st_nlink == 1 && (st.st_mode & 07777) == 0600;
+    }
+
+    private static boolean prepared(File home) {
+        try {
+            return privatePipe(Os.lstat(new File(home, PCM).getPath())) &&
+                    privatePipe(Os.lstat(new File(home, DEMAND).getPath()));
+        } catch (ErrnoException e) {
+            return false;
+        }
+    }
+
+    static boolean available(Context c) {
+        File home = Kernel.home(c);
+        if (!enabled(c)) {
+            removePipes(home);
+            return false;
+        }
+        return prepared(home);
+    }
+
+    void focus(boolean focused) {
+        synchronized (gate) {
+            if (!focused || !enabled(app)) {
+                Thread old = worker;
+                worker = null;
+                if (old != null) old.interrupt();
+                // Closing the wake pipe Guarantees poll() wakes even if interrupt does not break native wait.
+                close(wakeWriter);
+                wakeWriter = null;
+            } else if (worker == null) {
+                worker = new Thread(this::serve, "mic-link");
+                worker.start();
+            }
+        }
+    }
+
+    private static void close(FileDescriptor fd) {
+        if (fd != null) try { Os.close(fd); } catch (ErrnoException ignored) { }
+    }
+
+    private FileDescriptor pipe(String name) throws Exception {
+        File file = new File(Kernel.home(app), name);
+        FileDescriptor fd = Os.open(file.getPath(), OsConstants.O_RDWR | OsConstants.O_CLOEXEC |
+                OsConstants.O_NOFOLLOW | OsConstants.O_NONBLOCK, 0);
+        try {
+            if (!privatePipe(Os.fstat(fd)))
+                throw new IOException("Expected private microphone pipe");
+            return fd;
+        } catch (Exception e) {
+            close(fd);
+            throw e;
+        }
+    }
+
+    private static StructPollfd readable(FileDescriptor fd) {
+        StructPollfd p = new StructPollfd();
+        p.fd = fd;
+        p.events = (short) OsConstants.POLLIN;
+        return p;
+    }
+
+    private static int read(FileDescriptor fd, byte[] demand) throws Exception {
+        try {
+            return Os.read(fd, demand, 0, demand.length);
+        } catch (ErrnoException e) {
+            if (e.errno != OsConstants.EAGAIN) throw e;
+            return 0;
+        }
+    }
+
+    private synchronized void serve() {
+        Thread current = Thread.currentThread();
+        try {
+            while (worker == current) {
+                try {
+                    serveDemand();
+                    return;
+                } catch (InterruptedException e) {
+                    break;
+                } catch (Exception e) {
+                    if (worker != current || !available(app)) break;
+                    Log.w("MicLink", "Input unavailable, waiting for fresh demand: " + e.getClass().getSimpleName());
+                }
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException e) {
+                    break;
+                }
+            }
+        } finally {
+            synchronized (gate) {
+                if (worker == current) worker = null;
+            }
+        }
+    }
+
+    private void serveDemand() throws Exception {
+        FileDescriptor demand = null, pcm = null;
+        AudioRecord recorder = null;
+        FileDescriptor[] wake;
+        synchronized (gate) {
+            if (worker != Thread.currentThread()) return;
+            wake = Os.pipe();
+            wakeWriter = wake[1];
+        }
+        try {
+            demand = pipe(DEMAND);
+            StructPollfd[] wait = {readable(demand), readable(wake[0])};
+            byte[] requests = new byte[65536];
+            read(demand, requests);
+            short[] samples = new short[480];
+            int lead = samples.length * 4;
+            byte[] data = new byte[lead * 2];
+            int fade = 0;
+            long last = 0, nextCheck = 0;
+            while (worker == Thread.currentThread()) {
+                if (last == 0) {
+                    Os.poll(wait, -1);
+                    if (worker != Thread.currentThread() || wait[1].revents != 0) return;
+                    if ((wait[0].revents & OsConstants.POLLIN) == 0) throw new IOException("Mic poll failed");
+                }
+                long now = SystemClock.elapsedRealtime();
+                if (read(demand, requests) > 0) last = now;
+                if (last == 0 || now - last > 200) {
+                    last = 0;
+                    if (recorder != null) {
+                        recorder.release();
+                        recorder = null;
+                        Os.close(pcm);
+                        pcm = null;
+                    }
+                    continue;
+                }
+                if (recorder == null) {
+                    if (!enabled(app)) return;
+                    pcm = pipe(PCM);
+                    read(pcm, requests);
+                    fade = 0;
+                    int min = AudioRecord.getMinBufferSize(48000, AudioFormat.CHANNEL_IN_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT);
+                    recorder = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 48000,
+                            AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min, 7680));
+                    if (worker != Thread.currentThread() || !enabled(app)) return;
+                    nextCheck = SystemClock.elapsedRealtime() + 100;
+                    recorder.startRecording();
+                    if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING)
+                        throw new IOException("AudioRecord did not start");
+                }
+                int n = recorder.read(samples, 0, samples.length, AudioRecord.READ_NON_BLOCKING);
+                if (worker != Thread.currentThread()) return;
+                now = SystemClock.elapsedRealtime();
+                if (now >= nextCheck) {
+                    if (!enabled(app)) return;
+                    nextCheck = now + 100;
+                }
+                if (n < 0) throw new IOException("AudioRecord read failed: " + n);
+                if (n == 0) {
+                    Thread.sleep(5);
+                    continue;
+                }
+                for (int i = 0; i < n; i++) {
+                    int v = samples[i] / 8;
+                    if (fade + i < 48) v = v * (fade + i) / 48;
+                    int offset = lead + 4 * i;
+                    data[offset] = data[offset + 2] = (byte) v;
+                    data[offset + 1] = data[offset + 3] = (byte) (v >> 8);
+                }
+                synchronized (gate) {
+                    if (worker != Thread.currentThread()) return;
+                    try {
+                        int prefix = fade == 0 ? lead : 0;
+                        Os.write(pcm, data, lead - prefix, prefix + n * 4);
+                        fade = Math.min(48, fade + n);
+                    } catch (ErrnoException e) {
+                        if (e.errno != OsConstants.EAGAIN) throw e;
+                    }
+                }
+            }
+        } finally {
+            synchronized (gate) {
+                close(wakeWriter);
+                wakeWriter = null;
+            }
+            close(wake[0]);
+            close(pcm);
+            close(demand);
+            if (recorder != null) recorder.release();
+        }
+    }
+}

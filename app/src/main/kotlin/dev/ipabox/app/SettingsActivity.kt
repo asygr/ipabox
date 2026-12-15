@@ -3,6 +3,7 @@
 package dev.ipabox.app
 
 import android.Manifest
+import android.app.ActivityManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -11,6 +12,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings as AndroidSettings
 import android.widget.ImageView
 import android.widget.Toast
@@ -20,8 +23,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,11 +43,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -48,10 +70,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -67,6 +91,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -74,6 +100,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -86,14 +113,25 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
-import androidx.core.net.toUri
 
 /**
- * Container settings, graphics/performance toggles, diagnostics ZIP export,
- * and GPL-3.0-or-later attribution screen built with Jetpack Compose Material 3.
+ * Container settings organized as a grouped overview drilling into focused subpages,
+ * diagnostics ZIP export, and GPL-3.0-or-later attribution built with Compose Material 3.
  */
 class SettingsActivity : ComponentActivity() {
-    enum class Page { MAIN, ABOUT, LICENSES, TEXT }
+    enum class Page {
+        MAIN,
+        APPEARANCE,
+        CONTAINER,
+        GRAPHICS,
+        STORAGE,
+        DEVELOPER,
+        DIAGNOSTICS,
+        UPDATES,
+        ABOUT,
+        LICENSES,
+        TEXT,
+    }
 
     companion object {
         @JvmStatic
@@ -112,9 +150,18 @@ class SettingsActivity : ComponentActivity() {
             s.append("- Kernel: ").append(Setup.kernelRelease()).append('\n')
             s.append("- Memory: ").append(Setup.bytes(Setup.totalMemory(c))).append('\n')
             s.append("- GPU: ").append(if (ContainerSettings.isGpuEnabled(c)) "on" else "off")
-                .append(", 120Hz: ").append(if (ContainerSettings.isHighRefreshEnabled(c)) "on" else "off")
+                .append(", Driver: ").append(ContainerSettings.gpuDriverModeName(c))
+            if (GpuHost.carriesTurnip(c)) {
+                s.append(", Turnip: ").append(ContainerSettings.turnipModeName(c))
+            }
+            s.append(", Refresh: ").append(ContainerSettings.refreshModeName(c))
+                .append(", Display: ").append(ContainerSettings.getDisplayPoints(c)).append("pt@")
+                .append(if (ContainerSettings.getDisplayScale(c) == PhoneDisplay.AUTO) "auto" else ContainerSettings.getDisplayScale(c))
+                .append(if (ContainerSettings.isPixelPerfectEnabled(c)) "/1:1" else "")
                 .append(", DisableBackdropCompute: ")
-                .append(if (ContainerSettings.isDisableBackdropCompute(c)) "on" else "off").append('\n')
+                .append(if (ContainerSettings.isDisableBackdropCompute(c)) "on" else "off")
+                .append(", LiteMode: ").append(if (ContainerSettings.isLiteModeEnabled(c)) "on" else "off")
+                .append(", Mic: ").append(if (MicLink.enabled(c)) "on" else "off").append('\n')
             s.append("- Setup: ").append(if (Setup.needed(c)) "not done" else "done")
                 .append(", runtime ").append(if (Kernel.hasFirmware(c)) "installed" else "not installed").append('\n')
             return s.toString()
@@ -136,7 +183,9 @@ class SettingsActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         if (savedInstanceState != null) {
-            currentPage.value = Page.valueOf(savedInstanceState.getString("page", Page.MAIN.name))
+            currentPage.value = runCatching {
+                Page.valueOf(savedInstanceState.getString("page", Page.MAIN.name))
+            }.getOrDefault(Page.MAIN)
             currentAsset.value = savedInstanceState.getString("text")
         }
 
@@ -163,6 +212,15 @@ class SettingsActivity : ComponentActivity() {
     }
 }
 
+private fun pageDepth(page: SettingsActivity.Page): Int {
+    return when (page) {
+        SettingsActivity.Page.MAIN -> 0
+        SettingsActivity.Page.LICENSES -> 2
+        SettingsActivity.Page.TEXT -> 3
+        else -> 1
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsScreen(
@@ -176,12 +234,110 @@ private fun SettingsScreen(
     val activity = context as SettingsActivity
     val appContext = context.applicationContext
     val scope = rememberCoroutineScope()
-    val scrollState = rememberScrollState()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var keepAlive by remember { mutableStateOf(ContainerSettings.isKeepAliveEnabled(context)) }
+    var autoPrewarm by remember { mutableStateOf(ContainerSettings.isAutoPrewarmEnabled(context)) }
+    var liteMode by remember { mutableStateOf(ContainerSettings.isLiteModeEnabled(context)) }
+    var showSystemTools by remember { mutableStateOf(ContainerSettings.isShowSystemToolsEnabled(context)) }
+    var storageStats by remember { mutableStateOf<AppRegistry.StorageStats?>(null) }
+    var showDeleteSystemConfirm by remember { mutableStateOf(false) }
+    var deletingSystem by remember { mutableStateOf(false) }
+    var deleteSystemWasRunning by remember { mutableStateOf(false) }
+    var gpuEnabled by remember { mutableStateOf(ContainerSettings.isGpuEnabled(context)) }
+    var gpuDriverMode by remember { mutableStateOf(ContainerSettings.getGpuDriverMode(context)) }
+    var turnipMode by remember { mutableStateOf(ContainerSettings.getTurnipMode(context)) }
+    var showTurnipDialog by remember { mutableStateOf(false) }
+    var refreshMode by remember { mutableStateOf(ContainerSettings.getRefreshMode(context)) }
+    var disableBackdrop by remember { mutableStateOf(ContainerSettings.isDisableBackdropCompute(context)) }
+    var hwVideoDecode by remember { mutableStateOf(ContainerSettings.isHwVideoDecodeEnabled(context)) }
+    var cameraEnabled by remember { mutableStateOf(ContainerSettings.isCameraEnabled(context)) }
+    var micOptedIn by remember { mutableStateOf(MicLink.optedIn(context)) }
+    var micEnabled by remember { mutableStateOf(MicLink.enabled(context)) }
+    var showMicDeniedDialog by remember { mutableStateOf(false) }
+    var floatingBar by remember { mutableStateOf(ContainerSettings.isFloatingBarEnabled(context)) }
+    var fillScreen by remember { mutableStateOf(ContainerSettings.isFillScreenEnabled(context)) }
+    var displayPoints by remember { mutableStateOf(ContainerSettings.getDisplayPoints(context)) }
+    var showDisplayZoomDialog by remember { mutableStateOf(false) }
+    var displayScale by remember { mutableStateOf(ContainerSettings.getDisplayScale(context)) }
+    var pixelPerfect by remember { mutableStateOf(ContainerSettings.isPixelPerfectEnabled(context)) }
+    var showShutdownConfirm by remember { mutableStateOf(false) }
+    var shuttingDown by remember { mutableStateOf(false) }
+    var showBootDiagDialog by remember { mutableStateOf(false) }
+    var bootDiagText by remember { mutableStateOf("") }
+    var showExitReportDialog by remember { mutableStateOf(false) }
+    var exitReportSnapshot by remember { mutableStateOf<ExitReport.Snapshot?>(null) }
+    var showCrashesDialog by remember { mutableStateOf(false) }
+    var crashesText by remember { mutableStateOf<String?>(null) }
+    var collectingLogs by remember { mutableStateOf(false) }
+    var logError by remember { mutableStateOf<String?>(null) }
+    var devBridgeEnabled by remember {
+        mutableStateOf(ContainerSettings.isDevBridgeEnabled(context) || DevBridgeService.isRunning())
+    }
+    var devLanAllowed by remember { mutableStateOf(ContainerSettings.isDevBridgeLanAllowed(context)) }
+    var devToken by remember { mutableStateOf(ContainerSettings.getDevBridgeToken(context)) }
+    var devEndpoint by remember { mutableStateOf(DevBridgeService.bindSummary(context)) }
+    var devRunning by remember { mutableStateOf(DevBridgeService.isRunning()) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var updateDetail by remember { mutableStateOf<String?>(null) }
+    var updateError by remember { mutableStateOf<String?>(null) }
+    var availableUpdate by remember { mutableStateOf<UpdateChecker.ReleaseInfo?>(null) }
+    var autoCheckUpdate by remember { mutableStateOf(ContainerSettings.isAutoCheckUpdateEnabled(context)) }
+
+    val notifLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { }
+
+    val micPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        ContainerSettings.setMicEnabled(context, granted)
+        micOptedIn = MicLink.optedIn(context)
+        micEnabled = MicLink.enabled(context)
+        if (!granted && !activity.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+            showMicDeniedDialog = true
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                devBridgeEnabled = ContainerSettings.isDevBridgeEnabled(context) || DevBridgeService.isRunning()
+                devRunning = DevBridgeService.isRunning()
+                devEndpoint = DevBridgeService.bindSummary(context)
+                micOptedIn = MicLink.optedIn(context)
+                micEnabled = MicLink.enabled(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(Unit) {
+        storageStats = withContext(Dispatchers.IO) {
+            AppRegistry.computeStorageStats(appContext)
+        }
+        if (ContainerSettings.isDevBridgeEnabled(context) && !DevBridgeService.isRunning()) {
+            DevBridgeService.start(context)
+            delay(250)
+        }
+        devRunning = DevBridgeService.isRunning()
+        devEndpoint = DevBridgeService.bindSummary(context)
+    }
+
+    LaunchedEffect(showBootDiagDialog) {
+        if (!showBootDiagDialog) return@LaunchedEffect
+        while (true) {
+            bootDiagText = buildBootDiagnosticsText(context)
+            delay(1000)
+        }
+    }
 
     val handleBack = {
         when (page) {
             SettingsActivity.Page.MAIN -> onExit()
             SettingsActivity.Page.TEXT -> onNavigate(SettingsActivity.Page.LICENSES, null)
+            SettingsActivity.Page.LICENSES -> onNavigate(SettingsActivity.Page.ABOUT, null)
             else -> onNavigate(SettingsActivity.Page.MAIN, null)
         }
     }
@@ -190,13 +346,16 @@ private fun SettingsScreen(
         handleBack()
     }
 
-    LaunchedEffect(page, textAsset) {
-        scrollState.scrollTo(0)
-    }
-
     val title = when (page) {
         SettingsActivity.Page.MAIN -> stringResource(R.string.settings_title)
-        SettingsActivity.Page.ABOUT -> stringResource(R.string.settings_about)
+        SettingsActivity.Page.APPEARANCE -> stringResource(R.string.settings_cat_appearance)
+        SettingsActivity.Page.CONTAINER -> stringResource(R.string.settings_cat_container)
+        SettingsActivity.Page.GRAPHICS -> stringResource(R.string.settings_cat_graphics)
+        SettingsActivity.Page.STORAGE -> stringResource(R.string.settings_cat_storage)
+        SettingsActivity.Page.DEVELOPER -> stringResource(R.string.settings_cat_developer)
+        SettingsActivity.Page.DIAGNOSTICS -> stringResource(R.string.settings_cat_diagnostics)
+        SettingsActivity.Page.UPDATES -> stringResource(R.string.settings_cat_updates)
+        SettingsActivity.Page.ABOUT -> stringResource(R.string.settings_cat_about)
         SettingsActivity.Page.LICENSES -> stringResource(R.string.settings_licenses)
         SettingsActivity.Page.TEXT -> stringResource(
             if (textAsset == "LICENSE") R.string.licenses_gpl else R.string.licenses_notices,
@@ -229,176 +388,624 @@ private fun SettingsScreen(
             )
         },
     ) { innerPadding ->
-        Column(
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        AnimatedContent(
+            targetState = page to textAsset,
+            transitionSpec = {
+                val forward = pageDepth(targetState.first) >= pageDepth(initialState.first)
+                if (forward) {
+                    (slideInHorizontally(animationSpec = tween(200)) { it / 5 } + fadeIn(tween(200)))
+                        .togetherWith(slideOutHorizontally(animationSpec = tween(200)) { -it / 8 } + fadeOut(tween(160)))
+                } else {
+                    (slideInHorizontally(animationSpec = tween(200)) { -it / 5 } + fadeIn(tween(200)))
+                        .togetherWith(slideOutHorizontally(animationSpec = tween(200)) { it / 8 } + fadeOut(tween(160)))
+                }
+            },
+            label = "settings_page_transition",
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(scrollState)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-        ) {
-            when (page) {
-                SettingsActivity.Page.MAIN -> {
-                    var keepAlive by remember { mutableStateOf(ContainerSettings.isKeepAliveEnabled(context)) }
-                    var autoPrewarm by remember { mutableStateOf(ContainerSettings.isAutoPrewarmEnabled(context)) }
-                    var showSystemTools by remember { mutableStateOf(ContainerSettings.isShowSystemToolsEnabled(context)) }
-                    var storageStats by remember { mutableStateOf<AppRegistry.StorageStats?>(null) }
-                    var showDeleteSystemConfirm by remember { mutableStateOf(false) }
-                    var deletingSystem by remember { mutableStateOf(false) }
-                    var deleteSystemWasRunning by remember { mutableStateOf(false) }
-                    var gpuEnabled by remember { mutableStateOf(ContainerSettings.isGpuEnabled(context)) }
-                    var hzEnabled by remember { mutableStateOf(ContainerSettings.isHighRefreshEnabled(context)) }
-                    var disableBackdrop by remember {
-                        mutableStateOf(ContainerSettings.isDisableBackdropCompute(context))
-                    }
-                    var hwVideoDecode by remember {
-                        mutableStateOf(ContainerSettings.isHwVideoDecodeEnabled(context))
-                    }
-                    var cameraEnabled by remember {
-                        mutableStateOf(ContainerSettings.isCameraEnabled(context))
-                    }
-                    var floatingBar by remember {
-                        mutableStateOf(ContainerSettings.isFloatingBarEnabled(context))
-                    }
-                    var fillScreen by remember {
-                        mutableStateOf(ContainerSettings.isFillScreenEnabled(context))
-                    }
-                    var collectingLogs by remember { mutableStateOf(false) }
-                    var logError by remember { mutableStateOf<String?>(null) }
-                    var devBridgeEnabled by remember {
-                        mutableStateOf(ContainerSettings.isDevBridgeEnabled(context) || DevBridgeService.isRunning())
-                    }
-                    var devLanAllowed by remember {
-                        mutableStateOf(ContainerSettings.isDevBridgeLanAllowed(context))
-                    }
-                    var devToken by remember { mutableStateOf(ContainerSettings.getDevBridgeToken(context)) }
-                    var devEndpoint by remember { mutableStateOf(DevBridgeService.bindSummary(context)) }
-                    var devRunning by remember { mutableStateOf(DevBridgeService.isRunning()) }
-                    var checkingUpdate by remember { mutableStateOf(false) }
-                    var updateDetail by remember { mutableStateOf<String?>(null) }
-                    var updateError by remember { mutableStateOf<String?>(null) }
-                    var availableUpdate by remember { mutableStateOf<UpdateChecker.ReleaseInfo?>(null) }
-                    var autoCheckUpdate by remember {
-                        mutableStateOf(ContainerSettings.isAutoCheckUpdateEnabled(context))
-                    }
-                    val lifecycleOwner = LocalLifecycleOwner.current
+                .padding(innerPadding),
+        ) { (activePage, activeAsset) ->
+            val pageScroll = rememberScrollState()
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(pageScroll)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            ) {
+                when (activePage) {
+                    SettingsActivity.Page.MAIN -> {
+                        val themeMode = AppThemeState.current(context)
+                        val themeLabel = when (themeMode) {
+                            ContainerSettings.THEME_LIGHT -> stringResource(R.string.theme_light)
+                            ContainerSettings.THEME_DARK -> stringResource(R.string.theme_dark)
+                            else -> stringResource(R.string.theme_system)
+                        }
+                        val appearanceSummary = buildList {
+                            add(themeLabel)
+                            add(stringResource(if (fillScreen) R.string.settings_summary_fill_on else R.string.settings_summary_fill_off))
+                            if (floatingBar) add(stringResource(R.string.settings_summary_bar_on))
+                        }.joinToString(" · ")
 
-                    val notifLauncher = rememberLauncherForActivityResult(
-                        contract = ActivityResultContracts.RequestPermission(),
-                    ) { }
+                        val containerSummary = buildList {
+                            add(stringResource(if (keepAlive) R.string.settings_summary_keepalive_on else R.string.settings_summary_keepalive_off))
+                            add(stringResource(if (autoPrewarm) R.string.settings_summary_prewarm_on else R.string.settings_summary_prewarm_off))
+                            if (liteMode) add(stringResource(R.string.settings_summary_lite_on))
+                        }.joinToString(" · ")
 
-                    DisposableEffect(lifecycleOwner) {
-                        val observer = LifecycleEventObserver { _, event ->
-                            if (event == Lifecycle.Event.ON_RESUME) {
-                                devBridgeEnabled = ContainerSettings.isDevBridgeEnabled(context) || DevBridgeService.isRunning()
-                                devRunning = DevBridgeService.isRunning()
-                                devEndpoint = DevBridgeService.bindSummary(context)
+                        val graphicsSummary = buildList {
+                            add(stringResource(if (gpuEnabled) R.string.settings_summary_gpu_on else R.string.settings_summary_gpu_off))
+                            if (gpuEnabled) {
+                                add(
+                                    stringResource(
+                                        when (refreshMode) {
+                                            ContainerSettings.REFRESH_60 -> R.string.settings_summary_refresh_60
+                                            ContainerSettings.REFRESH_30 -> R.string.settings_summary_refresh_30
+                                            else -> R.string.settings_summary_refresh_auto
+                                        },
+                                    ),
+                                )
                             }
-                        }
-                        lifecycleOwner.lifecycle.addObserver(observer)
-                        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-                    }
+                            if (hwVideoDecode) add(stringResource(R.string.settings_summary_hwdec_on))
+                            if (!cameraEnabled) add(stringResource(R.string.settings_summary_camera_off))
+                            if (micEnabled) add(stringResource(R.string.settings_summary_mic_on))
+                        }.joinToString(" · ")
 
-                    LaunchedEffect(Unit) {
-                        storageStats = withContext(Dispatchers.IO) {
-                            AppRegistry.computeStorageStats(appContext)
-                        }
-                        if (ContainerSettings.isDevBridgeEnabled(context) && !DevBridgeService.isRunning()) {
-                            DevBridgeService.start(context)
-                            delay(250)
-                        }
-                        devRunning = DevBridgeService.isRunning()
-                        devEndpoint = DevBridgeService.bindSummary(context)
-                    }
+                        val storageSummary = storageStats?.let { st ->
+                            val total = st.runtimeBytes + st.appsBytes + st.dataBytes + st.cacheBytes
+                            stringResource(R.string.settings_summary_storage_total, Setup.bytes(total))
+                        } ?: stringResource(R.string.settings_storage_calculating)
 
-                    val themeMode = AppThemeState.current(context)
-                    val themeOptions = listOf(
-                        ContainerSettings.THEME_SYSTEM to R.string.theme_system,
-                        ContainerSettings.THEME_LIGHT to R.string.theme_light,
-                        ContainerSettings.THEME_DARK to R.string.theme_dark,
-                    )
-                    SettingsSectionLabel(stringResource(R.string.settings_appearance_group))
-                    SettingsGroupCard {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.settings_theme_title),
-                                style = MaterialTheme.typography.bodyLarge,
+                        SettingsSectionLabel(stringResource(R.string.settings_section_core))
+                        SettingsGroupCard {
+                            SettingsCategoryRow(
+                                icon = Icons.Outlined.Palette,
+                                iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                title = stringResource(R.string.settings_cat_appearance),
+                                detail = appearanceSummary,
+                                onClick = { onNavigate(SettingsActivity.Page.APPEARANCE, null) },
                             )
-                            Text(
-                                text = stringResource(R.string.settings_theme_detail),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
+                            SettingsCategoryRow(
+                                icon = Icons.Outlined.Memory,
+                                iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                title = stringResource(R.string.settings_cat_container),
+                                detail = containerSummary,
+                                onClick = { onNavigate(SettingsActivity.Page.CONTAINER, null) },
                             )
-                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                themeOptions.forEachIndexed { index, (mode, labelRes) ->
-                                    SegmentedButton(
-                                        selected = themeMode == mode,
-                                        onClick = { AppThemeState.setMode(appContext, mode) },
-                                        shape = SegmentedButtonDefaults.itemShape(
-                                            index = index,
-                                            count = themeOptions.size,
-                                        ),
-                                    ) {
-                                        Text(
-                                            text = stringResource(labelRes),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
+                            HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
+                            SettingsCategoryRow(
+                                icon = Icons.Outlined.Tune,
+                                iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                title = stringResource(R.string.settings_cat_graphics),
+                                detail = graphicsSummary,
+                                onClick = { onNavigate(SettingsActivity.Page.GRAPHICS, null) },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
+                            SettingsCategoryRow(
+                                icon = Icons.Outlined.Storage,
+                                iconContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                title = stringResource(R.string.settings_cat_storage),
+                                detail = storageSummary,
+                                onClick = { onNavigate(SettingsActivity.Page.STORAGE, null) },
+                            )
                         }
-                    }
 
-                    SettingsSectionLabel(stringResource(R.string.settings_runtime_group))
-                    SettingsGroupCard {
-                        SettingsSwitchRow(
-                            title = stringResource(R.string.settings_keep_alive),
-                            detail = stringResource(R.string.settings_keep_alive_detail),
-                            checked = keepAlive,
-                            onCheckedChange = { on ->
-                                keepAlive = on
-                                ContainerSettings.setKeepAliveEnabled(context, on)
-                                if (on) {
-                                    if (Build.VERSION.SDK_INT >= 33 &&
-                                        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                                    ) {
-                                        notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                    }
+                        val devSummary = if (devBridgeEnabled || devRunning) {
+                            stringResource(
+                                R.string.settings_summary_dev_on,
+                                if (devRunning) devEndpoint else stringResource(R.string.gpu_checking),
+                            )
+                        } else {
+                            stringResource(R.string.settings_summary_dev_off)
+                        }
+                        val devColor = if (devBridgeEnabled || devRunning) {
+                            IpaBoxThemeTokens.status.ok
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+
+                        val logsDetail = when {
+                            collectingLogs -> stringResource(R.string.logs_collecting)
+                            logError != null -> stringResource(R.string.logs_failed, logError ?: "")
+                            else -> stringResource(R.string.settings_logs_detail)
+                        }
+                        val logsColor = if (logError != null) {
+                            IpaBoxThemeTokens.status.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+
+                        SettingsSectionLabel(stringResource(R.string.settings_section_advanced))
+                        SettingsGroupCard {
+                            SettingsCategoryRow(
+                                icon = Icons.Outlined.Terminal,
+                                iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                title = stringResource(R.string.settings_cat_developer),
+                                detail = devSummary,
+                                detailColor = devColor,
+                                onClick = { onNavigate(SettingsActivity.Page.DEVELOPER, null) },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
+                            SettingsCategoryRow(
+                                icon = Icons.Outlined.BugReport,
+                                iconContainerColor = MaterialTheme.colorScheme.errorContainer,
+                                iconTint = MaterialTheme.colorScheme.onErrorContainer,
+                                title = stringResource(R.string.settings_logs),
+                                detail = logsDetail,
+                                detailColor = logsColor,
+                                onClick = {
+                                    if (collectingLogs) return@SettingsCategoryRow
+                                    collectingLogs = true
+                                    logError = null
                                     scope.launch(Dispatchers.IO) {
-                                        if (Kernel.isRunning(appContext)) ContainerKeepAliveService.start(appContext)
+                                        try {
+                                            val zip = LogShare.collect(appContext)
+                                            withContext(Dispatchers.Main) {
+                                                collectingLogs = false
+                                                LogShare.share(activity, zip)
+                                            }
+                                        } catch (e: Exception) {
+                                            withContext(Dispatchers.Main) {
+                                                collectingLogs = false
+                                                logError = e.message ?: e.javaClass.simpleName
+                                            }
+                                        }
                                     }
-                                } else {
-                                    ContainerKeepAliveService.stop(context)
+                                },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
+                            SettingsCategoryRow(
+                                icon = Icons.Outlined.Speed,
+                                iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                title = stringResource(R.string.settings_cat_diagnostics),
+                                detail = stringResource(R.string.settings_summary_diagnostics),
+                                onClick = { onNavigate(SettingsActivity.Page.DIAGNOSTICS, null) },
+                            )
+                        }
+
+                        val updateSummary = updateDetail ?: stringResource(
+                            if (autoCheckUpdate) R.string.settings_summary_update_auto else R.string.settings_summary_update_manual,
+                            version,
+                        )
+
+                        SettingsSectionLabel(stringResource(R.string.settings_section_more))
+                        SettingsGroupCard {
+                            SettingsCategoryRow(
+                                icon = Icons.Outlined.SystemUpdate,
+                                iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                title = stringResource(R.string.settings_cat_updates),
+                                detail = updateSummary,
+                                onClick = { onNavigate(SettingsActivity.Page.UPDATES, null) },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
+                            SettingsCategoryRow(
+                                icon = Icons.Outlined.Groups,
+                                iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                title = stringResource(R.string.settings_qq_group),
+                                detail = stringResource(R.string.settings_qq_group_detail),
+                                onClick = { openQqGroup(context) },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
+                            SettingsCategoryRow(
+                                icon = Icons.Outlined.Info,
+                                iconContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                title = stringResource(R.string.settings_cat_about),
+                                detail = stringResource(R.string.settings_summary_about, version),
+                                onClick = { onNavigate(SettingsActivity.Page.ABOUT, null) },
+                            )
+                        }
+                    }
+
+                    SettingsActivity.Page.APPEARANCE -> {
+                        val themeMode = AppThemeState.current(context)
+                        val themeOptions = listOf(
+                            ContainerSettings.THEME_SYSTEM to R.string.theme_system,
+                            ContainerSettings.THEME_LIGHT to R.string.theme_light,
+                            ContainerSettings.THEME_DARK to R.string.theme_dark,
+                        )
+                        SettingsSectionLabel(stringResource(R.string.settings_appearance_group))
+                        SettingsGroupCard {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_theme_title),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_theme_detail),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                    themeOptions.forEachIndexed { index, (mode, labelRes) ->
+                                        SegmentedButton(
+                                            selected = themeMode == mode,
+                                            onClick = { AppThemeState.setMode(appContext, mode) },
+                                            shape = SegmentedButtonDefaults.itemShape(
+                                                index = index,
+                                                count = themeOptions.size,
+                                            ),
+                                        ) {
+                                            Text(
+                                                text = stringResource(labelRes),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
                                 }
-                            },
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                        SettingsSwitchRow(
-                            title = stringResource(R.string.settings_auto_prewarm),
-                            detail = stringResource(R.string.settings_auto_prewarm_detail),
-                            checked = autoPrewarm,
-                            onCheckedChange = { on ->
-                                autoPrewarm = on
-                                ContainerSettings.setAutoPrewarmEnabled(context, on)
-                            },
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                        SettingsSwitchRow(
-                            title = stringResource(R.string.settings_show_system_tools),
-                            detail = stringResource(R.string.settings_show_system_tools_detail),
-                            checked = showSystemTools,
-                            onCheckedChange = { on ->
-                                showSystemTools = on
-                                ContainerSettings.setShowSystemToolsEnabled(context, on)
-                            },
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            }
+                        }
+
+                        SettingsSectionLabel(stringResource(R.string.settings_appearance_display_group))
+                        SettingsGroupCard {
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.settings_show_system_tools),
+                                detail = stringResource(R.string.settings_show_system_tools_detail),
+                                checked = showSystemTools,
+                                onCheckedChange = { on ->
+                                    showSystemTools = on
+                                    ContainerSettings.setShowSystemToolsEnabled(context, on)
+                                },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.settings_fill_screen),
+                                detail = stringResource(R.string.settings_fill_screen_detail),
+                                checked = fillScreen,
+                                onCheckedChange = {
+                                    fillScreen = it
+                                    ContainerSettings.setFillScreenEnabled(context, it)
+                                },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.settings_floating_bar),
+                                detail = stringResource(R.string.settings_floating_bar_detail),
+                                checked = floatingBar,
+                                onCheckedChange = {
+                                    floatingBar = it
+                                    ContainerSettings.setFloatingBarEnabled(context, it)
+                                },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            val previewDisplay = remember(displayPoints, displayScale, fillScreen) {
+                                PhoneDisplay.preview(context, displayPoints, displayScale)
+                            }
+                            SettingsClickRow(
+                                title = stringResource(R.string.phone_zoom),
+                                detail = stringResource(R.string.phone_points, displayPoints) + " · " + stringResource(R.string.phone_next_boot),
+                                onClick = { showDisplayZoomDialog = true },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.phone_quality),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                                Text(
+                                    text = stringResource(
+                                        R.string.phone_quality_detail,
+                                        previewDisplay.width,
+                                        previewDisplay.height,
+                                        previewDisplay.scale,
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                val qualityOptions = listOf(
+                                    2 to R.string.phone_quality_2x,
+                                    3 to R.string.phone_quality_3x,
+                                    PhoneDisplay.AUTO to R.string.phone_quality_auto,
+                                )
+                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                    qualityOptions.forEachIndexed { index, (scaleOpt, labelRes) ->
+                                        SegmentedButton(
+                                            selected = displayScale == scaleOpt,
+                                            onClick = {
+                                                displayScale = scaleOpt
+                                                ContainerSettings.setDisplayScale(context, scaleOpt)
+                                            },
+                                            shape = SegmentedButtonDefaults.itemShape(
+                                                index = index,
+                                                count = qualityOptions.size,
+                                            ),
+                                        ) {
+                                            Text(
+                                                text = stringResource(labelRes),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.phone_pixel_perfect),
+                                detail = stringResource(R.string.phone_pixel_perfect_detail),
+                                checked = pixelPerfect,
+                                onCheckedChange = {
+                                    pixelPerfect = it
+                                    ContainerSettings.setPixelPerfectEnabled(context, it)
+                                },
+                            )
+                        }
+                    }
+
+                    SettingsActivity.Page.CONTAINER -> {
+                        SettingsSectionLabel(stringResource(R.string.settings_runtime_group))
+                        SettingsGroupCard {
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.settings_keep_alive),
+                                detail = stringResource(R.string.settings_keep_alive_detail),
+                                checked = keepAlive,
+                                onCheckedChange = { on ->
+                                    keepAlive = on
+                                    ContainerSettings.setKeepAliveEnabled(context, on)
+                                    if (on) {
+                                        if (Build.VERSION.SDK_INT >= 33 &&
+                                            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                        ) {
+                                            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        }
+                                        scope.launch(Dispatchers.IO) {
+                                            if (Kernel.isRunning(appContext)) ContainerKeepAliveService.start(appContext)
+                                        }
+                                    } else {
+                                        ContainerKeepAliveService.stop(context)
+                                    }
+                                },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.settings_auto_prewarm),
+                                detail = stringResource(R.string.settings_auto_prewarm_detail),
+                                checked = autoPrewarm,
+                                onCheckedChange = { on ->
+                                    autoPrewarm = on
+                                    ContainerSettings.setAutoPrewarmEnabled(context, on)
+                                },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.settings_lite_mode),
+                                detail = stringResource(R.string.settings_lite_mode_detail),
+                                checked = liteMode,
+                                onCheckedChange = { on ->
+                                    liteMode = on
+                                    ContainerSettings.setLiteModeEnabled(context, on)
+                                },
+                            )
+                        }
+
+                        SettingsSectionLabel(stringResource(R.string.settings_container_permissions_group))
+                        SettingsGroupCard {
+                            SettingsClickRow(
+                                title = stringResource(R.string.settings_app_permissions),
+                                detail = stringResource(R.string.settings_app_permissions_detail),
+                                onClick = {
+                                    try {
+                                        context.startActivity(
+                                            Intent(
+                                                AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                Uri.fromParts("package", context.packageName, null),
+                                            ),
+                                        )
+                                    } catch (_: RuntimeException) {
+                                        context.startActivity(Intent(AndroidSettings.ACTION_SETTINGS))
+                                    }
+                                },
+                            )
+                        }
+
+                        SettingsSectionLabel(stringResource(R.string.settings_storage_manage_group))
+                        SettingsGroupCard {
+                            SettingsClickRow(
+                                title = stringResource(R.string.settings_shutdown_container),
+                                detail = stringResource(R.string.settings_shutdown_container_detail),
+                                titleColor = MaterialTheme.colorScheme.error,
+                                onClick = {
+                                    if (shuttingDown) return@SettingsClickRow
+                                    if (DownloadService.running() || DownloadService.installing()) {
+                                        Toast.makeText(
+                                            context,
+                                            R.string.settings_shutdown_busy,
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                        return@SettingsClickRow
+                                    }
+                                    showShutdownConfirm = true
+                                },
+                            )
+                        }
+                    }
+
+                    SettingsActivity.Page.GRAPHICS -> {
+                        SettingsSectionLabel(stringResource(R.string.settings_gpu_group))
+                        SettingsGroupCard {
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.settings_gpu_enable),
+                                detail = stringResource(R.string.settings_gpu_enable_detail),
+                                checked = gpuEnabled,
+                                onCheckedChange = {
+                                    gpuEnabled = it
+                                    ContainerSettings.setGpuEnabled(context, it)
+                                },
+                            )
+                            if (GpuHost.carriesTurnip(context)) {
+                                val driverOptions = listOf(
+                                    ContainerSettings.GPU_DRIVER_AUTO to R.string.settings_gpu_driver_auto,
+                                    ContainerSettings.GPU_DRIVER_TURNIP to R.string.settings_gpu_driver_turnip,
+                                    ContainerSettings.GPU_DRIVER_SYSTEM to R.string.settings_gpu_driver_system,
+                                )
+                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.settings_gpu_driver),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.settings_gpu_driver_detail),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                        driverOptions.forEachIndexed { index, (mode, labelRes) ->
+                                            SegmentedButton(
+                                                selected = gpuDriverMode == mode,
+                                                onClick = {
+                                                    gpuDriverMode = mode
+                                                    ContainerSettings.setGpuDriverMode(context, mode)
+                                                },
+                                                shape = SegmentedButtonDefaults.itemShape(
+                                                    index = index,
+                                                    count = driverOptions.size,
+                                                ),
+                                            ) {
+                                                Text(
+                                                    text = stringResource(labelRes),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                SettingsClickRow(
+                                    title = stringResource(R.string.settings_turnip_mode),
+                                    detail = stringResource(R.string.settings_turnip_detail, stringResource(turnipModeLabelRes(turnipMode))),
+                                    onClick = { showTurnipDialog = true },
+                                )
+                            }
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            val refreshOptions = listOf(
+                                ContainerSettings.REFRESH_AUTO to R.string.settings_refresh_auto,
+                                ContainerSettings.REFRESH_60 to R.string.settings_refresh_60,
+                                ContainerSettings.REFRESH_30 to R.string.settings_refresh_30,
+                            )
+                            val refreshDetailRes = when (refreshMode) {
+                                ContainerSettings.REFRESH_60 -> R.string.settings_refresh_60_detail
+                                ContainerSettings.REFRESH_30 -> R.string.settings_refresh_30_detail
+                                else -> R.string.settings_refresh_auto_detail
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_refresh),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                                Text(
+                                    text = stringResource(refreshDetailRes) + " · " + stringResource(R.string.phone_next_boot),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                    refreshOptions.forEachIndexed { index, (mode, labelRes) ->
+                                        SegmentedButton(
+                                            selected = refreshMode == mode,
+                                            onClick = {
+                                                refreshMode = mode
+                                                ContainerSettings.setRefreshMode(context, mode)
+                                            },
+                                            shape = SegmentedButtonDefaults.itemShape(
+                                                index = index,
+                                                count = refreshOptions.size,
+                                            ),
+                                        ) {
+                                            Text(
+                                                text = stringResource(labelRes),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.settings_backdrop_disable),
+                                detail = stringResource(R.string.settings_backdrop_disable_detail),
+                                checked = disableBackdrop,
+                                onCheckedChange = {
+                                    disableBackdrop = it
+                                    ContainerSettings.setDisableBackdropCompute(context, it)
+                                },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.settings_hw_video_decode),
+                                detail = stringResource(R.string.settings_hw_video_decode_detail),
+                                checked = hwVideoDecode,
+                                onCheckedChange = {
+                                    hwVideoDecode = it
+                                    ContainerSettings.setHwVideoDecodeEnabled(context, it)
+                                },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.settings_camera),
+                                detail = stringResource(R.string.settings_camera_detail),
+                                checked = cameraEnabled,
+                                onCheckedChange = {
+                                    cameraEnabled = it
+                                    ContainerSettings.setCameraEnabled(context, it)
+                                },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.settings_mic),
+                                detail = stringResource(
+                                    when {
+                                        !micOptedIn -> R.string.settings_mic_disabled
+                                        micEnabled -> R.string.settings_mic_enabled
+                                        else -> R.string.settings_mic_revoked
+                                    },
+                                ),
+                                checked = micOptedIn,
+                                onCheckedChange = { on ->
+                                    if (on && context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                                        micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    } else {
+                                        ContainerSettings.setMicEnabled(context, on)
+                                        micOptedIn = MicLink.optedIn(context)
+                                        micEnabled = MicLink.enabled(context)
+                                    }
+                                },
+                            )
+                        }
+                    }
+
+                    SettingsActivity.Page.STORAGE -> {
                         val statsText = storageStats?.let { st ->
                             stringResource(
                                 R.string.settings_storage_detail,
@@ -408,557 +1015,789 @@ private fun SettingsScreen(
                                 Setup.bytes(st.cacheBytes),
                             )
                         } ?: stringResource(R.string.settings_storage_calculating)
-                        SettingsClickRow(
-                            title = stringResource(R.string.settings_storage_label),
-                            detail = statsText,
-                            onClick = {
-                                scope.launch {
-                                    storageStats = withContext(Dispatchers.IO) {
-                                        AppRegistry.computeStorageStats(appContext)
+
+                        SettingsSectionLabel(stringResource(R.string.settings_storage_label))
+                        SettingsGroupCard {
+                            SettingsClickRow(
+                                title = stringResource(R.string.settings_storage_label),
+                                detail = statsText,
+                                onClick = {
+                                    scope.launch {
+                                        storageStats = withContext(Dispatchers.IO) {
+                                            AppRegistry.computeStorageStats(appContext)
+                                        }
                                     }
-                                }
-                            },
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                        SettingsClickRow(
-                            title = stringResource(R.string.settings_clear_cache),
-                            detail = stringResource(R.string.settings_clear_cache_detail),
-                            onClick = {
-                                scope.launch(Dispatchers.IO) {
-                                    val freed = AppRegistry.clearContainerCache(appContext)
-                                    val updatedStats = AppRegistry.computeStorageStats(appContext)
-                                    withContext(Dispatchers.Main) {
-                                        storageStats = updatedStats
+                                },
+                            )
+                        }
+
+                        SettingsSectionLabel(stringResource(R.string.settings_storage_manage_group))
+                        SettingsGroupCard {
+                            SettingsClickRow(
+                                title = stringResource(R.string.settings_clear_cache),
+                                detail = stringResource(R.string.settings_clear_cache_detail),
+                                onClick = {
+                                    scope.launch(Dispatchers.IO) {
+                                        val freed = AppRegistry.clearContainerCache(appContext)
+                                        val updatedStats = AppRegistry.computeStorageStats(appContext)
+                                        withContext(Dispatchers.Main) {
+                                            storageStats = updatedStats
+                                            Toast.makeText(
+                                                context,
+                                                context.getString(R.string.settings_cache_cleared, Setup.bytes(freed)),
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                    }
+                                },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            SettingsClickRow(
+                                title = stringResource(R.string.settings_delete_system),
+                                detail = if (deletingSystem) {
+                                    stringResource(R.string.settings_delete_system_deleting)
+                                } else {
+                                    stringResource(R.string.settings_delete_system_detail)
+                                },
+                                titleColor = MaterialTheme.colorScheme.error,
+                                onClick = {
+                                    if (deletingSystem) return@SettingsClickRow
+                                    if (DownloadService.running() || DownloadService.installing()) {
                                         Toast.makeText(
                                             context,
-                                            context.getString(R.string.settings_cache_cleared, Setup.bytes(freed)),
+                                            R.string.settings_delete_system_busy,
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                        return@SettingsClickRow
+                                    }
+                                    val home = Kernel.home(appContext)
+                                    val hasSystem = Kernel.hasFirmware(appContext) ||
+                                        File(home, "root").exists() ||
+                                        File(home, "firmware").exists()
+                                    if (!hasSystem) {
+                                        Toast.makeText(
+                                            context,
+                                            R.string.settings_delete_system_not_installed,
                                             Toast.LENGTH_SHORT,
                                         ).show()
+                                        return@SettingsClickRow
                                     }
-                                }
-                            },
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                        SettingsClickRow(
-                            title = stringResource(R.string.settings_delete_system),
-                            detail = if (deletingSystem) {
-                                stringResource(R.string.settings_delete_system_deleting)
-                            } else {
-                                stringResource(R.string.settings_delete_system_detail)
-                            },
-                            onClick = {
-                                if (deletingSystem) return@SettingsClickRow
-                                if (DownloadService.running() || DownloadService.installing()) {
-                                    Toast.makeText(
-                                        context,
-                                        R.string.settings_delete_system_busy,
-                                        Toast.LENGTH_LONG,
-                                    ).show()
-                                    return@SettingsClickRow
-                                }
-                                val home = Kernel.home(appContext)
-                                val hasSystem = Kernel.hasFirmware(appContext) ||
-                                    File(home, "root").exists() ||
-                                    File(home, "firmware").exists()
-                                if (!hasSystem) {
-                                    Toast.makeText(
-                                        context,
-                                        R.string.settings_delete_system_not_installed,
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                    return@SettingsClickRow
-                                }
-                                deleteSystemWasRunning = Kernel.isRunning(appContext)
-                                showDeleteSystemConfirm = true
-                            },
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                        SettingsClickRow(
-                            title = stringResource(R.string.settings_app_permissions),
-                            detail = stringResource(R.string.settings_app_permissions_detail),
-                            onClick = {
-                                try {
-                                    context.startActivity(
-                                        Intent(
-                                            AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                            Uri.fromParts("package", context.packageName, null),
-                                        ),
-                                    )
-                                } catch (_: RuntimeException) {
-                                    context.startActivity(Intent(AndroidSettings.ACTION_SETTINGS))
-                                }
-                            },
-                        )
+                                    deleteSystemWasRunning = Kernel.isRunning(appContext)
+                                    showDeleteSystemConfirm = true
+                                },
+                            )
+                        }
                     }
 
-                    SettingsSectionLabel(stringResource(R.string.settings_gpu_group))
-                    SettingsGroupCard {
-                        SettingsSwitchRow(
-                            title = stringResource(R.string.settings_gpu_enable),
-                            detail = stringResource(R.string.settings_gpu_enable_detail),
-                            checked = gpuEnabled,
-                            onCheckedChange = {
-                                gpuEnabled = it
-                                ContainerSettings.setGpuEnabled(context, it)
-                            },
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                        SettingsSwitchRow(
-                            title = stringResource(R.string.settings_hz_enable),
-                            detail = stringResource(R.string.settings_hz_enable_detail),
-                            checked = hzEnabled,
-                            onCheckedChange = {
-                                hzEnabled = it
-                                ContainerSettings.setHighRefreshEnabled(context, it)
-                            },
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                        SettingsSwitchRow(
-                            title = stringResource(R.string.settings_backdrop_disable),
-                            detail = stringResource(R.string.settings_backdrop_disable_detail),
-                            checked = disableBackdrop,
-                            onCheckedChange = {
-                                disableBackdrop = it
-                                ContainerSettings.setDisableBackdropCompute(context, it)
-                            },
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                        SettingsSwitchRow(
-                            title = stringResource(R.string.settings_hw_video_decode),
-                            detail = stringResource(R.string.settings_hw_video_decode_detail),
-                            checked = hwVideoDecode,
-                            onCheckedChange = {
-                                hwVideoDecode = it
-                                ContainerSettings.setHwVideoDecodeEnabled(context, it)
-                            },
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                        SettingsSwitchRow(
-                            title = stringResource(R.string.settings_camera),
-                            detail = stringResource(R.string.settings_camera_detail),
-                            checked = cameraEnabled,
-                            onCheckedChange = {
-                                cameraEnabled = it
-                                ContainerSettings.setCameraEnabled(context, it)
-                            },
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                        SettingsSwitchRow(
-                            title = stringResource(R.string.settings_floating_bar),
-                            detail = stringResource(R.string.settings_floating_bar_detail),
-                            checked = floatingBar,
-                            onCheckedChange = {
-                                floatingBar = it
-                                ContainerSettings.setFloatingBarEnabled(context, it)
-                            },
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                        SettingsSwitchRow(
-                            title = stringResource(R.string.settings_fill_screen),
-                            detail = stringResource(R.string.settings_fill_screen_detail),
-                            checked = fillScreen,
-                            onCheckedChange = {
-                                fillScreen = it
-                                ContainerSettings.setFillScreenEnabled(context, it)
-                            },
-                        )
-                    }
-
-                    SettingsSectionLabel(stringResource(R.string.settings_dev_group))
-                    SettingsGroupCard {
-                        SettingsSwitchRow(
-                            title = stringResource(R.string.settings_dev_bridge),
-                            detail = stringResource(R.string.settings_dev_bridge_detail),
-                            checked = devBridgeEnabled,
-                            onCheckedChange = { on ->
-                                devBridgeEnabled = on
-                                ContainerSettings.setDevBridgeEnabled(context, on)
-                                if (on) {
-                                    if (Build.VERSION.SDK_INT >= 33 &&
-                                        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                                    ) {
-                                        notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    SettingsActivity.Page.DEVELOPER -> {
+                        SettingsSectionLabel(stringResource(R.string.settings_dev_group))
+                        SettingsGroupCard {
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.settings_dev_bridge),
+                                detail = stringResource(R.string.settings_dev_bridge_detail),
+                                checked = devBridgeEnabled,
+                                onCheckedChange = { on ->
+                                    devBridgeEnabled = on
+                                    ContainerSettings.setDevBridgeEnabled(context, on)
+                                    if (on) {
+                                        if (Build.VERSION.SDK_INT >= 33 &&
+                                            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                        ) {
+                                            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        }
+                                        DevBridgeService.start(context)
+                                        scope.launch {
+                                            delay(250)
+                                            devRunning = DevBridgeService.isRunning()
+                                            devEndpoint = DevBridgeService.bindSummary(context)
+                                        }
+                                    } else {
+                                        DevBridgeService.stop(context)
+                                        devRunning = false
+                                        devEndpoint = DevBridgeService.bindSummary(context)
                                     }
-                                    DevBridgeService.start(context)
+                                },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.settings_dev_lan),
+                                detail = stringResource(R.string.settings_dev_lan_detail),
+                                checked = devLanAllowed,
+                                onCheckedChange = { allowed ->
+                                    devLanAllowed = allowed
+                                    ContainerSettings.setDevBridgeLanAllowed(context, allowed)
+                                    DevBridgeService.restartIfRunning(context)
                                     scope.launch {
                                         delay(250)
                                         devRunning = DevBridgeService.isRunning()
                                         devEndpoint = DevBridgeService.bindSummary(context)
                                     }
-                                } else {
-                                    DevBridgeService.stop(context)
-                                    devRunning = false
-                                    devEndpoint = DevBridgeService.bindSummary(context)
-                                }
-                            },
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                        SettingsSwitchRow(
-                            title = stringResource(R.string.settings_dev_lan),
-                            detail = stringResource(R.string.settings_dev_lan_detail),
-                            checked = devLanAllowed,
-                            onCheckedChange = { allowed ->
-                                devLanAllowed = allowed
-                                ContainerSettings.setDevBridgeLanAllowed(context, allowed)
-                                DevBridgeService.restartIfRunning(context)
-                                scope.launch {
-                                    delay(250)
-                                    devRunning = DevBridgeService.isRunning()
-                                    devEndpoint = DevBridgeService.bindSummary(context)
-                                }
-                            },
-                        )
-                    }
-
-                    if (devBridgeEnabled || devRunning) {
-                        val hostOnly = devEndpoint.substringBefore(':')
-                        val port = ContainerSettings.DEV_BRIDGE_PORT
-                        val consoleUrl = if (devLanAllowed) "http://$devEndpoint" else "http://127.0.0.1:$port"
-                        val cmdSnippet = if (devLanAllowed) {
-                            "curl -fsSL $consoleUrl/tools/ipabox-dev -o ~/.local/bin/ipabox-dev && chmod +x ~/.local/bin/ipabox-dev\n" +
-                                "ipabox-dev --host $hostOnly --token $devToken build-run --project App.xcodeproj --scheme App"
-                        } else {
-                            "adb forward tcp:$port tcp:$port\n" +
-                                "curl -fsSL $consoleUrl/tools/ipabox-dev -o ~/.local/bin/ipabox-dev && chmod +x ~/.local/bin/ipabox-dev\n" +
-                                "ipabox-dev build-run --project App.xcodeproj --scheme App"
+                                },
+                            )
                         }
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.padding(16.dp),
+
+                        if (devBridgeEnabled || devRunning) {
+                            val hostOnly = devEndpoint.substringBefore(':')
+                            val port = ContainerSettings.DEV_BRIDGE_PORT
+                            val consoleUrl = if (devLanAllowed) "http://$devEndpoint" else "http://127.0.0.1:$port"
+                            val cmdSnippet = if (devLanAllowed) {
+                                "curl -fsSL $consoleUrl/tools/ipabox-dev -o ~/.local/bin/ipabox-dev && chmod +x ~/.local/bin/ipabox-dev\n" +
+                                    "ipabox-dev --host $hostOnly --token $devToken build-run --project App.xcodeproj --scheme App"
+                            } else {
+                                "adb forward tcp:$port tcp:$port\n" +
+                                    "curl -fsSL $consoleUrl/tools/ipabox-dev -o ~/.local/bin/ipabox-dev && chmod +x ~/.local/bin/ipabox-dev\n" +
+                                    "ipabox-dev build-run --project App.xcodeproj --scheme App"
+                            }
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(
-                                    text = stringResource(
-                                        R.string.settings_dev_endpoint,
-                                        if (devRunning) devEndpoint else stringResource(R.string.gpu_checking),
-                                    ),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = IpaBoxThemeTokens.status.ok,
-                                )
-                                Text(
-                                    text = stringResource(R.string.settings_dev_console_url, consoleUrl),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.fillMaxWidth(),
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(16.dp),
                                 ) {
                                     Text(
-                                        text = stringResource(R.string.settings_dev_token_label, devToken),
+                                        text = stringResource(
+                                            R.string.settings_dev_endpoint,
+                                            if (devRunning) devEndpoint else stringResource(R.string.gpu_checking),
+                                        ),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = IpaBoxThemeTokens.status.ok,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.settings_dev_console_url, consoleUrl),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.weight(1f),
                                     )
-                                    FilledTonalButton(onClick = {
-                                        context.getSystemService(ClipboardManager::class.java)
-                                            ?.setPrimaryClip(ClipData.newPlainText("ipabox-token", devToken))
-                                        Toast.makeText(context, R.string.settings_dev_token_copied, Toast.LENGTH_SHORT).show()
-                                    }) {
-                                        Text(stringResource(R.string.settings_dev_copy_token))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.settings_dev_token_label, devToken),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        FilledTonalButton(onClick = {
+                                            context.getSystemService(ClipboardManager::class.java)
+                                                ?.setPrimaryClip(ClipData.newPlainText("ipabox-token", devToken))
+                                            Toast.makeText(context, R.string.settings_dev_token_copied, Toast.LENGTH_SHORT).show()
+                                        }) {
+                                            Text(stringResource(R.string.settings_dev_copy_token))
+                                        }
                                     }
-                                }
-                                SelectionContainer {
-                                    Text(
-                                        text = cmdSnippet,
-                                        fontFamily = FontFamily.Monospace,
-                                        style = MaterialTheme.typography.bodySmall,
-                                    )
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    FilledTonalButton(onClick = {
-                                        context.getSystemService(ClipboardManager::class.java)
-                                            ?.setPrimaryClip(ClipData.newPlainText("ipabox-dev", cmdSnippet))
-                                        Toast.makeText(context, R.string.phantom_copied, Toast.LENGTH_SHORT).show()
-                                    }) {
-                                        Text(stringResource(R.string.settings_dev_copy))
+                                    SelectionContainer {
+                                        Text(
+                                            text = cmdSnippet,
+                                            fontFamily = FontFamily.Monospace,
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
                                     }
-                                    OutlinedButton(onClick = {
-                                        devToken = ContainerSettings.regenerateDevBridgeToken(context)
-                                        DevBridgeService.restartIfRunning(context)
-                                        Toast.makeText(context, R.string.settings_dev_token_regenerated, Toast.LENGTH_SHORT).show()
-                                    }) {
-                                        Text(stringResource(R.string.settings_dev_regen_token))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        FilledTonalButton(onClick = {
+                                            context.getSystemService(ClipboardManager::class.java)
+                                                ?.setPrimaryClip(ClipData.newPlainText("ipabox-dev", cmdSnippet))
+                                            Toast.makeText(context, R.string.phantom_copied, Toast.LENGTH_SHORT).show()
+                                        }) {
+                                            Text(stringResource(R.string.settings_dev_copy))
+                                        }
+                                        OutlinedButton(onClick = {
+                                            devToken = ContainerSettings.regenerateDevBridgeToken(context)
+                                            DevBridgeService.restartIfRunning(context)
+                                            Toast.makeText(context, R.string.settings_dev_token_regenerated, Toast.LENGTH_SHORT).show()
+                                        }) {
+                                            Text(stringResource(R.string.settings_dev_regen_token))
+                                        }
                                     }
                                 }
                             }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(4.dp))
-                    SettingsGroupCard {
-                        val detail = when {
-                            collectingLogs -> stringResource(R.string.logs_collecting)
-                            logError != null -> stringResource(R.string.logs_failed, logError ?: "")
-                            else -> stringResource(R.string.settings_logs_detail)
-                        }
-                        val detailColor = if (logError != null) {
-                            IpaBoxThemeTokens.status.error
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                        SettingsClickRow(
-                            title = stringResource(R.string.settings_logs),
-                            detail = detail,
-                            detailColor = detailColor,
-                            onClick = {
-                                if (collectingLogs) return@SettingsClickRow
-                                collectingLogs = true
-                                logError = null
-                                scope.launch(Dispatchers.IO) {
-                                    try {
-                                        val zip = LogShare.collect(appContext)
-                                        withContext(Dispatchers.Main) {
-                                            collectingLogs = false
-                                            LogShare.share(activity, zip)
-                                        }
-                                    } catch (e: Exception) {
-                                        withContext(Dispatchers.Main) {
-                                            collectingLogs = false
-                                            logError = e.message ?: e.javaClass.simpleName
-                                        }
-                                    }
-                                }
-                            },
-                        )
-                    }
-
-                    SettingsGroupCard {
-                        SettingsSwitchRow(
-                            title = stringResource(R.string.settings_auto_check_update),
-                            detail = stringResource(R.string.settings_auto_check_update_detail),
-                            checked = autoCheckUpdate,
-                            onCheckedChange = {
-                                autoCheckUpdate = it
-                                ContainerSettings.setAutoCheckUpdateEnabled(context, it)
-                            },
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                        val updDetail = when {
-                            checkingUpdate -> stringResource(R.string.update_checking)
-                            updateError != null -> stringResource(R.string.update_check_failed, updateError ?: "")
-                            updateDetail != null -> updateDetail
-                            else -> stringResource(R.string.settings_check_update_detail, version)
-                        }
-                        val updColor = if (updateError != null) {
-                            IpaBoxThemeTokens.status.error
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                        SettingsClickRow(
-                            title = stringResource(R.string.settings_check_update),
-                            detail = updDetail,
-                            detailColor = updColor,
-                            onClick = {
-                                if (checkingUpdate) return@SettingsClickRow
-                                checkingUpdate = true
-                                updateError = null
-                                scope.launch {
-                                    try {
-                                        val rel = withContext(Dispatchers.IO) { UpdateChecker.check(appContext) }
-                                        checkingUpdate = false
-                                        if (rel.isNewer) {
-                                            updateDetail = context.getString(R.string.update_found_short, rel.tag)
-                                            availableUpdate = rel
-                                        } else {
-                                            val msg = context.getString(R.string.update_up_to_date, version)
-                                            updateDetail = msg
-                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                        }
-                                    } catch (e: Exception) {
-                                        checkingUpdate = false
-                                        updateError = e.message ?: e.javaClass.simpleName
-                                    }
-                                }
-                            },
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                        SettingsClickRow(
-                            title = stringResource(R.string.settings_qq_group),
-                            detail = stringResource(R.string.settings_qq_group_detail),
-                            onClick = { openQqGroup(context) },
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                        SettingsClickRow(
-                            title = stringResource(R.string.settings_about),
-                            detail = stringResource(R.string.settings_version, version),
-                            onClick = { onNavigate(SettingsActivity.Page.ABOUT, null) },
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                        SettingsClickRow(
-                            title = stringResource(R.string.settings_licenses),
-                            detail = "GPL-3.0-or-later",
-                            onClick = { onNavigate(SettingsActivity.Page.LICENSES, null) },
-                        )
-                    }
-
-                    availableUpdate?.let { info ->
-                        UpdateDialog(
-                            info = info,
-                            currentVersion = version,
-                            allowSkip = false,
-                            onDismiss = { availableUpdate = null },
-                        )
-                    }
-
-                    if (showDeleteSystemConfirm) {
-                        val systemBytes = storageStats?.let { it.runtimeBytes + it.appsBytes + it.dataBytes } ?: 0L
-                        val sizeLabel = if (systemBytes > 0L) Setup.bytes(systemBytes) else "iOS"
-                        val body = buildString {
-                            append(stringResource(R.string.settings_delete_system_confirm_body))
-                            if (deleteSystemWasRunning) {
-                                append("\n\n")
-                                append(stringResource(R.string.settings_delete_system_confirm_running))
-                            }
-                        }
-                        AlertDialog(
-                            onDismissRequest = { showDeleteSystemConfirm = false },
-                            title = { Text(stringResource(R.string.settings_delete_system_confirm_title, sizeLabel)) },
-                            text = { Text(body) },
-                            confirmButton = {
-                                TextButton(
-                                    onClick = {
-                                        showDeleteSystemConfirm = false
-                                        deletingSystem = true
-                                        scope.launch(Dispatchers.IO) {
-                                            val beforeFree = Setup.freeStorage(appContext)
-                                            val fallbackBytes = storageStats?.let {
-                                                it.runtimeBytes + it.appsBytes + it.dataBytes
-                                            } ?: 0L
-                                            val moved = Kernel.deleteSystem(appContext)
-                                            val cleared = Kernel.finishDeleting(appContext)
-                                            val deltaFree = (Setup.freeStorage(appContext) - beforeFree).coerceAtLeast(0L)
-                                            val freed = if (deltaFree > 0L) deltaFree else fallbackBytes
-                                            val updatedStats = AppRegistry.computeStorageStats(appContext)
-                                            withContext(Dispatchers.Main) {
-                                                storageStats = updatedStats
-                                                deletingSystem = false
-                                                val msg = if (moved && cleared) {
-                                                    context.getString(R.string.settings_delete_system_done, Setup.bytes(freed))
-                                                } else {
-                                                    context.getString(R.string.settings_delete_system_failed)
-                                                }
-                                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                            }
-                                        }
-                                    },
-                                    colors = ButtonDefaults.textButtonColors(
-                                        contentColor = MaterialTheme.colorScheme.error,
-                                    ),
-                                ) {
-                                    Text(stringResource(R.string.settings_delete_system_action))
-                                }
-                            },
-                            dismissButton = {
-                                TextButton(onClick = { showDeleteSystemConfirm = false }) {
-                                    Text(stringResource(android.R.string.cancel))
-                                }
-                            },
-                        )
-                    }
-                }
-
-                SettingsActivity.Page.ABOUT -> {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 12.dp),
-                    ) {
-                        AndroidView(
-                            factory = { ctx ->
-                                ImageView(ctx).apply {
-                                    setImageDrawable(ctx.applicationInfo.loadIcon(ctx.packageManager))
-                                }
-                            },
-                            modifier = Modifier.size(88.dp),
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = stringResource(R.string.app_name),
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = stringResource(R.string.settings_version, version),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Text(
-                        text = stringResource(R.string.about_body),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        text = stringResource(R.string.about_firmware),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                SettingsActivity.Page.LICENSES -> {
-                    Text(
-                        text = stringResource(R.string.licenses_body),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    SettingsGroupCard {
-                        SettingsClickRow(
-                            title = stringResource(R.string.licenses_gpl),
-                            detail = "GPL-3.0-or-later",
-                            onClick = { onNavigate(SettingsActivity.Page.TEXT, "LICENSE") },
-                        )
-                        if (hasAsset(context, "NOTICES.txt")) {
+                    SettingsActivity.Page.DIAGNOSTICS -> {
+                        SettingsSectionLabel(stringResource(R.string.settings_cat_diagnostics))
+                        SettingsGroupCard {
+                            SettingsClickRow(
+                                title = stringResource(R.string.diag_title),
+                                detail = stringResource(R.string.diag_detail),
+                                onClick = {
+                                    bootDiagText = buildBootDiagnosticsText(context)
+                                    showBootDiagDialog = true
+                                },
+                            )
                             HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
                             SettingsClickRow(
-                                title = stringResource(R.string.licenses_notices),
-                                detail = null,
-                                onClick = { onNavigate(SettingsActivity.Page.TEXT, "NOTICES.txt") },
+                                title = stringResource(R.string.exit_title),
+                                detail = stringResource(R.string.exit_detail),
+                                onClick = {
+                                    exitReportSnapshot = ExitReport.read(appContext)
+                                    showExitReportDialog = true
+                                },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            SettingsClickRow(
+                                title = stringResource(R.string.crashes_title),
+                                detail = stringResource(R.string.crashes_detail),
+                                onClick = {
+                                    crashesText = null
+                                    showCrashesDialog = true
+                                    scope.launch(Dispatchers.IO) {
+                                        val loaded = try {
+                                            val found = AppCrashes.read(File(Kernel.home(appContext), "ikernel.log"))
+                                            buildString {
+                                                append(
+                                                    context.getString(
+                                                        R.string.crashes_scope,
+                                                        AppCrashes.GROUPS,
+                                                        AppCrashes.LIMIT / 1024,
+                                                    ),
+                                                )
+                                                if (found.isEmpty()) {
+                                                    append("\n\n").append(context.getString(R.string.crashes_empty))
+                                                } else {
+                                                    for (e in found) {
+                                                        append("\n\n").append(
+                                                            context.getString(
+                                                                if (e.extension) R.string.crashes_extension else R.string.crashes_app,
+                                                                e.process,
+                                                                e.signal,
+                                                                e.count,
+                                                            ),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        } catch (_: IOException) {
+                                            context.getString(R.string.crashes_failed)
+                                        }
+                                        withContext(Dispatchers.Main) {
+                                            crashesText = loaded
+                                        }
+                                    }
+                                },
                             )
                         }
                     }
 
-                    SettingsSectionLabel(stringResource(R.string.licenses_components))
-                    SettingsGroupCard {
-                        SettingsClickRow(
-                            title = "iDroid (tiann/iDroid)",
-                            detail = "GPL-3.0-or-later",
-                            onClick = { openUrl(context, "https://github.com/tiann/iDroid") },
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                        SettingsClickRow(
-                            title = "reims-vgpu",
-                            detail = "GPL-2.0-or-later OR LGPL-3.0-or-later",
-                            onClick = { openUrl(context, "https://github.com/steelbrain/reims-vgpu") },
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                        SettingsClickRow(
-                            title = "metal2vulkan",
-                            detail = "GPL-2.0-or-later OR LGPL-3.0-or-later",
-                            onClick = { openUrl(context, "https://github.com/steelbrain/metal2vulkan") },
-                        )
+                    SettingsActivity.Page.UPDATES -> {
+                        SettingsGroupCard {
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.settings_auto_check_update),
+                                detail = stringResource(R.string.settings_auto_check_update_detail),
+                                checked = autoCheckUpdate,
+                                onCheckedChange = {
+                                    autoCheckUpdate = it
+                                    ContainerSettings.setAutoCheckUpdateEnabled(context, it)
+                                },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            val updDetail = when {
+                                checkingUpdate -> stringResource(R.string.update_checking)
+                                updateError != null -> stringResource(R.string.update_check_failed, updateError ?: "")
+                                updateDetail != null -> updateDetail
+                                else -> stringResource(R.string.settings_check_update_detail, version)
+                            }
+                            val updColor = if (updateError != null) {
+                                IpaBoxThemeTokens.status.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            SettingsClickRow(
+                                title = stringResource(R.string.settings_check_update),
+                                detail = updDetail,
+                                detailColor = updColor,
+                                onClick = {
+                                    if (checkingUpdate) return@SettingsClickRow
+                                    checkingUpdate = true
+                                    updateError = null
+                                    scope.launch {
+                                        try {
+                                            val rel = withContext(Dispatchers.IO) { UpdateChecker.check(appContext) }
+                                            checkingUpdate = false
+                                            if (rel.isNewer) {
+                                                updateDetail = context.getString(R.string.update_found_short, rel.tag)
+                                                availableUpdate = rel
+                                            } else {
+                                                val msg = context.getString(R.string.update_up_to_date, version)
+                                                updateDetail = msg
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            }
+                                        } catch (e: Exception) {
+                                            checkingUpdate = false
+                                            updateError = e.message ?: e.javaClass.simpleName
+                                        }
+                                    }
+                                },
+                            )
+                        }
                     }
-                }
 
-                SettingsActivity.Page.TEXT -> {
-                    val assetName = textAsset ?: "LICENSE"
-                    val content = remember(assetName) { readAsset(context, assetName) }
-                    SelectionContainer {
+                    SettingsActivity.Page.ABOUT -> {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 12.dp),
+                        ) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    ImageView(ctx).apply {
+                                        setImageDrawable(ctx.applicationInfo.loadIcon(ctx.packageManager))
+                                    }
+                                },
+                                modifier = Modifier.size(88.dp),
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = stringResource(R.string.app_name),
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_version, version),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         Text(
-                            text = content,
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.bodySmall,
+                            text = stringResource(R.string.about_body),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        Text(
+                            text = stringResource(R.string.about_firmware),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        SettingsGroupCard {
+                            SettingsClickRow(
+                                title = stringResource(R.string.settings_licenses),
+                                detail = "GPL-3.0-or-later",
+                                onClick = { onNavigate(SettingsActivity.Page.LICENSES, null) },
+                            )
+                        }
+                    }
+
+                    SettingsActivity.Page.LICENSES -> {
+                        Text(
+                            text = stringResource(R.string.licenses_body),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        SettingsGroupCard {
+                            SettingsClickRow(
+                                title = stringResource(R.string.licenses_gpl),
+                                detail = "GPL-3.0-or-later",
+                                onClick = { onNavigate(SettingsActivity.Page.TEXT, "LICENSE") },
+                            )
+                            if (hasAsset(context, "NOTICES.txt")) {
+                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                SettingsClickRow(
+                                    title = stringResource(R.string.licenses_notices),
+                                    detail = null,
+                                    onClick = { onNavigate(SettingsActivity.Page.TEXT, "NOTICES.txt") },
+                                )
+                            }
+                        }
+
+                        SettingsSectionLabel(stringResource(R.string.licenses_components))
+                        SettingsGroupCard {
+                            SettingsClickRow(
+                                title = "iDroid (tiann/iDroid)",
+                                detail = "GPL-3.0-or-later",
+                                onClick = { openUrl(context, "https://github.com/tiann/iDroid") },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            SettingsClickRow(
+                                title = "reims-vgpu",
+                                detail = "GPL-2.0-or-later OR LGPL-3.0-or-later",
+                                onClick = { openUrl(context, "https://github.com/steelbrain/reims-vgpu") },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            SettingsClickRow(
+                                title = "metal2vulkan",
+                                detail = "GPL-2.0-or-later OR LGPL-3.0-or-later",
+                                onClick = { openUrl(context, "https://github.com/steelbrain/metal2vulkan") },
+                            )
+                        }
+                    }
+
+                    SettingsActivity.Page.TEXT -> {
+                        val assetName = activeAsset ?: "LICENSE"
+                        val content = remember(assetName) { readAsset(context, assetName) }
+                        SelectionContainer {
+                            Text(
+                                text = content,
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
                     }
                 }
             }
         }
     }
+
+    availableUpdate?.let { info ->
+        UpdateDialog(
+            info = info,
+            currentVersion = version,
+            allowSkip = false,
+            onDismiss = { availableUpdate = null },
+        )
+    }
+
+    if (showMicDeniedDialog) {
+        AlertDialog(
+            onDismissRequest = { showMicDeniedDialog = false },
+            title = { Text(stringResource(R.string.settings_mic)) },
+            text = { Text(stringResource(R.string.settings_mic_denied)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showMicDeniedDialog = false
+                        try {
+                            context.startActivity(
+                                Intent(
+                                    AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.fromParts("package", context.packageName, null),
+                                ),
+                            )
+                        } catch (_: RuntimeException) {
+                            context.startActivity(Intent(AndroidSettings.ACTION_SETTINGS))
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.settings_title))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMicDeniedDialog = false }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (showDeleteSystemConfirm) {
+        val systemBytes = storageStats?.let { it.runtimeBytes + it.appsBytes + it.dataBytes } ?: 0L
+        val sizeLabel = if (systemBytes > 0L) Setup.bytes(systemBytes) else "iOS"
+        val body = buildString {
+            append(stringResource(R.string.settings_delete_system_confirm_body))
+            if (deleteSystemWasRunning) {
+                append("\n\n")
+                append(stringResource(R.string.settings_delete_system_confirm_running))
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showDeleteSystemConfirm = false },
+            title = { Text(stringResource(R.string.settings_delete_system_confirm_title, sizeLabel)) },
+            text = { Text(body) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteSystemConfirm = false
+                        deletingSystem = true
+                        scope.launch(Dispatchers.IO) {
+                            val beforeFree = Setup.freeStorage(appContext)
+                            val fallbackBytes = storageStats?.let {
+                                it.runtimeBytes + it.appsBytes + it.dataBytes
+                            } ?: 0L
+                            val moved = Kernel.deleteSystem(appContext)
+                            val cleared = Kernel.finishDeleting(appContext)
+                            val deltaFree = (Setup.freeStorage(appContext) - beforeFree).coerceAtLeast(0L)
+                            val freed = if (deltaFree > 0L) deltaFree else fallbackBytes
+                            val updatedStats = AppRegistry.computeStorageStats(appContext)
+                            withContext(Dispatchers.Main) {
+                                storageStats = updatedStats
+                                deletingSystem = false
+                                val msg = if (moved && cleared) {
+                                    context.getString(R.string.settings_delete_system_done, Setup.bytes(freed))
+                                } else {
+                                    context.getString(R.string.settings_delete_system_failed)
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                ) {
+                    Text(stringResource(R.string.settings_delete_system_action))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteSystemConfirm = false }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (showTurnipDialog) {
+        val turnipModes = listOf(
+            ContainerSettings.TURNIP_SAFE,
+            ContainerSettings.TURNIP_UBWC_HINT,
+            ContainerSettings.TURNIP_UBWC,
+            ContainerSettings.TURNIP_SYSMEM,
+        )
+        AlertDialog(
+            onDismissRequest = { showTurnipDialog = false },
+            title = { Text(stringResource(R.string.settings_turnip_mode)) },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    turnipModes.forEach { mode ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    turnipMode = mode
+                                    ContainerSettings.setTurnipMode(context, mode)
+                                    showTurnipDialog = false
+                                }
+                                .padding(vertical = 8.dp),
+                        ) {
+                            RadioButton(selected = turnipMode == mode, onClick = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(turnipModeLabelRes(mode)),
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showTurnipDialog = false }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (showDisplayZoomDialog) {
+        AlertDialog(
+            onDismissRequest = { showDisplayZoomDialog = false },
+            title = { Text(stringResource(R.string.phone_zoom)) },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    PhoneDisplay.WIDTHS.forEach { pts ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    displayPoints = pts
+                                    ContainerSettings.setDisplayPoints(context, pts)
+                                    showDisplayZoomDialog = false
+                                }
+                                .padding(vertical = 8.dp),
+                        ) {
+                            RadioButton(selected = displayPoints == pts, onClick = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.phone_points, pts),
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDisplayZoomDialog = false }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (showShutdownConfirm) {
+        AlertDialog(
+            onDismissRequest = { showShutdownConfirm = false },
+            title = { Text(stringResource(R.string.settings_shutdown_confirm_title)) },
+            text = { Text(stringResource(R.string.settings_shutdown_confirm_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showShutdownConfirm = false
+                        shuttingDown = true
+                        scope.launch(Dispatchers.IO) {
+                            Kernel.shutdown(appContext)
+                            ContainerActivity.finishAllTasks()
+                            withContext(Dispatchers.Main) {
+                                shuttingDown = false
+                                Toast.makeText(context, R.string.settings_shutdown_done, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                ) {
+                    Text(stringResource(R.string.settings_shutdown_action))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showShutdownConfirm = false }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (showBootDiagDialog) {
+        AlertDialog(
+            onDismissRequest = { showBootDiagDialog = false },
+            title = { Text(stringResource(R.string.diag_title)) },
+            text = {
+                SelectionContainer {
+                    Text(
+                        text = bootDiagText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showBootDiagDialog = false }) {
+                    Text(stringResource(android.R.string.ok))
+                }
+            },
+        )
+    }
+
+    if (showExitReportDialog) {
+        val snap = exitReportSnapshot
+        AlertDialog(
+            onDismissRequest = { showExitReportDialog = false },
+            title = { Text(stringResource(R.string.exit_title)) },
+            text = {
+                if (snap == null) {
+                    Text(stringResource(R.string.exit_empty))
+                } else {
+                    SelectionContainer {
+                        Text(
+                            text = snap.text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (snap != null) {
+                        TextButton(
+                            onClick = {
+                                ExitReport.clear(appContext, snap.id)
+                                showExitReportDialog = false
+                            },
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error,
+                            ),
+                        ) {
+                            Text(stringResource(R.string.exit_clear))
+                        }
+                        TextButton(onClick = {
+                            showExitReportDialog = false
+                            LogShare.shareSummary(activity, snap.text)
+                        }) {
+                            Text(stringResource(R.string.exit_share))
+                        }
+                    } else {
+                        TextButton(onClick = { showExitReportDialog = false }) {
+                            Text(stringResource(android.R.string.ok))
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                if (snap != null) {
+                    TextButton(onClick = { showExitReportDialog = false }) {
+                        Text(stringResource(android.R.string.cancel))
+                    }
+                }
+            },
+        )
+    }
+
+    if (showCrashesDialog) {
+        AlertDialog(
+            onDismissRequest = { showCrashesDialog = false },
+            title = { Text(stringResource(R.string.crashes_title)) },
+            text = {
+                SelectionContainer {
+                    Text(
+                        text = crashesText ?: stringResource(R.string.crashes_reading),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showCrashesDialog = false }) {
+                    Text(stringResource(android.R.string.ok))
+                }
+            },
+        )
+    }
+}
+
+private fun turnipModeLabelRes(mode: Int): Int {
+    return when (mode) {
+        ContainerSettings.TURNIP_UBWC_HINT -> R.string.settings_turnip_ubwc_hint
+        ContainerSettings.TURNIP_UBWC -> R.string.settings_turnip_ubwc
+        ContainerSettings.TURNIP_SYSMEM -> R.string.settings_turnip_sysmem
+        else -> R.string.settings_turnip_safe
+    }
+}
+
+private fun diagSeconds(stamp: Long, base: Long): String {
+    return if (stamp < 0L) "—" else String.format("%.1f s", maxOf(0L, stamp - base) / 1000.0)
+}
+
+private fun buildBootDiagnosticsText(context: Context): String {
+    val m = ActivityManager.MemoryInfo()
+    context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(m)
+    var heat = "—"
+    if (Build.VERSION.SDK_INT >= 29) {
+        val status = context.getSystemService(PowerManager::class.java)?.currentThermalStatus ?: -1
+        val levels = context.resources.getStringArray(R.array.diag_heat)
+        if (status in levels.indices) heat = levels[status]
+    }
+    val host = context.getString(R.string.diag_host, m.availMem shr 20, m.totalMem shr 20, heat)
+    val b = Kernel.stats
+    val boot = if (b == null) {
+        context.getString(R.string.diag_none)
+    } else {
+        synchronized(b) {
+            val now = SystemClock.elapsedRealtime()
+            context.getString(
+                R.string.diag_boot,
+                if (b.ended()) context.getString(R.string.diag_ended) else diagSeconds(now, b.start),
+                diagSeconds(b.launched, b.start),
+                diagSeconds(b.connected, b.start),
+                diagSeconds(b.first, b.start),
+                diagSeconds(b.ready, b.start),
+                if (b.last < 0L) "—" else diagSeconds(now, b.last),
+                if (b.fps < 0L) "—" else b.fps.toString(),
+                if (b.sampled < 0L) "—" else diagSeconds(now, b.sampled),
+                when {
+                    b.launched < 0L -> "—"
+                    b.serviceGpu -> context.getString(R.string.diag_service_gpu)
+                    b.gpu -> "GPU"
+                    else -> "CPU"
+                },
+                if (b.displayHz > 0) b.displayHz.toString() else "—",
+            )
+        }
+    }
+    return "$boot\n\n$host"
 }
 
 @Composable
@@ -984,10 +1823,63 @@ private fun SettingsGroupCard(content: @Composable () -> Unit) {
 }
 
 @Composable
+private fun SettingsCategoryRow(
+    icon: ImageVector,
+    iconContainerColor: Color,
+    iconTint: Color,
+    title: String,
+    detail: String,
+    detailColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    onClick: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Surface(
+            color = iconContainerColor,
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.size(38.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.bodyLarge)
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = detailColor,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Icon(
+            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
 private fun SettingsClickRow(
     title: String,
     detail: String?,
-    detailColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    titleColor: Color = MaterialTheme.colorScheme.onSurface,
+    detailColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     onClick: () -> Unit,
 ) {
     Row(
@@ -998,7 +1890,7 @@ private fun SettingsClickRow(
             .padding(horizontal = 16.dp, vertical = 14.dp),
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(text = title, style = MaterialTheme.typography.bodyLarge)
+            Text(text = title, style = MaterialTheme.typography.bodyLarge, color = titleColor)
             if (detail != null) {
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(text = detail, style = MaterialTheme.typography.bodySmall, color = detailColor)

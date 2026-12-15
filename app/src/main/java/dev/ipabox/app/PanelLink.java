@@ -3,18 +3,17 @@
 package dev.ipabox.app;
 
 import java.io.DataInputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.net.InetSocketAddress;
-import java.net.Socket;
+import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
 /**
- * TCP loopback panel link to ikernel (touches/keys out, power/refresh/fallback frames in).
+ * Private Unix socket panel link to ikernel (touches/keys out, power/refresh/fallback frames in).
  */
 final class PanelLink {
-    static final int PORT = 27042;
     private static final int FRAME = 0x42464449;
     static final int POWER = 0x57504449;
     private static final int TOUCH = 0x43544449;
@@ -23,16 +22,22 @@ final class PanelLink {
     private static final int SENSOR_RATE = 0x52534449;
     private static final int SENSOR = 0x4E534449;
     private static final int DEVICE_MOTION = 0x4D444449;
+    private static final int STYLUS_ATTR = 0x41504449;    // 'IDPA'
+    private static final int STYLUS = 0x4E504449;         // 'IDPN'
 
     static final int DOWN = 0, MOVE = 1, UP = 2, CANCEL = 3;
+    static final int STYLUS_HOVER_ENTER = 0, STYLUS_HOVER_MOVE = 1, STYLUS_HOVER_EXIT = 2,
+            STYLUS_DOWN = 3, STYLUS_MOVE = 4, STYLUS_UP = 5, STYLUS_CANCEL = 6;
+    static final int STYLUS_FLAG_IN_RANGE = 1, STYLUS_FLAG_TOUCH = 2,
+            STYLUS_FLAG_ERASER = 4, STYLUS_FLAG_BARREL = 8;
     static final int PAGE_KEYBOARD = 0x07, PAGE_CONSUMER = 0x0C;
     static final int USAGE_RETURN = 0x28;
     static final int USAGE_POWER = 0x30, USAGE_VOLUME_UP = 0xE9, USAGE_VOLUME_DOWN = 0xEA;
 
     interface Listener {
-        void onFrame(int width, int height, ByteBuffer pixels);
-        void onPower(boolean on);
-        void onRefreshRate(int hz);
+        /** A frame: width * height RGBA pixels, valid until return. True if the bitmap path used it. */
+        boolean onFrame(int width, int height, ByteBuffer pixels);
+        void onPower(PanelLink source, boolean on, int hz);
         void onConnection(PanelLink source, boolean connected);
     }
 
@@ -43,8 +48,8 @@ final class PanelLink {
     private final PanelOutbox outbox = new PanelOutbox();
     private volatile boolean running = true;
     private boolean started;
-    private int port = PORT;
-    private volatile Socket socket;
+    private File path;
+    private volatile HostSocket socket;
     private volatile boolean firstTouch;
     private volatile boolean ringer = true;
     private volatile boolean ringerSet;
@@ -55,9 +60,14 @@ final class PanelLink {
         this.context = context.getApplicationContext();
     }
 
-    synchronized void start(int port) {
-        if (!running || started || port <= 0) return;
-        this.port = port;
+    /** The socket a system serves the link on, beside the device's root (--panel-socket). */
+    static File socketPath(android.content.Context c) {
+        return new File(Kernel.home(c), "panel.sock");
+    }
+
+    synchronized void start(File path) {
+        if (!running || started || path == null) return;
+        this.path = path;
         started = true;
         sensors = new MotionSensors(context, this);
         reader = new Thread(this::readLoop, "panel-link-in");
@@ -67,7 +77,7 @@ final class PanelLink {
     }
 
     void stop() {
-        Socket s;
+        HostSocket s;
         Thread r, w;
         MotionSensors ms;
         synchronized (this) {
@@ -97,6 +107,15 @@ final class PanelLink {
         sendInput(true, nanos, packet(TOUCH).putInt(finger).putInt(phase).putFloat(x).putFloat(y));
     }
 
+    /** An Apple Pencil stylus pose and sample (hostlink.h), taken at `nanos` of the monotonic clock. */
+    void stylus(long nanos, int phase, int flags, float x, float y,
+                float pressure, float tiltRad, float azimuthRad) {
+        ByteBuffer b = ByteBuffer.allocate(40).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(STYLUS_ATTR).putFloat(pressure).putFloat(tiltRad).putFloat(azimuthRad).putInt(flags)
+                .putInt(STYLUS).putInt(phase).putInt(flags).putFloat(x).putFloat(y);
+        sendInput(true, nanos, b);
+    }
+
     void sensor(long nanos, int sensor, float x, float y, float z) {
         ByteBuffer b = packet(SENSOR).putInt(sensor).putFloat(x).putFloat(y).putFloat(z);
         if (sensor == MotionSensors.ORIENTATION) sendInput(true, nanos, b);
@@ -116,6 +135,14 @@ final class PanelLink {
     /** Sends a HID key press/release on any usage page (0x07 keyboard, 0x0C consumer). */
     void hidKey(int page, int usage, boolean down) {
         send(packet(KEY).putInt(page).putInt(usage).putInt(down ? 1 : 0).putInt(0));
+    }
+
+    // One outbox entry: a reconnect or batch boundary must not split the two key records.
+    void tapReturn() {
+        ByteBuffer pair = ByteBuffer.allocate(40).order(ByteOrder.LITTLE_ENDIAN);
+        pair.putInt(KEY).putInt(PAGE_KEYBOARD).putInt(USAGE_RETURN).putInt(1).putInt(0);
+        pair.putInt(KEY).putInt(PAGE_KEYBOARD).putInt(USAGE_RETURN).putInt(0).putInt(0);
+        send(pair);
     }
 
     /** The ring/silent switch's position: at ring, or at silent. Each new server is told it. */
@@ -155,15 +182,37 @@ final class PanelLink {
         }
     }
 
+    // Keep the staging buffer across software frames. On GPU handoff it can go:
+    // any late packets (including the first on reconnect) reuse it only until GC.
+    private volatile ByteBuffer frameBuffer;
+    private WeakReference<ByteBuffer> spare = new WeakReference<>(null);
+
+    void releaseFrameBuffer() {
+        frameBuffer = null;
+    }
+
+    private void readFrame(DataInputStream in, int width, int height) throws IOException {
+        int size = width * height * 4;
+        ByteBuffer pixels = frameBuffer;
+        if (pixels == null) pixels = spare.get();
+        if (pixels == null || pixels.capacity() != size) {
+            pixels = ByteBuffer.allocate(size);
+            spare = new WeakReference<>(pixels);
+        }
+        // Only the reader touches the bytes. Publish before the callback so a
+        // concurrent handoff can drop the cache without interrupting this read.
+        frameBuffer = pixels;
+        in.readFully(pixels.array(), 0, size);
+        pixels.rewind();
+        if (!listener.onFrame(width, height, pixels)) releaseFrameBuffer();
+    }
+
     private void readLoop() {
         long startedAt = android.os.SystemClock.uptimeMillis();
-        ByteBuffer pixels = null;
         byte[] header = new byte[16];
         while (running) {
             boolean notified = false;
-            try (Socket s = new Socket()) {
-                s.connect(new InetSocketAddress("127.0.0.1", port), 1000);
-                s.setTcpNoDelay(true);
+            try (HostSocket s = HostSocket.connect(path)) {
                 synchronized (this) {
                     if (!running) break;
                     synchronized (queueLock) {
@@ -182,17 +231,12 @@ final class PanelLink {
                     ByteBuffer h = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
                     int magic = h.getInt(), a = h.getInt(), b = h.getInt();
                     if (magic == POWER) {
-                        if (b > 0) listener.onRefreshRate(b);
-                        listener.onPower(a != 0);
+                        listener.onPower(this, a != 0, b);
                     } else if (magic == SENSOR_RATE) {
                         MotionSensors ms = sensors;
                         if (ms != null) ms.rate(a, b);
                     } else if (magic == FRAME && a > 0 && b > 0 && a <= 8192 && b <= 8192) {
-                        int size = a * b * 4;
-                        if (pixels == null || pixels.capacity() != size) pixels = ByteBuffer.allocate(size);
-                        in.readFully(pixels.array(), 0, size);
-                        pixels.rewind();
-                        listener.onFrame(a, b, pixels);
+                        readFrame(in, a, b);
                     } else {
                         android.util.Log.w("IpaBox", "panel link unexpected message 0x" + Integer.toHexString(magic));
                         throw new IOException("unexpected message " + Integer.toHexString(magic));
@@ -200,6 +244,7 @@ final class PanelLink {
                 }
             } catch (IOException ignored) {
             } finally {
+                releaseFrameBuffer();
                 MotionSensors ms = sensors;
                 if (ms != null) ms.off();
                 synchronized (this) {
@@ -222,7 +267,7 @@ final class PanelLink {
         byte[] batch = new byte[1024];
         while (running) {
             int len;
-            Socket s;
+            HostSocket s;
             synchronized (queueLock) {
                 while (running && (socket == null || outbox.isEmpty())) {
                     try {

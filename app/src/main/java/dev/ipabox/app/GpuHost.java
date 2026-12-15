@@ -4,6 +4,7 @@ package dev.ipabox.app;
 
 import android.content.Context;
 import android.hardware.display.DisplayManager;
+import android.os.Build;
 import android.util.Log;
 import android.view.Display;
 
@@ -61,10 +62,8 @@ final class GpuHost {
         try {
             installBundle(c, new File(home, "root/System/Library/Extensions/reims-graphics.bundle"));
             log.delete();
-            for (boolean turnip : drivers(c, home)) {
-                List<String> cmd = new ArrayList<>();
-                cmd.add(host.getPath());
-                cmd.addAll(driver(c, turnip));
+            for (Attempt a : attempts(c, home)) {
+                List<String> cmd = a.command(c, host);
                 List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
                 if (flags.isEmpty()) cmd.add("-v"); else cmd.addAll(flags);
                 if (display != null) {
@@ -75,17 +74,23 @@ final class GpuHost {
                         Collections.addAll(cmd, "--mode", panel[0] + "x" + panel[1]);
                     }
                 }
-                Collections.addAll(cmd, "--display", libs + "/libipaboxrelay.so", SOCKET);
+                if (a.probe != Probe.SERVICES) {
+                    Collections.addAll(cmd, "--display", libs + "/libipaboxrelay.so");
+                }
+                cmd.add(SOCKET);
                 long from = log.length();
-                Process p = launch(cmd, dir, log);
+                Process p = launch(cmd, dir, log, a.small);
                 if (listens(p, log, from, SOCKET)) {
                     hostProcess = p;
-                    Log.i(TAG, "GPU host is up (" + (turnip ? "Turnip" : "system driver") + ")");
-                    remember(c, home, turnip);
-                    return options(c, home);
+                    Log.i(TAG, "GPU host is up (" + a.name() + ", " + a.probe + ")");
+                    remember(c, home, a.turnip);
+                    if (a.probe == Probe.SERVICES) return serviceOptions(c, home);
+                    List<String> o = options(c, home, a.small);
+                    if (a.probe == Probe.APPS) Collections.addAll(o, "--gpu-not", "backboardd");
+                    return o;
                 }
                 boolean ended = end(p);
-                Log.w(TAG, "GPU host failed to start with " + (turnip ? "Turnip" : "system driver"));
+                Log.w(TAG, "GPU host failed to start with " + a.name());
                 if (!ended) break;
             }
             Log.w(TAG, "GPU host failed to start; falling back to CPU");
@@ -95,7 +100,7 @@ final class GpuHost {
         return Collections.emptyList();
     }
 
-    enum Probe { YES, NO_HOST, REFUSED }
+    enum Probe { YES, APPS, SERVICES, NO_HOST, REFUSED }
 
     static Probe probe(Context c) {
         File host = new File(c.getApplicationInfo().nativeLibraryDir, HOST);
@@ -105,18 +110,16 @@ final class GpuHost {
         new File(dir, "tmp").mkdirs();
         log.delete();
         try {
-            for (boolean turnip : drivers(c, null)) {
-                List<String> cmd = new ArrayList<>();
-                cmd.add(host.getPath());
-                cmd.addAll(driver(c, turnip));
+            for (Attempt a : attempts(c, home)) {
+                List<String> cmd = a.command(c, host);
                 Collections.addAll(cmd, "-v", SOCKET + "-probe");
                 long from = log.length();
-                Process p = launch(cmd, dir, log);
+                Process p = launch(cmd, dir, log, a.small);
                 boolean up = listens(p, log, from, SOCKET + "-probe");
                 boolean ended = end(p);
                 if (up) {
-                    remember(c, home, turnip);
-                    return Probe.YES;
+                    remember(c, home, a.turnip);
+                    return a.probe;
                 }
                 if (!ended) break;
             }
@@ -125,6 +128,46 @@ final class GpuHost {
             Log.w(TAG, "GPU probe error", e);
         }
         return Probe.REFUSED;
+    }
+
+    static final class Attempt {
+        final boolean turnip, small, adapt;
+        final Probe probe;
+
+        Attempt(boolean turnip, boolean small, boolean adapt, Probe probe) {
+            this.turnip = turnip;
+            this.small = small;
+            this.adapt = adapt;
+            this.probe = probe;
+        }
+
+        List<String> command(Context c, File host) {
+            List<String> cmd = new ArrayList<>();
+            cmd.add(host.getPath());
+            cmd.addAll(driver(c, turnip));
+            if (adapt) cmd.add("--adapt");
+            return cmd;
+        }
+
+        String name() {
+            return (turnip ? "Turnip" : "system driver") + (adapt ? " through the 1.3 adapter" : "");
+        }
+    }
+
+    private static List<Attempt> attempts(Context c, File home) {
+        boolean shim = new File(c.getApplicationInfo().nativeLibraryDir, SHIM).isFile();
+        boolean appsOnly = new File(home, "gpu-apps-only").exists();
+        List<Boolean> drvs = drivers(c, home);
+        List<Attempt> order = new ArrayList<>();
+        for (boolean turnip : drvs) {
+            order.add(new Attempt(turnip, false, false, appsOnly ? Probe.APPS : Probe.YES));
+        }
+        // Try the system driver with the 1.3 adapter on small floor before falling back to services-only.
+        if (shim) order.add(new Attempt(false, true, true, Probe.APPS));
+        for (boolean turnip : drvs) {
+            order.add(new Attempt(turnip, true, false, Probe.SERVICES));
+        }
+        return order;
     }
 
     /** Short GPU probe log summary for SetupActivity failure diagnosis. */
@@ -140,7 +183,8 @@ final class GpuHost {
                     if (!line.contains("the device is below the runtime floor: it lacks")
                             && !line.contains("the device is below the runtime's floor: it lacks")
                             && !line.startsWith("gpu-host:")
-                            && !line.startsWith("reims-vgpu:")) continue;
+                            && !line.startsWith("vulkan_adapt:")
+                            && !line.startsWith("libidroid_vulkan:")) continue;
                     int limit = Math.min(1024, 4096 - detail.length() - (detail.length() > 0 ? 1 : 0));
                     if (limit < 2) break;
                     if (detail.length() > 0) detail.append('\n');
@@ -153,21 +197,45 @@ final class GpuHost {
                 ? c.getString(R.string.gpu_detail_missing) : detail.toString());
     }
 
-    private static List<Boolean> drivers(Context c, File home) {
+    static boolean carriesTurnip(Context c) {
         File libs = new File(c.getApplicationInfo().nativeLibraryDir);
-        boolean carried = new File(libs, TURNIP).exists() && new File(libs, SHIM).exists();
-        boolean last = carried && home != null
-                && Kernel.lines(new File(home, DRIVER)).equals(Arrays.asList("turnip", stamp(c)));
-        List<Boolean> order = new ArrayList<>();
-        order.add(last);
-        if (carried) order.add(!last);
-        return order;
+        return new File(libs, TURNIP).exists() && new File(libs, SHIM).exists();
+    }
+
+    private static boolean prefersTurnipSoc() {
+        return Build.VERSION.SDK_INT >= 31 && "SM6475".equalsIgnoreCase(Build.SOC_MODEL);
+    }
+
+    static boolean preferTurnip(File home, String stamp, boolean preferSoc) {
+        List<String> record = home != null ? Kernel.lines(new File(home, DRIVER)) : Collections.emptyList();
+        if (preferSoc && (record.size() != 2 || !stamp.equals(record.get(1)))) return true;
+        return record.equals(Arrays.asList("turnip", stamp));
+    }
+
+    private static List<Boolean> drivers(Context c, File home) {
+        if (!carriesTurnip(c)) {
+            return Collections.singletonList(false);
+        }
+        int mode = ContainerSettings.getGpuDriverMode(c);
+        boolean turnipFirst;
+        if (mode == ContainerSettings.GPU_DRIVER_TURNIP) {
+            turnipFirst = true;
+        } else if (mode == ContainerSettings.GPU_DRIVER_SYSTEM) {
+            turnipFirst = false;
+        } else {
+            turnipFirst = preferTurnip(home, stamp(c), prefersTurnipSoc());
+        }
+        return Arrays.asList(turnipFirst, !turnipFirst);
     }
 
     private static List<String> driver(Context c, boolean turnip) {
         List<String> o = new ArrayList<>();
         if (!turnip) return o;
-        Collections.addAll(o, "--env", "TU_DEBUG=noubwc", "--driver", c.getApplicationInfo().nativeLibraryDir);
+        Collections.addAll(o, "--env", "IDROID_VULKAN_DRIVER_NAME=" + TURNIP);
+        for (String env : ContainerSettings.turnipEnvArgs(c)) {
+            Collections.addAll(o, "--env", env);
+        }
+        Collections.addAll(o, "--driver", c.getApplicationInfo().nativeLibraryDir);
         return o;
     }
 
@@ -198,13 +266,14 @@ final class GpuHost {
         return p.waitFor(3, java.util.concurrent.TimeUnit.SECONDS);
     }
 
-    private static Process launch(List<String> cmd, File dir, File log) throws IOException {
+    private static Process launch(List<String> cmd, File dir, File log, boolean small) throws IOException {
         ProcessBuilder b = new ProcessBuilder(cmd)
                 .directory(dir)
                 .redirectErrorStream(true)
                 .redirectOutput(ProcessBuilder.Redirect.appendTo(log));
         b.environment().put("HOME", dir.getPath());
         b.environment().put("TMPDIR", new File(dir, "tmp").getPath());
+        if (small) b.environment().put("M2V_SMALL_FLOOR", "1");
         return b.start();
     }
 
@@ -233,7 +302,19 @@ final class GpuHost {
         return w > 0 && h > 0 ? new int[]{w, h} : null;
     }
 
-    private static List<String> options(Context c, File home) {
+    private static List<String> serviceOptions(Context c, File home) {
+        List<String> o = new ArrayList<>();
+        Collections.addAll(o, "--gpu", SOCKET,
+                "--gpu-only", "MercuryPosterExtension",
+                "--gpu-only", "CollectionsPoster");
+        File cameraProvider = new File(home, "root/System/Library/MediaCapture/ISP.mediacapture");
+        if (ContainerSettings.isCameraEnabled(c) && cameraProvider.isFile()) {
+            Collections.addAll(o, "--gpu-only", "cameracaptured");
+        }
+        return o;
+    }
+
+    private static List<String> options(Context c, File home, boolean small) {
         List<String> o = new ArrayList<>();
         Collections.addAll(o, "--gpu", SOCKET);
         // cameracaptured is off the GPU when disabled or without an ISP provider; ikernel's
@@ -252,27 +333,30 @@ final class GpuHost {
         if (ContainerSettings.isDisableBackdropCompute(c)) {
             Collections.addAll(o, "--system-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
         }
-        if (ContainerSettings.isHighRefreshEnabled(c)) {
-            // Sample at boot ignoring low_power so battery saver doesn't latch the guest at 60 Hz
-            // for the entire session; PanelView caps at 60 Hz dynamically while saver is active.
-            float allowed = 0;
-            DisplayManager dm = c.getSystemService(DisplayManager.class);
-            Display d = dm != null ? dm.getDisplay(Display.DEFAULT_DISPLAY) : null;
-            if (d != null) {
-                float peak = android.provider.Settings.System.getFloat(c.getContentResolver(), "peak_refresh_rate", 0);
-                Display.Mode cur = d.getMode();
-                float active = cur != null ? cur.getRefreshRate() : 60f;
-                for (Display.Mode m : d.getSupportedModes()) {
-                    if ((cur == null || (m.getPhysicalWidth() == cur.getPhysicalWidth()
-                            && m.getPhysicalHeight() == cur.getPhysicalHeight()))
-                            && (peak == 0 || m.getRefreshRate() <= peak + 1)) {
-                        allowed = Math.max(allowed, m.getRefreshRate());
-                    }
+        // Sample at boot ignoring low_power so battery saver doesn't latch the guest at 60 Hz
+        // for the entire session; PanelView caps at 60 Hz dynamically while saver is active.
+        float allowed = 0;
+        DisplayManager dm = c.getSystemService(DisplayManager.class);
+        Display d = dm != null ? dm.getDisplay(Display.DEFAULT_DISPLAY) : null;
+        if (d != null) {
+            float peak = android.provider.Settings.System.getFloat(c.getContentResolver(), "peak_refresh_rate", 0);
+            Display.Mode cur = d.getMode();
+            float active = cur != null ? cur.getRefreshRate() : 60f;
+            for (Display.Mode m : d.getSupportedModes()) {
+                if ((cur == null || (m.getPhysicalWidth() == cur.getPhysicalWidth()
+                        && m.getPhysicalHeight() == cur.getPhysicalHeight()))
+                        && (peak == 0 || m.getRefreshRate() <= peak + 1)
+                        && (!small || m.getRefreshRate() <= 60 + 1)) {
+                    allowed = Math.max(allowed, m.getRefreshRate());
                 }
-                if (allowed == 0) allowed = peak == 0 ? active : Math.min(active, peak);
             }
-            if (allowed >= 10) Collections.addAll(o, "--refresh", String.valueOf(Math.round(allowed)));
+            if (allowed == 0) allowed = peak == 0 ? active : Math.min(active, peak);
+            if (small && allowed > 60) allowed = 60;
         }
+        if (allowed <= 0) allowed = 60f;
+        int limit = ContainerSettings.getRefreshMode(c);
+        if (limit > 0 && allowed > limit) allowed = limit;
+        if (allowed >= 10) Collections.addAll(o, "--refresh", String.valueOf(Math.round(allowed)));
         return o;
     }
 

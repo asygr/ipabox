@@ -27,8 +27,8 @@ final class BatteryLink {
 
     private final Context app;
     private final Object lock = new Object();
-    private byte[] last;
-    private boolean fresh;
+    private final java.util.LinkedHashMap<Integer, byte[]> last = new java.util.LinkedHashMap<>();
+    private final java.util.LinkedHashSet<Integer> fresh = new java.util.LinkedHashSet<>();
     private LocalSocket socket;
     private boolean started;
 
@@ -43,6 +43,27 @@ final class BatteryLink {
     static synchronized void start(Context c) {
         if (instance == null) instance = new BatteryLink(c.getApplicationContext());
         instance.begin();
+    }
+
+    /** A record of another type (its magic first, little-endian; kernel/hostlink.h) for ikernel. */
+    static void post(Context c, byte[] record) {
+        BatteryLink link;
+        synchronized (BatteryLink.class) {
+            if (instance == null) instance = new BatteryLink(c.getApplicationContext());
+            link = instance;
+        }
+        link.put(record);
+    }
+
+    private void put(byte[] record) {
+        int magic = ByteBuffer.wrap(record).order(ByteOrder.LITTLE_ENDIAN).getInt(0);
+        synchronized (lock) {
+            byte[] was = last.get(magic);
+            if (was != null && java.util.Arrays.equals(was, record)) return;
+            last.put(magic, record);
+            fresh.add(magic);
+            lock.notifyAll();
+        }
     }
 
     private void begin() {
@@ -93,33 +114,33 @@ final class BatteryLink {
         b.putInt(current);
         b.putInt(charge);
         b.putInt(cycles);
-        synchronized (lock) {
-            last = b.array();
-            fresh = true;
-            lock.notifyAll();
-        }
+        put(b.array());
     }
 
     private void run() {
         while (true) {
-            byte[] report;
+            java.io.ByteArrayOutputStream reports = new java.io.ByteArrayOutputStream();
             LocalSocket s;
             synchronized (lock) {
-                while (!fresh) {
+                while (fresh.isEmpty()) {
                     try {
                         lock.wait();
                     } catch (InterruptedException e) {
                         return;
                     }
                 }
-                report = last;
-                fresh = false;
+                for (java.util.Map.Entry<Integer, byte[]> e : last.entrySet()) {
+                    if (!fresh.contains(e.getKey())) continue;
+                    byte[] record = e.getValue();
+                    reports.write(record, 0, record.length);
+                }
+                fresh.clear();
                 s = socket;
             }
             try {
                 if (s == null) s = connect();
                 OutputStream out = s.getOutputStream();
-                out.write(report);
+                reports.writeTo(out);
                 out.flush();
             } catch (IOException e) {
                 lost(s);
@@ -161,7 +182,7 @@ final class BatteryLink {
         synchronized (lock) {
             if (socket != s) return;
             socket = null;
-            fresh = true;
+            fresh.addAll(last.keySet());
             lock.notifyAll();
         }
         if (s != null) {

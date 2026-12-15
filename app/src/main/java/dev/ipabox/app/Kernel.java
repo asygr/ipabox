@@ -13,8 +13,6 @@ import java.io.File;
 import java.io.FileReader;
 import java.io.IOException;
 import java.io.RandomAccessFile;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -26,17 +24,21 @@ import java.util.List;
 final class Kernel {
     private static final String TAG = "IpaBox";
     private static final long HOST_EXIT_MS = 3000;
-    /** Active panel link port (audio link uses {@code panelPort + 1}); relocated if 27042/27043 are busy. */
-    static volatile int panelPort = PanelLink.PORT;
+    private static volatile File lastPanelSocket;
     private static final String AVC_DECODER = "--avc-decoder";
     private static final String HEVC_DECODER = "--hevc-decoder";
     private static Process process;
     private static VideoDecoderLink video;
     private static volatile boolean bootedWithGpu;
+    static volatile BootStats stats;
 
     enum State { NO_FIRMWARE, RUNNING, FAILED }
 
     private Kernel() { }
+
+    static boolean expectedExit(int code) {
+        return code == 0 || code == 143;
+    }
 
     static File home(Context c) {
         return c.getFilesDir();
@@ -47,12 +49,12 @@ final class Kernel {
     }
 
     static boolean isRunning() {
-        return (process != null && process.isAlive()) || panelAnswers();
+        File sock = lastPanelSocket;
+        return (process != null && process.isAlive()) || (sock != null && panelAnswers(sock));
     }
 
     static boolean isRunning(Context c) {
-        if (process == null) panelPort = savedPort(c);
-        return isRunning();
+        return (process != null && process.isAlive()) || panelAnswers(c);
     }
 
     static boolean isGpuHostRunning() {
@@ -92,15 +94,13 @@ final class Kernel {
     }
 
     private static PhoneDisplay phoneDisplay(Context c, List<String> extra) {
-        PhoneDisplay base = ContainerSettings.isFillScreenEnabled(c)
-                ? PhoneDisplay.forScreen(c) : new PhoneDisplay(390, 3);
-        return base.effective(extra);
+        return PhoneDisplay.configured(c).effective(extra);
     }
 
     static synchronized State boot(Context c) {
         if (!hasFirmware(c)) return State.NO_FIRMWARE;
+        ExitReport.finish();
         NetworkLink.start(c, home(c));
-        if (process == null) panelPort = savedPort(c);
         boolean daemonUpdateNeeded = GuestFiles.needsDaemonUpdate(c, new File(home(c), "root"));
         if (!daemonUpdateNeeded && isHealthy(c)) {
             if (video == null) video = VideoDecoderLink.reattach(home(c));
@@ -108,6 +108,8 @@ final class Kernel {
             return State.RUNNING;
         }
         killAll();
+        BootStats boot = new BootStats(android.os.SystemClock.elapsedRealtime(), DisplayLink.frames());
+        stats = boot;
         BatteryLink.start(c);
         WifiLink.start(c);
         File home = home(c);
@@ -117,23 +119,38 @@ final class Kernel {
             if (!decoders.contains(AVC_DECODER)) decoders.add(AVC_DECODER);
             if (!decoders.contains(HEVC_DECODER)) decoders.add(HEVC_DECODER);
         }
-        Integer override = overridePort(extra);
-        int port = override != null ? override : freePorts();
         PhoneDisplay display = null;
         try {
             display = phoneDisplay(c, extra);
         } catch (IllegalArgumentException e) {
             Log.w(TAG, "invalid --phone-display", e);
         }
+        int scale = display == null ? 3 : display.scale;
+        int previous = ContainerSettings.getDisplayBootScale(c);
+        if (previous != scale) {
+            if (PhoneDisplay.refreshScale(new File(home, "root"), previous, scale)) {
+                ContainerSettings.setDisplayBootScale(c, scale);
+            } else {
+                Log.w(TAG, "could not refresh MobileGestalt scale");
+            }
+        }
         HomeReady.forget(c);
         ContainerBridge.clearPendingLaunchCommands(c);
         ContainerBridge.clearLastLaunchResult(c);
         ContainerBridge.clearForegroundState(c);
         String ikernel = c.getApplicationInfo().nativeLibraryDir + "/libikernel.so";
+        File panelSocket = PanelLink.socketPath(c);
+        lastPanelSocket = panelSocket;
         List<String> cmd = new ArrayList<>();
         cmd.add(ikernel);
         cmd.add("--root");
         cmd.add(new File(home, "root").getPath());
+        cmd.add("--panel-port");
+        cmd.add("0");
+        cmd.add("--panel-socket");
+        cmd.add(panelSocket.getPath());
+        cmd.add("--audio-socket");
+        cmd.add(AudioLink.socketPath(c).getPath());
         cmd.add("--battery-socket");
         cmd.add(BatteryLink.socketPath(c).getPath());
         cmd.add("--wifi-socket");
@@ -142,17 +159,14 @@ final class Kernel {
             cmd.add("--phone-display");
             cmd.add(display.spec());
         }
+        MicLink.prepare(c, home);
         GuestFiles.install(c, new File(home, "root"));
         List<String> gpu = GpuHost.start(c, home, display);
         bootedWithGpu = !gpu.isEmpty();
         cmd.addAll(gpu);
-        if (gpu.isEmpty()) {
+        if (gpu.isEmpty() || gpu.contains("backboardd")) {
             cmd.add("--system-env");
             cmd.add("CA_DISABLE_ASYNCHRONOUS=1");
-        }
-        if (override == null && port != PanelLink.PORT) {
-            cmd.add("--panel-port");
-            cmd.add(String.valueOf(port));
         }
         int beforeExtra = cmd.size();
         cmd.addAll(extra);
@@ -167,16 +181,29 @@ final class Kernel {
                     .redirectErrorStream(true)
                     .redirectOutput(new File(home, "ikernel.log"))
                     .start();
-            panelPort = port;
-            savePort(c, port);
+            synchronized (boot) {
+                boot.launched = android.os.SystemClock.elapsedRealtime();
+                boot.child = process;
+                boot.gpu = bootedWithGpu;
+                boot.serviceGpu = gpu.contains("--gpu-only");
+            }
+            ExitReport.watch(c, process);
             Log.i(TAG, "booted: " + ikernel);
             if (ContainerSettings.isKeepAliveEnabled(c)) ContainerKeepAliveService.start(c);
             return State.RUNNING;
         } catch (IOException e) {
+            synchronized (boot) {
+                boot.failed = true;
+            }
+            ExitReport.save(c, 0, 0, 0);
             closeVideo();
             Log.e(TAG, "cannot start ikernel", e);
             return State.FAILED;
         }
+    }
+
+    private static int optionWidth(String arg) {
+        return "--no-qos-nice".equals(arg) ? 1 : 2;
     }
 
     private static List<String> takeDecoderOptions(List<String> args) {
@@ -184,7 +211,7 @@ final class Kernel {
         for (int i = 0; i < args.size() && args.get(i).startsWith("-"); ) {
             if (AVC_DECODER.equals(args.get(i)) || HEVC_DECODER.equals(args.get(i))) {
                 requested.add(args.remove(i));
-            } else i += 2;
+            } else i += optionWidth(args.get(i));
         }
         return requested;
     }
@@ -241,8 +268,10 @@ final class Kernel {
 
     static synchronized void shutdown() {
         ContainerKeepAliveService.stopRunningInstance();
+        WifiLink.stop();
         VolumeSync.stop();
         ContainerActivity.clearLastActiveBundle();
+        ExitReport.suppress();
         killAll();
         process = null;
         bootedWithGpu = false;
@@ -290,92 +319,20 @@ final class Kernel {
         return !trash.exists() || FirmwareInstall.deleteTree(trash);
     }
 
-    private static boolean panelAnswers() {
-        int port = panelPort;
-        if (port <= 0) return false;
-        try (Socket s = new Socket()) {
-            s.connect(new InetSocketAddress("127.0.0.1", port), 300);
-            s.setSoTimeout(1000);
-            byte[] magic = new byte[4];
-            new java.io.DataInputStream(s.getInputStream()).readFully(magic);
-            return java.nio.ByteBuffer.wrap(magic).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt()
-                    == PanelLink.POWER;
-        } catch (IOException e) {
-            return false;
-        }
+    private static boolean panelAnswers(Context c) {
+        return panelAnswers(PanelLink.socketPath(c));
     }
 
-    private static Integer overridePort(List<String> args) {
-        Integer port = null;
-        for (int i = 0; i < args.size(); i++) {
-            String arg = args.get(i);
-            if (!arg.startsWith("-")) break;
-            if ("--panel-port".equals(arg) && i + 1 < args.size()) {
-                try {
-                    int p = Integer.parseInt(args.get(++i));
-                    port = p > 0 && p < 65535 ? p : 0;
-                } catch (NumberFormatException e) {
-                    port = 0;
-                }
-            } else if (i + 1 < args.size()) {
-                i++;
-            }
-        }
-        return port;
-    }
-
-    private static int freePorts() {
-        long deadline = android.os.SystemClock.uptimeMillis() + 1000;
-        while (!canBind(PanelLink.PORT) || !canBind(PanelLink.PORT + 1)) {
-            if (android.os.SystemClock.uptimeMillis() < deadline) {
-                android.os.SystemClock.sleep(50);
-                continue;
-            }
-            for (int port = PanelLink.PORT + 2; port < PanelLink.PORT + 34; port += 2) {
-                if (canBind(port) && canBind(port + 1)) {
-                    Log.w(TAG, "another program has port " + PanelLink.PORT + ": the panel link on " + port);
-                    return port;
-                }
-            }
-            break;
-        }
-        return PanelLink.PORT;
-    }
-
-    private static boolean canBind(int port) {
-        try (java.net.ServerSocket s = new java.net.ServerSocket()) {
-            s.setReuseAddress(true);
-            s.bind(new InetSocketAddress("127.0.0.1", port));
+    private static boolean panelAnswers(File path) {
+        if (path == null) return false;
+        lastPanelSocket = path;
+        if (!path.exists()) return false;
+        if (DisplayLink.LOADED) return DisplayLink.listening(path.getPath());
+        try {
+            HostSocket.connect(path).close();
             return true;
         } catch (IOException e) {
             return false;
-        }
-    }
-
-    private static File portFile(Context c) {
-        return new File(home(c), "panel.port");
-    }
-
-    private static int savedPort(Context c) {
-        List<String> saved = lines(portFile(c));
-        try {
-            int port = saved.isEmpty() ? PanelLink.PORT : Integer.parseInt(saved.get(0));
-            return port >= 0 && port < 65535 ? port : PanelLink.PORT;
-        } catch (NumberFormatException e) {
-            return PanelLink.PORT;
-        }
-    }
-
-    private static void savePort(Context c, int port) {
-        File f = portFile(c);
-        if (port == PanelLink.PORT) {
-            f.delete();
-            return;
-        }
-        try (java.io.FileWriter w = new java.io.FileWriter(f)) {
-            w.write(port + "\n");
-        } catch (IOException e) {
-            Log.w(TAG, "cannot keep the panel link's port", e);
         }
     }
 

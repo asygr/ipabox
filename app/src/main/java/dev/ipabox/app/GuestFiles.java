@@ -30,12 +30,14 @@ final class GuestFiles {
 
     @SuppressWarnings("deprecation")
     static String installStamp(Context c) {
+        String lite = ContainerSettings.isLiteModeEnabled(c) ? "1" : "0";
+        String mic = MicLink.enabled(c) ? "1" : "0";
         try {
             android.content.pm.PackageInfo info = c.getPackageManager().getPackageInfo(c.getPackageName(), 0);
             long ver = android.os.Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
-            return info.lastUpdateTime + " " + ver + " " + android.os.Build.FINGERPRINT;
+            return info.lastUpdateTime + " " + ver + " " + android.os.Build.FINGERPRINT + " lite=" + lite + " mic=" + mic;
         } catch (Exception e) {
-            return android.os.Build.FINGERPRINT;
+            return android.os.Build.FINGERPRINT + " lite=" + lite + " mic=" + mic;
         }
     }
 
@@ -73,6 +75,7 @@ final class GuestFiles {
             }
             return;
         }
+        MicLink.prepare(c, Kernel.home(c));
         copy(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
         installDaemons(c, root);
         daemonJobs(c, root);
@@ -227,7 +230,10 @@ final class GuestFiles {
                 Log.w(TAG, "no fwprep in this build: cannot register guest daemons");
                 return;
             }
-            Process p = new ProcessBuilder(fwprep.getPath(), "job", "-root", root.getPath())
+            java.util.List<String> cmd = new java.util.ArrayList<>(
+                    Arrays.asList(fwprep.getPath(), "job", "-root", root.getPath()));
+            if (ContainerSettings.isLiteModeEnabled(c)) cmd.add("-lite");
+            Process p = new ProcessBuilder(cmd)
                     .redirectErrorStream(true)
                     .redirectOutput(new File(root.getParentFile(), "fwprep-job.log"))
                     .start();

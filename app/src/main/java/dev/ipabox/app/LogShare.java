@@ -39,15 +39,8 @@ final class LogShare {
     private LogShare() { }
 
     static File collect(Context c) throws IOException {
-        File dir = LogProvider.dir(c);
-        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("no " + dir);
-        File[] old = dir.listFiles();
-        if (old != null) for (File f : old) f.delete();
-
-        String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date());
-        File zip = new File(dir, "ipabox-logs-" + stamp + ".zip");
-        File home = Kernel.home(c);
-        try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(zip))) {
+        return archive(LogProvider.dir(c), out -> {
+            File home = Kernel.home(c);
             text(out, "device.txt", "Collected " + new Date() + "\n\n" + SettingsActivity.device(c)
                     + "- Saved IPv4 default route: " + NetworkSummary.ipv4(new File(home, "network-v4"))
                     + "\n\n" + listing(home));
@@ -58,7 +51,41 @@ final class LogShare {
             tail(out, "foreground.txt", new File(home, "root/private/var/mobile/Media/IpaBoxControl/.foreground"), 4096);
             logcat(out);
             for (String d : CRASH_DIRS) crashReports(out, new File(home, d));
+        });
+    }
+
+    interface Contents {
+        void write(ZipOutputStream out) throws IOException;
+    }
+
+    private static File lastArchive;  // break ties on filesystems with coarse modification times
+
+    // A recipient may still be opening the previous URI. Serialize collectors across
+    // activity recreations, never reuse a name and rotate only after a successful close.
+    static synchronized File archive(File dir, Contents contents) throws IOException {
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("no " + dir);
+        String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date());
+        File zip = File.createTempFile("ipabox-logs-" + stamp + "-", ".zip", dir);
+        try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(zip))) {
+            contents.write(out);
+        } catch (IOException | RuntimeException e) {
+            zip.delete();
+            throw e;
         }
+        File previous = null;
+        File[] files = dir.listFiles();
+        if (files != null) for (File f : files) {
+            String name = f.getName();
+            if (f.equals(zip) || !name.startsWith("ipabox-logs-") || !name.endsWith(".zip")) continue;
+            if (previous == null || f.equals(lastArchive)
+                    || (!previous.equals(lastArchive) && f.lastModified() > previous.lastModified())) {
+                if (previous != null) previous.delete();
+                previous = f;
+            } else {
+                f.delete();
+            }
+        }
+        lastArchive = zip;
         return zip;
     }
 
@@ -71,6 +98,16 @@ final class LogShare {
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         send.setClipData(ClipData.newRawUri(zip.getName(), uri));
         Intent chooser = Intent.createChooser(send, a.getString(R.string.settings_logs));
+        chooser.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS,
+                new ComponentName[] {new ComponentName(a, InstallActivity.class)});
+        a.startActivity(chooser);
+    }
+
+    static void shareSummary(Activity a, String text) {
+        Intent send = new Intent(Intent.ACTION_SEND)
+                .setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, text);
+        Intent chooser = Intent.createChooser(send, a.getString(R.string.exit_share));
         chooser.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS,
                 new ComponentName[] {new ComponentName(a, InstallActivity.class)});
         a.startActivity(chooser);
@@ -100,10 +137,21 @@ final class LogShare {
             long len = r.length(), from = Math.max(0, len - max);
             out.putNextEntry(new ZipEntry(name));
             if (from > 0) out.write(("[the first " + from + " of " + len + " bytes are left out]\n").getBytes("UTF-8"));
-            r.seek(from);
-            if (from > 0) while (r.getFilePointer() < len && r.read() != '\n') { }
+            // A boot can truncate the file and a running guest can keep appending.
+            // Stop at EOF or the original end. Include the preceding byte in the scan
+            // so a line starting exactly at the limit is kept.
+            boolean skip = from > 0;
+            long start = skip ? from - 1 : from;
+            r.seek(start);
             byte[] buf = new byte[64 << 10];
-            for (int n; (n = r.read(buf)) > 0; ) out.write(buf, 0, n);
+            for (long left = len - start; left > 0; ) {
+                int n = r.read(buf, 0, (int) Math.min(buf.length, left));
+                if (n <= 0) break;
+                left -= n;
+                int i = 0;
+                while (skip && i < n) skip = buf[i++] != '\n';
+                if (i < n) out.write(buf, i, n - i);
+            }
             out.closeEntry();
         } catch (IOException e) {
             out.closeEntry();

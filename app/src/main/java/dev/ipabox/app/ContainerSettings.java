@@ -18,18 +18,37 @@ public final class ContainerSettings {
     public static final int THEME_SYSTEM = 0;
     public static final int THEME_LIGHT = 1;
     public static final int THEME_DARK = 2;
+    public static final int GPU_DRIVER_AUTO = 0;
+    public static final int GPU_DRIVER_TURNIP = 1;
+    public static final int GPU_DRIVER_SYSTEM = 2;
+    public static final int TURNIP_SAFE = 0;
+    public static final int TURNIP_UBWC_HINT = 1;
+    public static final int TURNIP_UBWC = 2;
+    public static final int TURNIP_SYSMEM = 3;
+    public static final int REFRESH_AUTO = 0;
+    public static final int REFRESH_60 = 60;
+    public static final int REFRESH_30 = 30;
 
     private static final String PREFS = "ipabox_settings";
     private static final String KEY_GPU = "gpu_enabled";
+    private static final String KEY_GPU_DRIVER = "gpu_driver_mode";
+    private static final String KEY_TURNIP_MODE = "turnip_mode";
     private static final String KEY_HZ = "high_refresh_enabled";
+    private static final String KEY_REFRESH_MODE = "refresh_mode";
+    private static final String KEY_DISPLAY_POINTS = "display_points";
+    private static final String KEY_DISPLAY_SCALE = "display_scale";
+    private static final String KEY_DISPLAY_BOOT_SCALE = "display_boot_scale";
+    private static final String KEY_PIXEL_PERFECT = "pixel_perfect";
     private static final String KEY_DISABLE_BACKDROP = "disable_backdrop_compute";
     private static final String KEY_HW_VIDEO_DECODE = "hw_video_decode_enabled";
     private static final String KEY_CAMERA = "iphone_camera_enabled";
+    private static final String KEY_MIC = "guest_microphone_enabled";
     private static final String KEY_DEV_BRIDGE = "dev_bridge_enabled";
     private static final String KEY_DEV_LAN = "dev_bridge_lan";
     private static final String KEY_DEV_TOKEN = "dev_bridge_token";
     private static final String KEY_KEEP_ALIVE = "container_keep_alive";
     private static final String KEY_AUTO_PREWARM = "auto_prewarm";
+    private static final String KEY_LITE_MODE = "container_lite_mode";
     private static final String KEY_AUTO_CHECK_UPDATE = "auto_check_update";
     private static final String KEY_FLOATING_BAR = "container_floating_bar";
     private static final String KEY_FILL_SCREEN = "fill_screen";
@@ -52,12 +71,134 @@ public final class ContainerSettings {
         prefs(c).edit().putBoolean(KEY_GPU, enabled).apply();
     }
 
+    static int getGpuDriverMode(Context c) {
+        int mode = prefs(c).getInt(KEY_GPU_DRIVER, GPU_DRIVER_AUTO);
+        if (mode < GPU_DRIVER_AUTO || mode > GPU_DRIVER_SYSTEM) return GPU_DRIVER_AUTO;
+        return mode;
+    }
+
+    static void setGpuDriverMode(Context c, int mode) {
+        int safe = (mode >= GPU_DRIVER_AUTO && mode <= GPU_DRIVER_SYSTEM) ? mode : GPU_DRIVER_AUTO;
+        prefs(c).edit().putInt(KEY_GPU_DRIVER, safe).apply();
+    }
+
+    static String gpuDriverModeName(Context c) {
+        int mode = getGpuDriverMode(c);
+        if (mode == GPU_DRIVER_TURNIP) return "turnip";
+        if (mode == GPU_DRIVER_SYSTEM) return "system";
+        return "auto";
+    }
+
     static boolean isHighRefreshEnabled(Context c) {
-        return prefs(c).getBoolean(KEY_HZ, true);
+        return getRefreshMode(c) == REFRESH_AUTO;
     }
 
     static void setHighRefreshEnabled(Context c, boolean enabled) {
-        prefs(c).edit().putBoolean(KEY_HZ, enabled).apply();
+        setRefreshMode(c, enabled ? REFRESH_AUTO : REFRESH_60);
+    }
+
+    static int getTurnipMode(Context c) {
+        int mode = prefs(c).getInt(KEY_TURNIP_MODE, TURNIP_SAFE);
+        if (mode < TURNIP_SAFE || mode > TURNIP_SYSMEM) return TURNIP_SAFE;
+        return mode;
+    }
+
+    static void setTurnipMode(Context c, int mode) {
+        int safe = (mode >= TURNIP_SAFE && mode <= TURNIP_SYSMEM) ? mode : TURNIP_SAFE;
+        prefs(c).edit().putInt(KEY_TURNIP_MODE, safe).apply();
+    }
+
+    static String turnipModeName(Context c) {
+        switch (getTurnipMode(c)) {
+            case TURNIP_UBWC_HINT: return "ubwc_hint";
+            case TURNIP_UBWC: return "ubwc";
+            case TURNIP_SYSMEM: return "sysmem";
+            default: return "safe";
+        }
+    }
+
+    static String[] turnipEnvArgs(Context c) {
+        switch (getTurnipMode(c)) {
+            case TURNIP_UBWC_HINT:
+                return new String[] {"TU_DEBUG=", "FD_DEV_FEATURES=enable_tp_ubwc_flag_hint=1"};
+            case TURNIP_UBWC:
+                return new String[] {"TU_DEBUG="};
+            case TURNIP_SYSMEM:
+                return new String[] {"TU_DEBUG=sysmem,noubwc"};
+            default:
+                return new String[] {"TU_DEBUG=noubwc"};
+        }
+    }
+
+    static int getRefreshMode(Context c) {
+        SharedPreferences p = prefs(c);
+        if (p.contains(KEY_REFRESH_MODE)) {
+            int mode = p.getInt(KEY_REFRESH_MODE, REFRESH_AUTO);
+            if (mode == REFRESH_AUTO || mode == REFRESH_60 || mode == REFRESH_30) return mode;
+            return REFRESH_AUTO;
+        }
+        return p.getBoolean(KEY_HZ, true) ? REFRESH_AUTO : REFRESH_60;
+    }
+
+    static void setRefreshMode(Context c, int mode) {
+        int safe = (mode == REFRESH_60 || mode == REFRESH_30) ? mode : REFRESH_AUTO;
+        prefs(c).edit()
+                .putInt(KEY_REFRESH_MODE, safe)
+                .putBoolean(KEY_HZ, safe == REFRESH_AUTO)
+                .apply();
+    }
+
+    static String refreshModeName(Context c) {
+        int mode = getRefreshMode(c);
+        if (mode == REFRESH_60) return "60Hz";
+        if (mode == REFRESH_30) return "30Hz";
+        return "auto";
+    }
+
+    static int getDisplayPoints(Context c) {
+        int points = prefs(c).getInt(KEY_DISPLAY_POINTS, 390);
+        for (int w : PhoneDisplay.WIDTHS) {
+            if (w == points) return points;
+        }
+        return 390;
+    }
+
+    static void setDisplayPoints(Context c, int points) {
+        int valid = 390;
+        for (int w : PhoneDisplay.WIDTHS) {
+            if (w == points) {
+                valid = w;
+                break;
+            }
+        }
+        prefs(c).edit().putInt(KEY_DISPLAY_POINTS, valid).apply();
+    }
+
+    static int getDisplayScale(Context c) {
+        int scale = prefs(c).getInt(KEY_DISPLAY_SCALE, 3);
+        if (scale == PhoneDisplay.AUTO || scale == 2 || scale == 3) return scale;
+        return 3;
+    }
+
+    static void setDisplayScale(Context c, int scale) {
+        int valid = (scale == PhoneDisplay.AUTO || scale == 2) ? scale : 3;
+        prefs(c).edit().putInt(KEY_DISPLAY_SCALE, valid).apply();
+    }
+
+    static int getDisplayBootScale(Context c) {
+        return prefs(c).getInt(KEY_DISPLAY_BOOT_SCALE, 0);
+    }
+
+    static void setDisplayBootScale(Context c, int scale) {
+        prefs(c).edit().putInt(KEY_DISPLAY_BOOT_SCALE, scale).commit();
+    }
+
+    static boolean isPixelPerfectEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_PIXEL_PERFECT, false);
+    }
+
+    static void setPixelPerfectEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean(KEY_PIXEL_PERFECT, enabled).apply();
     }
 
     static boolean isDisableBackdropCompute(Context c) {
@@ -82,6 +223,14 @@ public final class ContainerSettings {
 
     static void setCameraEnabled(Context c, boolean enabled) {
         prefs(c).edit().putBoolean(KEY_CAMERA, enabled).apply();
+    }
+
+    static boolean isMicEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_MIC, false);
+    }
+
+    static void setMicEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean(KEY_MIC, enabled).apply();
     }
 
     static boolean isDevBridgeEnabled(Context c) {
@@ -114,6 +263,14 @@ public final class ContainerSettings {
 
     static void setAutoPrewarmEnabled(Context c, boolean enabled) {
         prefs(c).edit().putBoolean(KEY_AUTO_PREWARM, enabled).apply();
+    }
+
+    static boolean isLiteModeEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_LITE_MODE, true);
+    }
+
+    static void setLiteModeEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean(KEY_LITE_MODE, enabled).apply();
     }
 
     static boolean isAutoCheckUpdateEnabled(Context c) {

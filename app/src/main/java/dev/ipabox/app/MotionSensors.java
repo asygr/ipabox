@@ -8,6 +8,7 @@ import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -29,16 +30,21 @@ final class MotionSensors implements SensorEventListener {
     private final Context context;
     private final SensorManager manager;
     private final ContentResolver resolver;
+    private final DisplayManager displayManager;
     private final PanelLink link;
     private final Sensor[] sensors = new Sensor[4];
     private final int[] micros = new int[6];
     private final HandlerThread thread = new HandlerThread("motion-sensors");
     private final Handler handler;
+    private final DisplayManager.DisplayListener displayListener;
+    // Read and written on `handler` only.
+    private int cachedPortraitRotation = Surface.ROTATION_0;
 
     private final Sensor rotation, rate, userAcceleration;
     private final float[] lastRate = new float[3], lastAcceleration = new float[3];
     private long rateTime, accelerationTime;
     private final float[] quaternion = new float[4];
+    private final float[] motionSample = new float[10];
 
     private final Sensor gravity;
     private int held;
@@ -49,6 +55,7 @@ final class MotionSensors implements SensorEventListener {
         this.link = link;
         resolver = context.getContentResolver();
         manager = (SensorManager) context.getApplicationContext().getSystemService(Context.SENSOR_SERVICE);
+        displayManager = (DisplayManager) context.getApplicationContext().getSystemService(Context.DISPLAY_SERVICE);
         if (manager != null) {
             sensors[ACCELEROMETER] = manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
             sensors[GYRO] = first(Sensor.TYPE_GYROSCOPE_UNCALIBRATED, Sensor.TYPE_GYROSCOPE);
@@ -65,6 +72,13 @@ final class MotionSensors implements SensorEventListener {
         }
         thread.start();
         handler = new Handler(thread.getLooper());
+        displayListener = new DisplayManager.DisplayListener() {
+            @Override public void onDisplayAdded(int id) { cachedPortraitRotation = readPortraitSensorRotation(); }
+            @Override public void onDisplayRemoved(int id) { cachedPortraitRotation = readPortraitSensorRotation(); }
+            @Override public void onDisplayChanged(int id) { cachedPortraitRotation = readPortraitSensorRotation(); }
+        };
+        if (displayManager != null) displayManager.registerDisplayListener(displayListener, handler);
+        handler.post(() -> cachedPortraitRotation = readPortraitSensorRotation());
     }
 
     private Sensor first(int type, int otherwise) {
@@ -74,6 +88,7 @@ final class MotionSensors implements SensorEventListener {
 
     synchronized void rate(int sensor, int us) {
         if (manager == null || sensor < 1 || sensor > 5 || micros[sensor] == us) return;
+        if (us != 0) handler.post(() -> cachedPortraitRotation = readPortraitSensorRotation());
         if (sensor == DEVICE_MOTION) {
             if (rotation == null) return;
             if (micros[sensor] != 0) manager.unregisterListener(motion);
@@ -110,10 +125,11 @@ final class MotionSensors implements SensorEventListener {
 
     void quit() {
         off();
+        if (displayManager != null) displayManager.unregisterDisplayListener(displayListener);
         thread.quitSafely();
     }
 
-    private int displayRotation() {
+    private int readPortraitSensorRotation() {
         Display d = null;
         if (Build.VERSION.SDK_INT >= 30) {
             try {
@@ -125,14 +141,20 @@ final class MotionSensors implements SensorEventListener {
             WindowManager wm = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
             if (wm != null) d = wm.getDefaultDisplay();
         }
-        return d != null ? d.getRotation() : Surface.ROTATION_0;
+        if (d != null) {
+            Display.Mode mode = d.getMode();
+            if (mode != null && mode.getPhysicalWidth() > mode.getPhysicalHeight()) {
+                return Surface.ROTATION_270;
+            }
+        }
+        return Surface.ROTATION_0;
     }
 
     @Override
     public void onSensorChanged(SensorEvent e) {
         float[] v = e.values;
         long nanos = e.timestamp - (SystemClock.elapsedRealtimeNanos() - System.nanoTime());
-        int rot = displayRotation();
+        int rot = cachedPortraitRotation;
         float sx = MotionAxes.remapX(rot, v[0], v[1]);
         float sy = MotionAxes.remapY(rot, v[0], v[1]);
         Sensor s = e.sensor;
@@ -158,9 +180,10 @@ final class MotionSensors implements SensorEventListener {
                 accelerationTime = e.timestamp;
                 return;
             }
-            int rot = displayRotation();
+            int rot = cachedPortraitRotation;
             SensorManager.getQuaternionFromVector(quaternion, e.values);
-            float[] m = new float[10];
+            float[] m = motionSample;
+            java.util.Arrays.fill(m, 0f);
             MotionAxes.remapQuaternion(rot, quaternion, m);
             if (Math.abs(e.timestamp - rateTime) < 100_000_000L) {
                 m[4] = MotionAxes.remapX(rot, lastRate[0], lastRate[1]);
@@ -188,7 +211,7 @@ final class MotionSensors implements SensorEventListener {
         @Override
         public void onSensorChanged(SensorEvent e) {
             int now = Settings.System.getInt(resolver, Settings.System.ACCELEROMETER_ROTATION, 0) == 0
-                    ? 1 : MotionAxes.fromGravity(e.values, G, displayRotation(), held);
+                    ? 1 : MotionAxes.fromGravity(e.values, G, cachedPortraitRotation, held);
             if (now == 0 || (now == held && !reportOrientation)) return;
             reportOrientation = false;
             held = now;

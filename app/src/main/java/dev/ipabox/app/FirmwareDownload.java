@@ -98,9 +98,9 @@ final class FirmwareDownload {
         File part = part(c, member), list = chunks(c, member);
         long[] got = new long[(int) ((size + CHUNK - 1) / CHUNK)];
         if (!part.exists()) return got;
+        long have = part.length();
+        if (have > size) return got;
         if (!list.exists()) {
-            long have = part.length();
-            if (have > size) return got;
             for (int i = 0; i < got.length; i++) got[i] = Math.max(0, Math.min(chunkSize(size, i), have - i * CHUNK));
             return got;
         }
@@ -116,7 +116,10 @@ final class FirmwareDownload {
                         int i = Integer.parseInt((plus < 0 ? line : line.substring(0, plus)).trim());
                         if (i < 0 || i >= got.length) continue;
                         long n = plus < 0 ? chunkSize(size, i) : Long.parseLong(line.substring(plus + 1).trim());
-                        if (n >= 0 && n <= chunkSize(size, i)) got[i] = Math.max(got[i], n);
+                        if (n >= 0 && n <= chunkSize(size, i)) {
+                            // A progress record cannot vouch for bytes past the end of a truncated part.
+                            got[i] = Math.max(got[i], Math.min(n, have - i * CHUNK));
+                        }
                     } catch (NumberFormatException ignored) { }
                 }
             }
@@ -261,7 +264,8 @@ final class FirmwareDownload {
 
     private List<Member> plan() throws IOException {
         etag = null;
-        byte[] tail = get(-1, 65536);
+        long tailFrom = FirmwareRange.tailStart(IPSW_SIZE, 65536);
+        byte[] tail = get(tailFrom, (int) (IPSW_SIZE - tailFrom));
         ByteBuffer b = ByteBuffer.wrap(tail).order(ByteOrder.LITTLE_ENDIAN);
         int eocd = -1;
         for (int i = tail.length - 22; i >= 0; i--)
@@ -278,7 +282,7 @@ final class FirmwareDownload {
             cdSize = r.getLong(40);
             cdOffset = r.getLong(48);
         }
-        if (cdSize > (16 << 20)) throw new Failed("central directory of " + cdSize + " bytes", false);
+        if (cdSize <= 0 || cdSize > (16 << 20)) throw new Failed("central directory of " + cdSize + " bytes", false);
         ByteBuffer cd = ByteBuffer.wrap(get(cdOffset, (int) cdSize)).order(ByteOrder.LITTLE_ENDIAN);
         List<Member> plan = new ArrayList<>();
         for (int p = 0; p + 46 <= cd.limit() && cd.getInt(p) == 0x02014b50; ) {
@@ -337,7 +341,7 @@ final class FirmwareDownload {
             status.phase = Phase.DOWNLOADING;
             try (RandomAccessFile file = new RandomAccessFile(part, "rw");
                  FileOutputStream log = FirmwareChunkLog.append(list)) {
-                if (list.length() == 0) {
+                if (!list.exists() || list.length() == 0 || part.length() < size) {
                     StringBuilder b = new StringBuilder();
                     for (int i = 0; i < got.length; i++)
                         if (got[i] == chunkSize(size, i)) b.append(i).append('\n');
@@ -351,11 +355,17 @@ final class FirmwareDownload {
         }
         status.phase = Phase.VERIFYING;
         if (m.method == 8) {
-            byte[] data = inflate(readAll(part), m.size);
-            if (crc(data) != m.crc) {
+            byte[] data;
+            try {
+                data = inflate(readAll(part), m.size);
+                if (crc(data) != m.crc) {
+                    throw new Failed(m.name + ": wrong checksum", false);
+                }
+            } catch (Failed corrupt) {
                 part.delete();
                 list.delete();
-                throw new Failed(m.name + ": wrong checksum", false);
+                status.done = have(context);
+                throw corrupt;
             }
             try (OutputStream out = new FileOutputStream(part)) { out.write(data); }
         } else if (crc(part) != m.crc) {
@@ -514,7 +524,9 @@ final class FirmwareDownload {
     }
 
     private byte[] get(long from, int count) throws IOException {
-        HttpURLConnection c = from < 0 ? open(-count, -1) : open(from, from + count - 1);
+        if (from < 0 || count <= 0 || from > IPSW_SIZE - count)
+            throw new Failed("bad archive range", false);
+        HttpURLConnection c = open(from, from + count - 1);
         try (InputStream in = c.getInputStream()) { return FirmwareRange.metadata(in, count); }
         finally {
             connections.remove(c);
@@ -524,6 +536,9 @@ final class FirmwareDownload {
 
     private HttpURLConnection open(long from, long to) throws IOException {
         if (stopped) throw new Stopped();
+        if (from < 0 || to < from || to >= IPSW_SIZE)
+            throw new Failed("bad archive range", false);
+        String rangeHeader = FirmwareRange.requestHeader(from, to);
         HttpURLConnection c = (HttpURLConnection) new URL(URL_IPSW).openConnection();
         connections.add(c);
         if (stopped) {
@@ -534,12 +549,16 @@ final class FirmwareDownload {
         c.setConnectTimeout(20000);
         c.setReadTimeout(30000);
         c.setRequestProperty("Accept-Encoding", "identity");
-        c.setRequestProperty("Range", from < 0 ? "bytes=" + from : "bytes=" + from + "-" + to);
+        c.setRequestProperty("Range", rangeHeader);
         if (etag != null) c.setRequestProperty("If-Range", etag);
         try {
             int code = c.getResponseCode();
             if (code == 200) throw new Failed("firmware changed on server", false);
             if (code == 404 || code == 410) throw new Failed("firmware unavailable (" + code + ")", false);
+            if (code == 416 && !FirmwareRange.unsatisfiedSameArchive(c.getHeaderField("Content-Range"), IPSW_SIZE))
+                throw new Failed("unexpected firmware size", false);
+            if (code == 501)
+                throw new Failed("HTTP 501: server does not support this request", false);
             if (code != 206) throw new IOException("HTTP " + code);
             if (!FirmwareRange.sameArchive(c.getHeaderField("Content-Range"), IPSW_SIZE, from, to))
                 throw new Failed("unexpected firmware size", false);

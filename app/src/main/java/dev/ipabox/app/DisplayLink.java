@@ -46,6 +46,14 @@ final class DisplayLink {
         if (view == owner) setAlpha(alpha);
     }
 
+    /**
+     * Whether a system listens at the panel link's Unix socket at path (Kernel.panelAnswers),
+     * found without waiting. Only where the library is loaded.
+     */
+    static boolean listening(String path) {
+        return LOADED && listeningNative(path);
+    }
+
     static long frames() {
         return LOADED ? frameCount() : 0;
     }
@@ -95,6 +103,7 @@ final class DisplayLink {
     private static native long frameCount();
     private static native long frameSizeNative();
     private static native boolean onScreenNative();
+    private static native boolean listeningNative(String path);
     private static native void setPanel(int left, int top, int width, int height, boolean on);
 
     private DisplayLink() { }

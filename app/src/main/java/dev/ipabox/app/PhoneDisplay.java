@@ -3,6 +3,7 @@ package dev.ipabox.app;
 
 import android.content.Context;
 import android.hardware.display.DisplayManager;
+import android.os.PowerManager;
 import android.util.DisplayMetrics;
 import android.view.Display;
 
@@ -17,7 +18,7 @@ import java.util.regex.Pattern;
  */
 final class PhoneDisplay {
     static final int AUTO = -1;
-    static final int[] WIDTHS = {320, 346, 390, 460, 520};
+    static final int[] WIDTHS = {320, 346, 390, 406, 460, 520};
     final int points, quality, scale, heightPoints, width, height;
 
     PhoneDisplay(int requested, int quality) {
@@ -36,14 +37,11 @@ final class PhoneDisplay {
         int valid = 390;
         for (int w : WIDTHS) if (w == requested) valid = w;
         int shortSide = Math.min(screenWidth, screenHeight), longSide = Math.max(screenWidth, screenHeight);
-        int hp = stockHeight(valid);
-        if (shortSide > 0) {
-            // Even in points, so both backing scales have the same layout and even pixels.
-            hp = 2 * Math.round(valid * ((float) longSide / shortSide) / 2f);
-            hp = Math.max(stockHeight(valid), Math.min(maxHeight(valid), hp));
-            // A screen within a point of the iPhone's shape (19.5:9, most phones) keeps it.
-            if (hp - stockHeight(valid) <= 2) hp = stockHeight(valid);
-        }
+        // Extend the iPhone layout on tall phones, up to 21:9. Keep the stock
+        // layout on tablets, foldable inner displays, and unusually long screens.
+        float ratio = shortSide > 0 ? (float) longSide / shortSide : 0f;
+        if (ratio < 844f / 390f || ratio > 21f / 9f) ratio = 844f / 390f;
+        int hp = 2 * Math.round(valid * ratio / 2f);
         points = valid;
         this.quality = quality == AUTO || quality == 2 ? quality : 3;
         scale = this.quality == AUTO ? (saving ? 2 : 3) : this.quality;
@@ -76,12 +74,32 @@ final class PhoneDisplay {
         return new PhoneDisplay(390, 3, false, dm.widthPixels, dm.heightPixels);
     }
 
+    static PhoneDisplay configured(Context c) {
+        return preview(c, ContainerSettings.getDisplayPoints(c), ContainerSettings.getDisplayScale(c));
+    }
+
+    static PhoneDisplay preview(Context c, int points, int quality) {
+        PowerManager pm = c.getSystemService(PowerManager.class);
+        boolean saving = pm != null && pm.isPowerSaveMode();
+        if (ContainerSettings.isFillScreenEnabled(c)) {
+            DisplayMetrics dm = screenMetrics(c);
+            return new PhoneDisplay(points, quality, saving, dm.widthPixels, dm.heightPixels);
+        }
+        return new PhoneDisplay(points, quality, saving, 0, 0);
+    }
+
+    static float snapToHostRim(float y, int hostHeight, float top, float bottom, float band) {
+        if (y >= hostHeight - band) return bottom;
+        if (y <= band) return top;
+        return y;
+    }
+
     static int stockHeight(int points) {
         return 2 * Math.round(points * 422f / 390f);
     }
 
     static int maxHeight(int points) {
-        return points * 6 / 5 * 2;
+        return 2 * ((points * 7 + 3) / 6);
     }
 
     String spec() { return mode() + "@" + scale; }
@@ -114,6 +132,6 @@ final class PhoneDisplay {
         return cache.delete() || !cache.exists();
     }
 
-    boolean standard() { return points == 390 && scale == 3 && heightPoints == stockHeight(390); }
+    boolean standard() { return width == 1170 && height == 2532; }
     String mode() { return width + "x" + height; }
 }

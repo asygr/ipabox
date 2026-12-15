@@ -149,9 +149,10 @@ public class ContainerActivity extends Activity {
     private int mySlot = -1;
 
     private PanelLink link;
+    private MicLink mic;
     private AudioLink sound;
     private HapticLink haptics;
-    private CameraLink camera;
+    private static CameraLink sharedCamera;
     private final ReturnKey returnKey = new ReturnKey();
     private Thread bootWatch;
     private PanelView panel;
@@ -163,6 +164,14 @@ public class ContainerActivity extends Activity {
     private volatile int sessionGen;
 
     private final Handler fpsHandler = new Handler(Looper.getMainLooper());
+    private final Runnable sampleDiag = new Runnable() {
+        @Override
+        public void run() {
+            if (!resumed || panel == null) return;
+            panel.sampleFrames();
+            fpsHandler.postDelayed(this, 1000);
+        }
+    };
     private FrameLayout launchOverlay;
     private ImageView launchIconView;
     private TextView launchTitleView;
@@ -185,6 +194,7 @@ public class ContainerActivity extends Activity {
     private long lastFpsFrames;
     private long lastFpsTimeMs;
     private boolean activityStarted;
+    private boolean resumed;
     private final Runnable reapplyImmersive = () -> {
         if (!hasWindowFocus() || isFinishing() || isInMultiWindowMode()) return;
         if (Build.VERSION.SDK_INT >= 30 && !shouldRehideSystemBarsApi30()) return;
@@ -231,6 +241,7 @@ public class ContainerActivity extends Activity {
         }
         link = new PanelLink(panel, this);
         panel.setLink(link);
+        LocationLink.ask(this);
         homeReady = new HomeReady(this, panel, () -> dispatchPendingLaunch());
         FrameLayout root = new FrameLayout(this);
         root.addView(panel, new FrameLayout.LayoutParams(
@@ -420,10 +431,7 @@ public class ContainerActivity extends Activity {
             }
             if (e.getAction() != KeyEvent.ACTION_UP || pressed != e.getKeyCode()) return false;
             cancel();
-            if (!e.isCanceled()) {
-                link.hidKey(PanelLink.PAGE_KEYBOARD, PanelLink.USAGE_RETURN, true);
-                link.hidKey(PanelLink.PAGE_KEYBOARD, PanelLink.USAGE_RETURN, false);
-            }
+            if (!e.isCanceled()) link.tapReturn();
             return true;
         }
     }
@@ -522,12 +530,22 @@ public class ContainerActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
+        if (mic != null) mic.focus(hasWindowFocus());
         applyImmersiveMode();
-        if (panel != null) panel.refreshLayout();
+        if (panel != null) {
+            panel.refreshLayout();
+            panel.resumeStats();
+            fpsHandler.removeCallbacks(sampleDiag);
+            fpsHandler.postDelayed(sampleDiag, 1000);
+        }
     }
 
     @Override
     protected void onPause() {
+        fpsHandler.removeCallbacks(sampleDiag);
+        if (mic != null) mic.focus(false);
+        resumed = false;
         returnKey.cancel();
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(reapplyImmersive);
@@ -537,6 +555,7 @@ public class ContainerActivity extends Activity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        if (mic != null) mic.focus(resumed && hasFocus);
         if (hasFocus) {
             applyImmersiveMode();
         } else {
@@ -632,10 +651,16 @@ public class ContainerActivity extends Activity {
             boolean first = Setup.firstBoot(app);
             Kernel.State state = Kernel.boot(app);
             if (sessionGen != myGen || !activityStarted) return;
-            int port = Kernel.panelPort;
-            if (state != Kernel.State.FAILED && port > 0) {
-                startLink.start(port);
-                startSound.start(port + 1);
+            if (state == Kernel.State.RUNNING && MicLink.available(app)) {
+                runOnUiThread(() -> {
+                    if (sessionGen != myGen || !activityStarted) return;
+                    mic = new MicLink(this);
+                    mic.focus(resumed && hasWindowFocus());
+                });
+            }
+            if (state != Kernel.State.FAILED) {
+                startLink.start(PanelLink.socketPath(app));
+                startSound.start(AudioLink.socketPath(app));
             }
             kernelReadyForLaunch = (state == Kernel.State.RUNNING);
             homeReady.start();
@@ -657,18 +682,26 @@ public class ContainerActivity extends Activity {
         haptics = HapticLink.open(this, startSound::outputLatencyMs);
         VolumeSync.setForeground(this, true);
         startLink.ringer(true);
-        try {
-            camera = new CameraLink(this);
-        } catch (java.io.IOException e) {
-            Log.w("IpaBoxCamera", "Cannot serve camera", e);
+        if (sharedCamera != null) {
+            sharedCamera.attach(this);
+            sharedCamera.resume();
+        } else {
+            try {
+                sharedCamera = new CameraLink(this);
+            } catch (java.io.IOException e) {
+                Log.w("IpaBoxCamera", "Cannot serve camera", e);
+            }
         }
+        LocationLink.start(this);
     }
 
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
-        if (request == CameraLink.REQUEST && camera != null) {
-            camera.permissionResult(results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
+        if (request == CameraLink.REQUEST && sharedCamera != null) {
+            sharedCamera.permissionResult(results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
+        } else if (request == LocationLink.REQUEST) {
+            LocationLink.start(this);
         }
     }
 
@@ -695,6 +728,7 @@ public class ContainerActivity extends Activity {
     }
 
     private void detachSession() {
+        LocationLink.stop(this);
         sessionGen++;
         activityStarted = false;
         kernelReadyForLaunch = false;
@@ -724,12 +758,13 @@ public class ContainerActivity extends Activity {
             sound.stop();
             sound = null;
         }
+        if (mic != null) {
+            mic.focus(false);
+            mic = null;
+        }
         if (link != null) link.stop();
         if (homeReady != null) homeReady.stop();
-        if (camera != null) {
-            camera.close();
-            camera = null;
-        }
+        if (sharedCamera != null) sharedCamera.pause();
         if (panel != null) {
             link = new PanelLink(panel, this);
             panel.setLink(link);
@@ -831,6 +866,25 @@ public class ContainerActivity extends Activity {
                     slotNames[mySlot] = null;
                     slotIcons[mySlot] = null;
                 }
+            }
+        }
+        boolean anyAlive;
+        synchronized (SLOT_LOCK) {
+            anyAlive = activeSession != null;
+            if (!anyAlive) {
+                for (ContainerActivity act : slotActivities) {
+                    if (act != null && !act.isFinishing() && !act.isDestroyed()) {
+                        anyAlive = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (sharedCamera != null) {
+            sharedCamera.detachActivity(this);
+            if (!anyAlive) {
+                sharedCamera.close();
+                sharedCamera = null;
             }
         }
         super.onDestroy();

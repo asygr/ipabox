@@ -157,7 +157,7 @@ final class VideoDecoderLink implements Closeable {
         }
     }
 
-    private static MediaCodec decoder(MediaFormat format, String mime, boolean tenBit) throws IOException {
+    static MediaCodec decoder(MediaFormat format, String mime, boolean tenBit) throws IOException {
         for (MediaCodecInfo info : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
             if (info.isEncoder() || info.isAlias() || !info.isHardwareAccelerated() || info.isSoftwareOnly())
                 continue;
@@ -180,7 +180,41 @@ final class VideoDecoderLink implements Closeable {
         throw new IOException("No compatible hardware decoder");
     }
 
+    // The guest knows the presentation times. A player can wait for each
+    // picture before it submits the next sample, even with B frames.
+    static boolean startDecoder(MediaCodec codec, MediaFormat format) {
+        if (Build.VERSION.SDK_INT >= 31
+                && MediaFormat.MIMETYPE_VIDEO_AVC.equals(format.getString(MediaFormat.KEY_MIME))) {
+            String order = "vendor.qti-ext-dec-picture-order.enable";
+            boolean supported = false;
+            try {
+                supported = codec.getSupportedVendorParameters().contains(order);
+            } catch (IllegalArgumentException | IllegalStateException e) {
+                Log.w(TAG, "Could not query AVC decode order", e);
+            }
+            if (supported) {
+                // 仅在解码器明确支持时请求按解码顺序返回，时间戳标签仍交给客体配对。
+                MediaFormat ordered = new MediaFormat(format);
+                ordered.setInteger(order, 1);
+                try {
+                    codec.configure(ordered, null, null, 0);
+                    codec.start();
+                    return true;
+                } catch (IllegalArgumentException | IllegalStateException e) {
+                    if (e instanceof MediaCodec.CodecException && ((MediaCodec.CodecException) e)
+                            .getErrorCode() == MediaCodec.CodecException.ERROR_RECLAIMED) throw e;
+                    Log.w(TAG, "AVC decode order unavailable, retrying the default configuration", e);
+                    codec.reset();
+                }
+            }
+        }
+        codec.configure(format, null, null, 0);
+        codec.start();
+        return false;
+    }
+
     private final class Session {
+        private boolean decodeOrder;
         private final MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         private AvcProtocol stream;
         private MediaCodec codec;
@@ -212,8 +246,7 @@ final class VideoDecoderLink implements Closeable {
             if (closed) return;
             codec = decoder(format, mime, stream.tenBit);
             try {
-                codec.configure(format, null, null, 0);
-                codec.start();
+                decodeOrder = startDecoder(codec, format);
                 if (!stream.tenBit) packer = new CameraYuv(stream.width, stream.height, 0);
                 pixels = new byte[stream.width * stream.height * 3 / (stream.tenBit ? 1 : 2)];
                 Log.i(TAG, name + " decoder=" + codec.getName());
@@ -249,16 +282,18 @@ final class VideoDecoderLink implements Closeable {
                 long pts = stream.putSample(codec.getInputBuffer(index));
                 codec.queueInputBuffer(index, 0, size, pts, 0);
             }
-            deadline = SystemClock.elapsedRealtime() + (eos ? 3000 : stream.submitted() == 1 ? 250 : 18);
+            long waitMs = decodeOrder || stream.submitted() == 1 ? 250 : 18;
+            deadline = SystemClock.elapsedRealtime() + (eos ? 3000 : waitMs);
             long before = delivered;
             while (!closed && !outputEos) {
                 long left = deadline - SystemClock.elapsedRealtime();
                 if (left <= 0) break;
-                long waitUs = eos ? 10000 : delivered == before ? left * 1000 : 0;
+                boolean waiting = decodeOrder ? stream.awaitingLatest() : delivered == before;
+                long waitUs = eos ? 10000 : waiting ? left * 1000 : 0;
                 if (!receive(out, waitUs) && !eos) break;
             }
             if (closed) throw new IOException("Video link closed");
-            stream.checkReply(outputEos);
+            stream.checkReply(outputEos, decodeOrder);
         }
 
         private boolean receive(DataOutputStream out, long waitUs) throws IOException {
