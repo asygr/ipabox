@@ -22,8 +22,17 @@
 #define DARWIN_O_CLOEXEC 0x1000000
 #define DARWIN_F_OK 0
 #define DARWIN_EINTR 4
+#define DARWIN_RTLD_LAZY 1
 #define DARWIN_RTLD_NOW 2
+#define DARWIN_RTLD_DEFAULT ((void*)(intptr_t)-2)
+#define DARWIN_WNOHANG 1
+#define DARWIN_SIGKILL 9
+#define DARWIN_WSTATUS(x) ((x) & 0177)
+#define DARWIN_WIFEXITED(x) (DARWIN_WSTATUS(x) == 0)
+#define DARWIN_WEXITSTATUS(x) (((x) >> 8) & 0xff)
 #define DARWIN_QOS_CLASS_USER_INITIATED 0x19
+#define DARWIN_CLOCK_MONOTONIC 6
+#define DARWIN_DISPATCH_TIME_NOW 0ULL
 #define NS_DATA_READING_MAPPED_IF_SAFE 1u
 #define CF_STRING_ENCODING_UTF8 0x08000100u
 
@@ -102,10 +111,26 @@ extern long write(int fd, const void* buf, size_t nbyte);
 #define IPABOX_DARWIN_LIBC_DECLARED 1
 #include "adhoc_sign_freestanding.h"
 
+struct darwin_timespec {
+  long tv_sec;
+  long tv_nsec;
+};
+
 extern void* dispatch_get_global_queue(long identifier, unsigned long flags);
+extern void* dispatch_queue_create(const char* label, void* attr);
 extern void dispatch_async_f(void* queue, void* context, void (*work)(void*));
+extern void* dispatch_semaphore_create(long value);
+extern long dispatch_semaphore_signal(void* dsema);
+extern long dispatch_semaphore_wait(void* dsema, uint64_t timeout);
+extern uint64_t dispatch_time(uint64_t when, int64_t delta);
+extern int clock_gettime(int clk_id, struct darwin_timespec* tp);
 extern uint32_t notify_register_dispatch(const char* name, int* out_token, void* queue,
                                          void (^handler)(int token));
+extern int posix_spawn(int* pid, const char* path, const void* file_actions, const void* attrp,
+                       char* const argv[], char* const envp[]);
+extern int waitpid(int pid, int* stat_loc, int options);
+extern int kill(int pid, int sig);
+extern char*** _NSGetEnviron(void);
 
 // libobjc declarations.
 extern void* objc_getClass(const char* name);
@@ -138,15 +163,27 @@ static const char kHomeDir[] = "/private/var/idroid";
 static const char kHomeReady[] = "/private/var/idroid/home-ready";
 static const char kHomeReadyPart[] = "/private/var/idroid/home-ready.part";
 static const char kDaemonLogPath[] = "/private/var/mobile/Media/IpaBoxControl/.daemon.log";
+static const char kSelf[] = "/usr/libexec/idroid-installd";
+static const char kOrientationHelper[] = "--orientation-lock";
+static const char kOrientationLockDev[] = "/dev/idroid-orientation-lock";
 
 static volatile int g_home_ready = 0;
+static void* g_orient_queue = NULL;
+static bool g_springboard_ready = false;
+static int g_last_orientation_lock = -1;
 static volatile int g_fbs_done = 0;
 static volatile int g_fbs_ok = 0;
 static char g_fbs_err[160];
+static void* g_fbs_sem = NULL;
+static void* g_layout_sem = NULL;
 
 static volatile uint32_t g_watch_gen = 0;
 static volatile int g_fbs_init_lock = 0;
+static volatile int g_fbs_call_lock = 0;
 static volatile int g_inbox_lock = 0;
+static volatile int g_known_lock = 0;
+static char g_known_bundles[32][128];
+static unsigned int g_known_cursor = 0;
 static void* g_fbs_monitor = NULL;
 
 struct watch_ctx {
@@ -262,6 +299,129 @@ static void alert_notice(const char* title, const char* message) {
   if (cf_ok) CFRelease(cf_ok);
 }
 
+static void* ax_springboard_server(void) {
+  static int loaded = 0;
+  if (!loaded) {
+    loaded = 1;
+    dlopen("/System/Library/PrivateFrameworks/AccessibilityUtilities.framework/AccessibilityUtilities",
+           DARWIN_RTLD_LAZY);
+  }
+  void* cls = cls_named("AXSpringBoardServer");
+  return msg_bool1(cls, "respondsToSelector:", sel("server")) ? msg0(cls, "server") : NULL;
+}
+
+static void* orientation_lock_queue(void) {
+  if (!g_orient_queue) {
+    void* q = dispatch_queue_create("dev.idroid.orientation-lock", NULL);
+    if (!__sync_bool_compare_and_swap(&g_orient_queue, NULL, q)) {
+      // Another thread already set g_orient_queue; no-op.
+    }
+  }
+  return g_orient_queue;
+}
+
+static int orientation_lock_helper(const char* what) {
+  void* server = ax_springboard_server();
+  if (!msg_bool1(server, "respondsToSelector:", sel("isOrientationLocked"))) return 2;
+  if (strcmp(what, "query") != 0) {
+    bool want = strcmp(what, "lock") == 0;
+    if (!msg_bool1(server, "respondsToSelector:", sel("setOrientationLocked:"))) return 2;
+    if (msg_bool0(server, "isOrientationLocked") != want) {
+      ((void (*)(void*, void*, unsigned char))objc_msgSend)(server, sel("setOrientationLocked:"),
+                                                            want ? 1 : 0);
+      for (int i = 0; i < 20 && msg_bool0(server, "isOrientationLocked") != want; ++i) {
+        usleep(50000);
+      }
+    }
+  }
+  return msg_bool0(server, "isOrientationLocked") ? 1 : 0;
+}
+
+static int run_orientation_helper(const char* what) {
+  char* argv[] = {(char*)kSelf, (char*)kOrientationHelper, (char*)what, NULL};
+  int pid = 0;
+  int err = posix_spawn(&pid, kSelf, NULL, NULL, argv, *_NSGetEnviron());
+  if (err != 0) {
+    log_msg("orientation-lock helper: %s", strerror(err));
+    return -1;
+  }
+  int status = 0;
+  for (int waited = 0;; waited += 20) {
+    int r = waitpid(pid, &status, DARWIN_WNOHANG);
+    if (r == pid) break;
+    if (r < 0 && *__error() != DARWIN_EINTR) return -1;
+    if (waited >= 5000) {
+      kill(pid, DARWIN_SIGKILL);
+      while (waitpid(pid, &status, 0) < 0 && *__error() == DARWIN_EINTR) {}
+      log_msg("orientation-lock helper: no answer");
+      return -1;
+    }
+    usleep(20000);
+  }
+  return DARWIN_WIFEXITED(status) && DARWIN_WEXITSTATUS(status) <= 1 ? DARWIN_WEXITSTATUS(status)
+                                                                    : -1;
+}
+
+static void report_orientation_lock(bool locked) {
+  int fd = open(kOrientationLockDev, DARWIN_O_WRONLY | DARWIN_O_CLOEXEC);
+  if (fd < 0) {
+    log_msg("orientation-lock: %s", strerror(*__error()));
+    return;
+  }
+  const char* val = locked ? "1\n" : "0\n";
+  long n = write(fd, val, 2);
+  int err = *__error();
+  close(fd);
+  if (n != 2) {
+    log_msg("orientation-lock write: %s", strerror(err));
+    return;
+  }
+  g_last_orientation_lock = locked ? 1 : 0;
+}
+
+static void publish_orientation_lock(bool force) {
+  if (!g_springboard_ready) return;
+  int locked = run_orientation_helper("query");
+  if (locked >= 0 && (force || g_last_orientation_lock != locked)) {
+    report_orientation_lock(locked == 1);
+  }
+}
+
+static void orient_init_work(void* ctx) {
+  (void)ctx;
+  if (access(kHomeReady, DARWIN_F_OK) == 0) {
+    g_springboard_ready = true;
+    publish_orientation_lock(true);
+  }
+}
+
+static void home_ready_orient_work(void* ctx) {
+  (void)ctx;
+  g_springboard_ready = true;
+  publish_orientation_lock(true);
+}
+
+static void set_orient_lock_work(void* ctx) {
+  const char* what = (const char*)ctx;
+  void* pool = objc_autoreleasePoolPush();
+  int locked = run_orientation_helper(what);
+  if (locked >= 0) report_orientation_lock(locked == 1);
+  objc_autoreleasePoolPop(pool);
+}
+
+static void (^const kOrientLockBlock)(int) = ^(int token) {
+  (void)token;
+  publish_orientation_lock(false);
+};
+
+static void watch_orientation_lock(void) {
+  void* q = orientation_lock_queue();
+  if (!q) return;
+  dispatch_async_f(q, NULL, orient_init_work);
+  static int token;
+  notify_register_dispatch("com.apple.backboardd.orientationlock", &token, q, kOrientLockBlock);
+}
+
 static void write_home_ready(int token) {
   (void)token;
   mkdir(kHomeDir, 0755);
@@ -274,6 +434,8 @@ static void write_home_ready(int token) {
   } else {
     g_home_ready = 1;
     log_msg("Home Screen is ready");
+    void* q = orientation_lock_queue();
+    if (q) dispatch_async_f(q, NULL, home_ready_orient_work);
   }
 }
 
@@ -356,6 +518,57 @@ static void* container_url(const char* cls_name, void* bundle_id_ns, void** err)
       cls, sel("containerWithIdentifier:createIfNecessary:existed:error:"), bundle_id_ns, 1,
       &existed, err);
   return msg0(c, "url");
+}
+
+static bool register_app_group(const char* ident, uint64_t data_class, const char* parent_id,
+                               const char* group_id) {
+  static uint64_t (*set_cs)(const char*, void*, void*) = NULL;
+  static void* (*cf_to_xpc)(const void*) = NULL;
+  static void (*xpc_rel)(void*) = NULL;
+  if (!set_cs) {
+    set_cs = (uint64_t (*)(const char*, void*, void*))dlsym(
+        DARWIN_RTLD_DEFAULT, "container_set_code_signing_info_for_identifier");
+    cf_to_xpc = (void* (*)(const void*))dlsym(DARWIN_RTLD_DEFAULT,
+                                              "_CFXPCCreateXPCObjectFromCFObject");
+    xpc_rel = (void (*)(void*))dlsym(DARWIN_RTLD_DEFAULT, "xpc_release");
+  }
+  if (!set_cs || !cf_to_xpc || !xpc_rel) return false;
+
+  void* nsdict_cls = cls_named("NSDictionary");
+  void* nsarray_cls = cls_named("NSArray");
+  void* nsmut_cls = cls_named("NSMutableDictionary");
+  void* nsnum_cls = cls_named("NSNumber");
+  void* groups = msg1(nsarray_cls, "arrayWithObject:", ns_str(group_id));
+  void* ents = ((void* (*)(void*, void*, void*, void*))objc_msgSend)(
+      nsdict_cls, sel("dictionaryWithObject:forKey:"), groups,
+      ns_str("com.apple.security.application-groups"));
+  void* cs_info = ((void* (*)(void*, void*, void*, void*))objc_msgSend)(
+      nsdict_cls, sel("dictionaryWithObject:forKey:"), ents,
+      ns_str("com.apple.MobileContainerManager.Entitlements"));
+  void* dc_num = ((void* (*)(void*, void*, uint64_t))objc_msgSend)(
+      nsnum_cls, sel("numberWithUnsignedLongLong:"), data_class);
+  void* opts = ((void* (*)(void*, void*, void*, void*))objc_msgSend)(
+      nsmut_cls, sel("dictionaryWithObject:forKey:"), dc_num,
+      ns_str("com.apple.MobileContainerManager.DataContainerClass"));
+  if (parent_id) {
+    msg2(opts, "setObject:forKey:", ns_str(parent_id),
+         ns_str("com.apple.MobileContainerManager.ParentBundleID"));
+  }
+  void* x_info = cf_to_xpc(cs_info);
+  void* x_opts = cf_to_xpc(opts);
+  if (!x_info || !x_opts) {
+    if (x_info) xpc_rel(x_info);
+    if (x_opts) xpc_rel(x_opts);
+    return false;
+  }
+  uint64_t status = set_cs(ident, x_info, x_opts);
+  xpc_rel(x_info);
+  xpc_rel(x_opts);
+  if (status != 1) {
+    log_msg("container_set_code_signing_info_for_identifier(%s) failed: %llu", ident,
+            (unsigned long long)status);
+  }
+  return status == 1;
 }
 
 static const char kSideloadTeam[] = "IDROIDAPPS";
@@ -542,6 +755,21 @@ static bool install_entry(const char* entry_name, char* display_buf, size_t disp
     snprintf(err_buf, err_cap, "No container for it: %s", ns_err_desc(err));
     return false;
   }
+  const char* bid_str = ns_utf8(bundle_id_ns);
+  if (bid_str && strcmp(bid_str, "dev.idroid.install") == 0) {
+    const char* group_id = "group.dev.idroid.install.folder";
+    const char* ext_id = "dev.idroid.install.folder";
+    void* gerr = NULL;
+    void* group_url = container_url("MCMSharedDataContainer", ns_str(group_id), &gerr);
+    if (!group_url) {
+      log_msg("Cannot create Android folder group: %s", ns_err_desc(gerr));
+    } else if (!container_url("MCMPluginKitPluginDataContainer", ns_str(ext_id), &gerr)) {
+      log_msg("Cannot create Android folder extension container: %s", ns_err_desc(gerr));
+    } else if (!register_app_group(bid_str, 2, NULL, group_id) ||
+               !register_app_group(ext_id, 4, bid_str, group_id)) {
+      log_msg("Cannot register Android folder group with ContainerManager");
+    }
+  }
 
   void* bundle_path = msg0(bundle_url, "path");
   void* old_items = msg2(fm, "contentsOfDirectoryAtPath:error:", bundle_path, NULL);
@@ -571,6 +799,21 @@ static bool install_entry(const char* entry_name, char* display_buf, size_t disp
   if (!registered) {
     snprintf(err_buf, err_cap, "LaunchServices did not register it.");
     return false;
+  }
+  if (bid && bid[0] && strlen(bid) < sizeof g_known_bundles[0]) {
+    while (__sync_lock_test_and_set(&g_known_lock, 1) != 0) {}
+    bool seen = false;
+    for (unsigned int i = 0; i < 32; ++i) {
+      if (strcmp(g_known_bundles[i], bid) == 0) {
+        seen = true;
+        break;
+      }
+    }
+    if (!seen) {
+      snprintf(g_known_bundles[g_known_cursor % 32], sizeof g_known_bundles[0], "%s", bid);
+      g_known_cursor++;
+    }
+    __sync_lock_release(&g_known_lock);
   }
   return true;
 }
@@ -650,9 +893,53 @@ static bool is_springboard_bundle(const char* bid) {
   return next == '\0' || next == '.';
 }
 
+static bool is_known_bundle(const char* bid) {
+  if (!bid || !bid[0]) return false;
+  while (__sync_lock_test_and_set(&g_known_lock, 1) != 0) {}
+  bool found = false;
+  for (unsigned int i = 0; i < 32; ++i) {
+    if (strcmp(g_known_bundles[i], bid) == 0) {
+      found = true;
+      break;
+    }
+  }
+  __sync_lock_release(&g_known_lock);
+  return found;
+}
+
+static int64_t monotonic_ms(void) {
+  struct darwin_timespec ts;
+  ts.tv_sec = 0;
+  ts.tv_nsec = 0;
+  clock_gettime(DARWIN_CLOCK_MONOTONIC, &ts);
+  return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+}
+
+static void* ensure_semaphore(void* volatile* slot) {
+  void* s = *slot;
+  if (!s) {
+    void* created = dispatch_semaphore_create(0);
+    if (created && !__sync_bool_compare_and_swap(slot, NULL, created)) {
+      // Another thread stored first; keep the winner.
+    }
+    s = *slot;
+  }
+  return s;
+}
+
+static void (^const kLayoutTransition)(void*, void*, void*) =
+    ^(void* monitor, void* layout, void* transition) {
+      (void)monitor;
+      (void)layout;
+      (void)transition;
+      void* s = g_layout_sem;
+      if (s) dispatch_semaphore_signal(s);
+    };
+
 static int query_frontmost_bundle(char* out, size_t cap) {
   if (cap > 0) out[0] = '\0';
   load_fbs_framework();
+  ensure_semaphore(&g_layout_sem);
   if (!g_fbs_monitor) {
     while (__sync_lock_test_and_set(&g_fbs_init_lock, 1) != 0) {
       usleep(1000);
@@ -663,6 +950,9 @@ static int query_frontmost_bundle(char* out, size_t cap) {
       if (mon_cls && cfg_cls) {
         void* cfg = msg0(cfg_cls, "configurationForDefaultMainDisplayMonitor");
         if (cfg) {
+          if (msg_bool1(cfg, "respondsToSelector:", sel("setTransitionHandler:"))) {
+            msg1(cfg, "setTransitionHandler:", (void*)kLayoutTransition);
+          }
           void* mon = msg1(mon_cls, "monitorWithConfiguration:", cfg);
           if (mon) {
             msg0(mon, "retain");
@@ -730,16 +1020,20 @@ static void foreground_watch_work(void* ctx) {
   }
   if (!target[0]) return;
 
+  int64_t started_ms = monotonic_ms();
+  int64_t last_sb_ms = 0;
+  int64_t last_switch_ms = 0;
   long elapsed_ms = 0;
   int seen_fg = 0;
   int sb_streak = 0;
+  int switch_streak = 0;
   int unknown_streak = 0;
   int retried_open = 0;
+  char switch_bundle[256];
+  switch_bundle[0] = '\0';
+  void* lsem = ensure_semaphore(&g_layout_sem);
 
   for (;;) {
-    long step_ms = seen_fg ? 350 : 150;
-    usleep((unsigned int)(step_ms * 1000));
-    elapsed_ms += step_ms;
     if (g_watch_gen != my_gen) return;
 
     void* pool = objc_autoreleasePoolPush();
@@ -748,17 +1042,51 @@ static void foreground_watch_work(void* ctx) {
     objc_autoreleasePoolPop(pool);
 
     if (g_watch_gen != my_gen) return;
+    int64_t now_ms = monotonic_ms();
+    elapsed_ms = (long)(now_ms - started_ms);
 
     if (rc == 1 && strcmp(front, target) == 0) {
       if (!seen_fg) {
         seen_fg = 1;
         write_foreground("ACTIVE", target, "fg");
-        log_msg("app foreground: %s", target);
+        log_msg("app foreground: %s (%ld ms)", target, elapsed_ms);
       }
       sb_streak = 0;
+      last_sb_ms = 0;
+      switch_streak = 0;
+      switch_bundle[0] = '\0';
+      last_switch_ms = 0;
       unknown_streak = 0;
+    } else if (seen_fg && rc == 1 && front[0] && strcmp(front, target) != 0) {
+      sb_streak = 0;
+      last_sb_ms = 0;
+      unknown_streak = 0;
+      if (strcmp(switch_bundle, front) != 0) {
+        snprintf(switch_bundle, sizeof switch_bundle, "%s", front);
+        switch_streak = 1;
+        last_switch_ms = now_ms;
+      } else if ((now_ms - last_switch_ms) >= 100) {
+        switch_streak++;
+        last_switch_ms = now_ms;
+      }
+      if (switch_streak >= 2) {
+        if (g_watch_gen != my_gen) return;
+        log_msg("app switched in iOS: %s -> %s (%ld ms)", target, switch_bundle, elapsed_ms);
+        snprintf(target, sizeof target, "%s", switch_bundle);
+        started_ms = now_ms;
+        switch_bundle[0] = '\0';
+        switch_streak = 0;
+        last_switch_ms = 0;
+        write_foreground("ACTIVE", target, "ios_switch");
+      }
     } else if (rc == 0) {
-      sb_streak++;
+      switch_streak = 0;
+      switch_bundle[0] = '\0';
+      last_switch_ms = 0;
+      if (last_sb_ms == 0 || (now_ms - last_sb_ms) >= 120) {
+        sb_streak++;
+        last_sb_ms = now_ms;
+      }
       unknown_streak = 0;
       if (seen_fg && sb_streak >= 2) {
         char ms_buf[32];
@@ -771,12 +1099,13 @@ static void foreground_watch_work(void* ctx) {
         retried_open = 1;
         log_msg("retrying launch while still on SpringBoard: %s (%ld ms)", target, elapsed_ms);
         if (g_watch_gen != my_gen) return;
-        int fbs_avail = 0;
-        if (!try_open_with_fbs(target, &fbs_avail) && !fbs_avail) {
-          try_open_with_ls(target);
+        if (!try_open_with_ls(target)) {
+          int fbs_avail = 0;
+          try_open_with_fbs(target, &fbs_avail);
         }
         if (g_watch_gen != my_gen) return;
         sb_streak = 0;
+        last_sb_ms = 0;
       } else if (!seen_fg && elapsed_ms >= 9000 && sb_streak >= 3) {
         char ms_buf[32];
         snprintf(ms_buf, sizeof ms_buf, "%ld", elapsed_ms);
@@ -790,6 +1119,16 @@ static void foreground_watch_work(void* ctx) {
         log_msg("foreground monitor unavailable for %s", target);
         return;
       }
+    }
+
+    int64_t wait_ms = (seen_fg && switch_streak == 0) ? 350LL : 40LL;
+    if (lsem) {
+      if (dispatch_semaphore_wait(lsem, dispatch_time(DARWIN_DISPATCH_TIME_NOW, wait_ms * 1000000LL)) == 0) {
+        while (dispatch_semaphore_wait(lsem, DARWIN_DISPATCH_TIME_NOW) == 0) {}
+        if (!seen_fg) usleep(15000);
+      }
+    } else {
+      usleep((unsigned int)(wait_ms * 1000LL));
     }
   }
 }
@@ -818,6 +1157,8 @@ static void (^const kFbsCompletion)(void*, void*) = ^(void* process, void* error
   }
   objc_autoreleasePoolPop(pool);
   g_fbs_done = 1;
+  void* sem = g_fbs_sem;
+  if (sem) dispatch_semaphore_signal(sem);
 };
 
 static bool try_open_with_ls(const char* bundle_id) {
@@ -836,15 +1177,28 @@ static bool try_open_with_fbs(const char* bundle_id, int* fbs_avail) {
   void* svc = msg0(cls, "serviceWithDefaultShellEndpoint");
   if (!svc) return false;
   *fbs_avail = 1;
+  while (__sync_lock_test_and_set(&g_fbs_call_lock, 1) != 0) {
+    usleep(1000);
+  }
   g_fbs_done = 0;
   g_fbs_ok = 0;
   snprintf(g_fbs_err, sizeof g_fbs_err, "fbs_timeout");
   void* bid_ns = ns_str(bundle_id);
+  void* sem = ensure_semaphore(&g_fbs_sem);
+  if (sem) {
+    while (dispatch_semaphore_wait(sem, DARWIN_DISPATCH_TIME_NOW) == 0) {}
+  }
   ((void (*)(void*, void*, void*, void*, void (^)(void*, void*)))objc_msgSend)(
       svc, sel("openApplication:withOptions:completion:"), bid_ns, NULL, kFbsCompletion);
-  for (int i = 0; i < 60 && !g_fbs_done; ++i) usleep(50000);
+  if (sem) {
+    dispatch_semaphore_wait(sem, dispatch_time(DARWIN_DISPATCH_TIME_NOW, 3000000000LL));
+  } else {
+    for (int i = 0; i < 60 && !g_fbs_done; ++i) usleep(50000);
+  }
+  bool ok = (g_fbs_done && g_fbs_ok);
   log_msg("FBSOpenApplicationService(%s) -> done=%d ok=%d", bundle_id, g_fbs_done, g_fbs_ok);
-  return g_fbs_done && g_fbs_ok;
+  __sync_lock_release(&g_fbs_call_lock);
+  return ok;
 }
 
 static bool try_open_with_sbs(const char* bundle_id) {
@@ -872,28 +1226,32 @@ static void launch_bundle_id(const char* bundle_id) {
   }
   void* ws = msg0(cls_named("LSApplicationWorkspace"), "defaultWorkspace");
   if (ws && !msg_bool1(ws, "applicationIsInstalled:", ns_str(bundle_id))) {
-    log_msg("%s not registered yet; waiting for inbox install", bundle_id);
-    scan_inbox();
+    if (!is_known_bundle(bundle_id)) {
+      log_msg("%s not registered yet; waiting for inbox install", bundle_id);
+      scan_inbox();
+    }
     for (int wait = 0; wait < 10 && !msg_bool1(ws, "applicationIsInstalled:", ns_str(bundle_id)); ++wait) {
       usleep(250000);
     }
   }
 
+  // Start layout watch before synchronous open calls so ACTIVE reports as soon as
+  // the app reaches frontmost without waiting for lsd/FBS completion replies.
+  start_foreground_watch(bundle_id);
+
   for (int attempt = 0; attempt < 2; ++attempt) {
-    if (attempt > 0) usleep(1000000);
+    if (attempt > 0) usleep(200000);
     if (try_open_with_ls(bundle_id)) {
       write_last_launch("OK", bundle_id, "ls");
-      start_foreground_watch(bundle_id);
       return;
     }
-
     int fbs_avail = 0;
     if (try_open_with_fbs(bundle_id, &fbs_avail)) {
       write_last_launch("OK", bundle_id, "fbs");
-      start_foreground_watch(bundle_id);
       return;
     }
     if (fbs_avail && attempt == 1) {
+      ++g_watch_gen;
       write_last_launch("FAIL", bundle_id, g_fbs_err[0] ? g_fbs_err : "fbs_failed");
       return;
     }
@@ -901,9 +1259,9 @@ static void launch_bundle_id(const char* bundle_id) {
 
   if (try_open_with_sbs(bundle_id)) {
     write_last_launch("OK", bundle_id, "sbs");
-    start_foreground_watch(bundle_id);
     return;
   }
+  ++g_watch_gen;
   write_last_launch("FAIL", bundle_id, "open_failed");
 }
 
@@ -991,6 +1349,11 @@ static void scan_control(void) {
         } else if (strcmp(verb, "launch") == 0) {
           if (pending_launch[0] != '\0') skipped_launches++;
           snprintf(pending_launch, sizeof pending_launch, "%s", bid);
+        } else if (strcmp(verb, "orient_lock") == 0) {
+          void* q = orientation_lock_queue();
+          if (q) {
+            dispatch_async_f(q, (void*)((bid[0] == '1') ? "lock" : "unlock"), set_orient_lock_work);
+          }
         }
       }
     }
@@ -1035,9 +1398,16 @@ static void start_control_watcher(void) {
   dispatch_async_f(q, NULL, control_watcher_work);
 }
 
-int main(void) {
+int main(int argc, char** argv) {
+  if (argc == 3 && strcmp(argv[1], kOrientationHelper) == 0) {
+    void* pool = objc_autoreleasePoolPush();
+    int rc = orientation_lock_helper(argv[2]);
+    objc_autoreleasePoolPop(pool);
+    return rc;
+  }
   void* pool = objc_autoreleasePoolPush();
   watch_home();
+  watch_orientation_lock();
   dlopen("/System/Library/PrivateFrameworks/MobileContainerManager.framework/MobileContainerManager",
          DARWIN_RTLD_NOW);
   dlopen("/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices",

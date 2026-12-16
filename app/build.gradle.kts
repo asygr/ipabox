@@ -36,8 +36,8 @@ android {
         applicationId = "dev.ipabox.app"
         minSdk = 26
         targetSdk = 33
-        versionCode = 42
-        versionName = "0.14.1"
+        versionCode = 43
+        versionName = "0.15.0"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -93,7 +93,7 @@ android {
 }
 
 val upstreamApkProp = providers.gradleProperty("ipabox.upstreamApk")
-    .orElse(rootProject.layout.projectDirectory.file("build/upstream/iDroid-c25c600.apk").asFile.absolutePath)
+    .orElse(rootProject.layout.projectDirectory.file("build/upstream/iDroid-v0.9.apk").asFile.absolutePath)
 val customNativeDirProp = providers.gradleProperty("ipabox.customNativeDir")
     .orElse(rootProject.layout.projectDirectory.dir("build/custom-native").asFile.absolutePath)
 val customGpuBundleDirProp = providers.gradleProperty("ipabox.customGpuBundleDir")

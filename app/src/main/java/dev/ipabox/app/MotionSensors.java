@@ -13,7 +13,6 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.SystemClock;
-import android.provider.Settings;
 import android.view.Display;
 import android.view.Surface;
 import android.view.WindowManager;
@@ -29,7 +28,6 @@ final class MotionSensors implements SensorEventListener {
 
     private final Context context;
     private final SensorManager manager;
-    private final ContentResolver resolver;
     private final DisplayManager displayManager;
     private final PanelLink link;
     private final Sensor[] sensors = new Sensor[4];
@@ -47,13 +45,16 @@ final class MotionSensors implements SensorEventListener {
     private final float[] motionSample = new float[10];
 
     private final Sensor gravity;
+    private int displayOrientation = 1;
+    private int flatOrientation;
     private int held;
     private boolean reportOrientation;
+    private boolean pendingResync;
+    private final Runnable pulseFollowup = this::completeOrientationPulse;
 
     MotionSensors(Context context, PanelLink link) {
         this.context = context;
         this.link = link;
-        resolver = context.getContentResolver();
         manager = (SensorManager) context.getApplicationContext().getSystemService(Context.SENSOR_SERVICE);
         displayManager = (DisplayManager) context.getApplicationContext().getSystemService(Context.DISPLAY_SERVICE);
         if (manager != null) {
@@ -99,11 +100,21 @@ final class MotionSensors implements SensorEventListener {
             if (rate != null) manager.registerListener(motion, rate, at, handler);
             if (userAcceleration != null) manager.registerListener(motion, userAcceleration, at, handler);
         } else if (sensor == ORIENTATION) {
-            if (gravity == null) return;
-            if (micros[sensor] != 0) manager.unregisterListener(orientation);
+            if (micros[sensor] != 0 && gravity != null) manager.unregisterListener(orientation, gravity);
             micros[sensor] = us;
             held = 0;
-            if (us != 0) manager.registerListener(orientation, gravity, SensorManager.SENSOR_DELAY_UI, handler);
+            flatOrientation = 0;
+            if (us != 0) {
+                if (gravity != null) manager.registerListener(orientation, gravity, Math.max(us, 50_000), handler);
+                if (pendingResync && displayOrientation != 1) {
+                    pendingResync = false;
+                    pulseOrientation();
+                } else {
+                    int cur = effectiveOrientation();
+                    held = cur;
+                    link.sensor(System.nanoTime(), ORIENTATION, held, 0, 0);
+                }
+            }
         } else {
             if (sensors[sensor] == null) return;
             if (micros[sensor] != 0) manager.unregisterListener(this, sensors[sensor]);
@@ -120,7 +131,11 @@ final class MotionSensors implements SensorEventListener {
         manager.unregisterListener(this);
         manager.unregisterListener(motion);
         manager.unregisterListener(orientation);
+        handler.removeCallbacks(pulseFollowup);
         java.util.Arrays.fill(micros, 0);
+        flatOrientation = 0;
+        pendingResync = false;
+        reportOrientation = false;
     }
 
     void quit() {
@@ -203,19 +218,96 @@ final class MotionSensors implements SensorEventListener {
         }
     };
 
+    private synchronized void completeOrientationPulse() {
+        if (micros[ORIENTATION] == 0) return;
+        int target = displayOrientation;
+        held = target;
+        link.sensor(System.nanoTime(), ORIENTATION, target, 0, 0);
+    }
+
+    private int effectiveOrientation() {
+        return flatOrientation != 0 ? flatOrientation : displayOrientation;
+    }
+
+    synchronized void seedHostOrientation() {
+        link.sensor(0, ORIENTATION, effectiveOrientation(), 0, 1);
+    }
+
+    synchronized void setDisplayQuarterTurns(int q) {
+        int orient;
+        switch (q & 3) {
+            case 1:  orient = 3; break;
+            case 2:  orient = 2; break;
+            case 3:  orient = 4; break;
+            default: orient = 1; break;
+        }
+        // A rotation reaches us again at layout. Replaying the old face-up/down
+        // reading then can cancel the turn before iOS has laid out the app.
+        if (orient == displayOrientation) return;
+        displayOrientation = orient;
+        if (micros[ORIENTATION] != 0 && held != orient) {
+            held = orient;
+            link.sensor(System.nanoTime(), ORIENTATION, orient, 0, 0);
+        } else {
+            link.sensor(0, ORIENTATION, orient, 0, 1);
+        }
+    }
+
+    synchronized void resyncOrientation() {
+        if (displayOrientation == 1) return;
+        if (micros[ORIENTATION] == 0) {
+            pendingResync = true;
+            return;
+        }
+        pendingResync = false;
+        pulseOrientation();
+    }
+
+    private void pulseOrientation() {
+        handler.removeCallbacks(pulseFollowup);
+        link.sensor(0, ORIENTATION, displayOrientation, 0, 1);
+        held = 1;
+        link.sensor(System.nanoTime(), ORIENTATION, 1, 1, 0);
+        handler.postDelayed(pulseFollowup, 200);
+    }
+
     void refreshOrientation() {
-        handler.post(() -> reportOrientation = true);
+        handler.post(() -> {
+            synchronized (MotionSensors.this) {
+                if (gravity == null) {
+                    if (micros[ORIENTATION] != 0) {
+                        int cur = effectiveOrientation();
+                        held = cur;
+                        link.sensor(System.nanoTime(), ORIENTATION, cur, 0, 0);
+                    }
+                } else {
+                    reportOrientation = true;
+                }
+            }
+        });
     }
 
     private final SensorEventListener orientation = new SensorEventListener() {
         @Override
         public void onSensorChanged(SensorEvent e) {
-            int now = Settings.System.getInt(resolver, Settings.System.ACCELEROMETER_ROTATION, 0) == 0
-                    ? 1 : MotionAxes.fromGravity(e.values, G, cachedPortraitRotation, held);
-            if (now == 0 || (now == held && !reportOrientation)) return;
-            reportOrientation = false;
-            held = now;
-            link.sensor(e.timestamp - (SystemClock.elapsedRealtimeNanos() - System.nanoTime()), ORIENTATION, now, 0, 0);
+            synchronized (MotionSensors.this) {
+                int fromG = MotionAxes.fromGravity(e.values, G, cachedPortraitRotation, effectiveOrientation());
+                int nextFlat = (fromG == 5 || fromG == 6) ? fromG : 0;
+                boolean unchanged = nextFlat == flatOrientation;
+                boolean forced = reportOrientation;
+                if (unchanged && !forced) return;
+                reportOrientation = false;
+                flatOrientation = nextFlat;
+                // First touch refreshes the last turn unless gravity actually changed.
+                int cur = unchanged && held == displayOrientation ? held : effectiveOrientation();
+                if (micros[ORIENTATION] != 0 && (cur != held || forced)) {
+                    held = cur;
+                    long nanos = e.timestamp - (SystemClock.elapsedRealtimeNanos() - System.nanoTime());
+                    link.sensor(nanos, ORIENTATION, cur, 0, 0);
+                } else {
+                    link.sensor(0, ORIENTATION, cur, 0, 1);
+                }
+            }
         }
 
         @Override

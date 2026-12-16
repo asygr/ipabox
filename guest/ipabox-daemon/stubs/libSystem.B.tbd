@@ -10,13 +10,20 @@ exports:
       - _access
       - _calloc
       - _chmod
+      - _clock_gettime
       - _close
       - _dispatch_async_f
       - _dispatch_get_global_queue
+      - _dispatch_queue_create
+      - _dispatch_semaphore_create
+      - _dispatch_semaphore_signal
+      - _dispatch_semaphore_wait
+      - _dispatch_time
       - _dlopen
       - _dlsym
       - ___error
       - _free
+      - _kill
       - _lseek
       - _malloc
       - _memcmp
@@ -26,7 +33,9 @@ exports:
       - _mkfifo
       - _notify_register_dispatch
       - __NSConcreteGlobalBlock
+      - __NSGetEnviron
       - _open
+      - _posix_spawn
       - _read
       - _realloc
       - _rename
@@ -42,5 +51,6 @@ exports:
       - _unlink
       - _usleep
       - _vsnprintf
+      - _waitpid
       - _write
 ...

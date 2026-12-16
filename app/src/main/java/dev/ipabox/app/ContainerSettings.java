@@ -49,6 +49,7 @@ public final class ContainerSettings {
     private static final String KEY_KEEP_ALIVE = "container_keep_alive";
     private static final String KEY_AUTO_PREWARM = "auto_prewarm";
     private static final String KEY_LITE_MODE = "container_lite_mode";
+    private static final String KEY_FAST_APP_SWITCH = "fast_app_switch";
     private static final String KEY_AUTO_CHECK_UPDATE = "auto_check_update";
     private static final String KEY_FLOATING_BAR = "container_floating_bar";
     private static final String KEY_FILL_SCREEN = "fill_screen";
@@ -377,5 +378,13 @@ public final class ContainerSettings {
         String token = sb.toString();
         prefs(c).edit().putString(KEY_DEV_TOKEN, token).apply();
         return token;
+    }
+
+    static boolean isFastAppSwitchEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_FAST_APP_SWITCH, true);
+    }
+
+    static void setFastAppSwitchEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean(KEY_FAST_APP_SWITCH, enabled).apply();
     }
 }

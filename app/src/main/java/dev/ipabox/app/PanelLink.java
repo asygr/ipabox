@@ -44,6 +44,7 @@ final class PanelLink {
     private final Listener listener;
     private final android.content.Context context;
     private MotionSensors sensors;
+    private int displayQuarterTurns;
     private final Object queueLock = new Object();
     private final PanelOutbox outbox = new PanelOutbox();
     private volatile boolean running = true;
@@ -70,6 +71,7 @@ final class PanelLink {
         this.path = path;
         started = true;
         sensors = new MotionSensors(context, this);
+        sensors.setDisplayQuarterTurns(displayQuarterTurns);
         reader = new Thread(this::readLoop, "panel-link-in");
         writer = new Thread(this::writeLoop, "panel-link-out");
         reader.start();
@@ -101,6 +103,21 @@ final class PanelLink {
             queueLock.notifyAll();
         }
         if (ms != null) ms.quit();
+    }
+
+    void setDisplayQuarterTurns(int quarterTurns) {
+        MotionSensors ms;
+        synchronized (this) {
+            displayQuarterTurns = quarterTurns & 3;
+            ms = sensors;
+        }
+        if (ms != null) ms.setDisplayQuarterTurns(quarterTurns);
+    }
+
+    void resyncOrientation() {
+        MotionSensors ms;
+        synchronized (this) { ms = sensors; }
+        if (ms != null) ms.resyncOrientation();
     }
 
     void touch(long nanos, int finger, int phase, float x, float y) {
@@ -208,6 +225,7 @@ final class PanelLink {
         // concurrent handoff can drop the cache without interrupting this read.
         frameBuffer = pixels;
         in.readFully(pixels.array(), 0, size);
+        if (!running) return;
         pixels.rewind();
         if (!listener.onFrame(width, height, pixels)) releaseFrameBuffer();
     }
@@ -228,11 +246,14 @@ final class PanelLink {
                 }
                 if (DisplayLink.LOADED) send(packet(NO_PICTURES).putInt(1).putInt(0).putInt(0).putInt(0));
                 sendRinger();
+                MotionSensors msConnect = sensors;
+                if (msConnect != null) msConnect.seedHostOrientation();
                 listener.onConnection(this, true);
                 notified = true;
                 DataInputStream in = new DataInputStream(s.getInputStream());
                 while (running) {
                     in.readFully(header);
+                    if (!running) return;
                     ByteBuffer h = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
                     int magic = h.getInt(), a = h.getInt(), b = h.getInt();
                     if (magic == POWER) {

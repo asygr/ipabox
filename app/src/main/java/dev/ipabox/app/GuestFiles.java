@@ -67,8 +67,12 @@ final class GuestFiles {
     }
 
     static void install(Context c, File root) {
+        install(c, root, true);
+    }
+
+    static void install(Context c, File root, boolean allowCamera) {
         timeZone(root);
-        boolean cameraEnabled = ContainerSettings.isCameraEnabled(c);
+        boolean cameraEnabled = allowCamera && ContainerSettings.isCameraEnabled(c);
         if (isUpToDate(c, root)) {
             if (cameraEnabled && !new File(root, "System/Library/MediaCapture/ISP.mediacapture").isFile()) {
                 camera(c, root);
@@ -267,7 +271,7 @@ final class GuestFiles {
         }
     }
 
-    private static int copy(Context c, String prefix, File to) {
+    static int copy(Context c, String prefix, File to) {
         try {
             return BundleAssets.install(
                     new File(c.getApplicationInfo().sourceDir), prefix, to, true, GuestFiles::chmod);

@@ -112,6 +112,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -399,6 +402,7 @@ private fun LauncherScreen(
     var containerRunning by remember { mutableStateOf(false) }
     var setupProgress by remember { mutableStateOf<SetupDownloadProgress?>(null) }
     var selectedAppMenu by remember { mutableStateOf<AppRegistry.AppInfo?>(null) }
+    var appPrefsTarget by remember { mutableStateOf<AppRegistry.AppInfo?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var pendingConfirm by remember { mutableStateOf<Pair<AppRegistry.AppInfo, AppConfirmAction>?>(null) }
     var exportChoiceTarget by remember { mutableStateOf<AppRegistry.AppInfo?>(null) }
@@ -935,6 +939,28 @@ private fun LauncherScreen(
                         FilledTonalButton(
                             onClick = {
                                 selectedAppMenu = null
+                                appPrefsTarget = app
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Tune,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            val customized = AppPrefs.hasAnyOverride(context, app.bundleId)
+                            Text(
+                                text = if (customized) {
+                                    "${stringResource(R.string.app_prefs_title)} · ${stringResource(R.string.app_prefs_customized)}"
+                                } else {
+                                    stringResource(R.string.app_prefs_title)
+                                },
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                selectedAppMenu = null
                                 val intent = Intent(context, FilesActivity::class.java)
                                 if (!app.system) {
                                     intent.putExtra(FilesActivity.EXTRA_BUNDLE_ID, app.bundleId)
@@ -1012,6 +1038,122 @@ private fun LauncherScreen(
             dismissButton = {
                 TextButton(onClick = { selectedAppMenu = null }) {
                     Text(stringResource(R.string.update_close))
+                }
+            },
+        )
+    }
+
+    appPrefsTarget?.let { app ->
+        var orient by remember(app.bundleId) { mutableIntStateOf(AppPrefs.getOrientation(context, app.bundleId)) }
+        var fill by remember(app.bundleId) { mutableIntStateOf(AppPrefs.getFillScreen(context, app.bundleId)) }
+        var floating by remember(app.bundleId) { mutableIntStateOf(AppPrefs.getFloatingBar(context, app.bundleId)) }
+
+        val orientOptions = listOf(
+            AppPrefs.FOLLOW to R.string.app_prefs_follow,
+            AppPrefs.ORIENT_PORTRAIT to R.string.app_prefs_orient_portrait,
+            AppPrefs.ORIENT_LANDSCAPE to R.string.app_prefs_orient_landscape,
+        )
+        val fillOptions = listOf(
+            AppPrefs.FOLLOW to R.string.app_prefs_follow,
+            AppPrefs.TOGGLE_ON to R.string.app_prefs_on,
+            AppPrefs.TOGGLE_OFF to R.string.app_prefs_off,
+        )
+        val floatOptions = listOf(
+            AppPrefs.FOLLOW to R.string.app_prefs_follow,
+            AppPrefs.TOGGLE_ON to R.string.app_prefs_show,
+            AppPrefs.TOGGLE_OFF to R.string.app_prefs_hide,
+        )
+
+        AlertDialog(
+            onDismissRequest = { appPrefsTarget = null },
+            title = {
+                Text(
+                    text = "${app.displayName} · ${stringResource(R.string.app_prefs_title)}",
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = stringResource(R.string.app_prefs_orient),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            orientOptions.forEachIndexed { idx, (mode, labelRes) ->
+                                SegmentedButton(
+                                    selected = orient == mode,
+                                    onClick = {
+                                        orient = mode
+                                        AppPrefs.setOrientation(appContext, app.bundleId, mode)
+                                    },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, orientOptions.size),
+                                ) {
+                                    Text(stringResource(labelRes), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = stringResource(R.string.app_prefs_fill_screen),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            fillOptions.forEachIndexed { idx, (mode, labelRes) ->
+                                SegmentedButton(
+                                    selected = fill == mode,
+                                    onClick = {
+                                        fill = mode
+                                        AppPrefs.setFillScreen(appContext, app.bundleId, mode)
+                                    },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, fillOptions.size),
+                                ) {
+                                    Text(stringResource(labelRes), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = stringResource(R.string.app_prefs_floating_bar),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            floatOptions.forEachIndexed { idx, (mode, labelRes) ->
+                                SegmentedButton(
+                                    selected = floating == mode,
+                                    onClick = {
+                                        floating = mode
+                                        AppPrefs.setFloatingBar(appContext, app.bundleId, mode)
+                                    },
+                                    shape = SegmentedButtonDefaults.itemShape(idx, floatOptions.size),
+                                ) {
+                                    Text(stringResource(labelRes), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { appPrefsTarget = null }) {
+                    Text(stringResource(R.string.update_close))
+                }
+            },
+            dismissButton = {
+                if (orient != AppPrefs.FOLLOW || fill != AppPrefs.FOLLOW || floating != AppPrefs.FOLLOW) {
+                    TextButton(
+                        onClick = {
+                            AppPrefs.clear(appContext, app.bundleId)
+                            orient = AppPrefs.FOLLOW
+                            fill = AppPrefs.FOLLOW
+                            floating = AppPrefs.FOLLOW
+                        },
+                    ) {
+                        Text(stringResource(R.string.app_prefs_reset))
+                    }
                 }
             },
         )

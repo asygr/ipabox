@@ -51,8 +51,21 @@ final class ContainerBridge {
         return sendCommand(c, "uninstall " + bundleId + "\n");
     }
 
+    static boolean sendOrientationLock(Context c, boolean locked) {
+        return sendCommand(c, locked ? "orient_lock 1\n" : "orient_lock 0\n");
+    }
+
+    static void wakeInbox(Context c) {
+        File inbox = new File(Kernel.home(c), "root/private/var/mobile/Media/iDroidInbox");
+        wake(new File(inbox, ".wake"));
+    }
+
+    static File controlDir(Context c) {
+        return new File(Kernel.home(c), "root/private/var/mobile/Media/IpaBoxControl");
+    }
+
     static void clearPendingLaunchCommands(Context c) {
-        File dir = new File(Kernel.home(c), "root/private/var/mobile/Media/IpaBoxControl");
+        File dir = controlDir(c);
         File[] files = dir.listFiles();
         if (files == null) return;
         for (File f : files) {
@@ -64,21 +77,21 @@ final class ContainerBridge {
     }
 
     static void clearLastLaunchResult(Context c) {
-        File f = new File(Kernel.home(c), "root/private/var/mobile/Media/IpaBoxControl/.last-launch");
+        File f = new File(controlDir(c), ".last-launch");
         if (f.exists()) f.delete();
     }
 
     static String readLastLaunchResult(Context c) {
-        return readSmallFile(new File(Kernel.home(c), "root/private/var/mobile/Media/IpaBoxControl/.last-launch"));
+        return readSmallFile(new File(controlDir(c), ".last-launch"));
     }
 
     static void clearForegroundState(Context c) {
-        File f = new File(Kernel.home(c), "root/private/var/mobile/Media/IpaBoxControl/.foreground");
+        File f = new File(controlDir(c), ".foreground");
         if (f.exists()) f.delete();
     }
 
     static String readForegroundState(Context c) {
-        return readSmallFile(new File(Kernel.home(c), "root/private/var/mobile/Media/IpaBoxControl/.foreground"));
+        return readSmallFile(new File(controlDir(c), ".foreground"));
     }
 
     private static String readSmallFile(File f) {
@@ -94,7 +107,7 @@ final class ContainerBridge {
     }
 
     private static boolean sendCommand(Context c, String cmd) {
-        File dir = new File(Kernel.home(c), "root/private/var/mobile/Media/IpaBoxControl");
+        File dir = controlDir(c);
         if (!dir.isDirectory() && !dir.mkdirs()) return false;
         String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.ROOT).format(new Date());
         File part = new File(dir, stamp + ".part");

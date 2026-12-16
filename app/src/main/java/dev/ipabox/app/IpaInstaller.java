@@ -303,7 +303,14 @@ final class IpaInstaller {
                 if (!f.getCanonicalPath().startsWith(canonTo + File.separator)) continue;
                 if (Files.isSymbolicLink(f.toPath())) f.delete();
                 try (InputStream in = zip.getInputStream(e); OutputStream out = new FileOutputStream(f)) {
-                    for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+                    for (int n; (n = in.read(buf)) > 0; ) {
+                        while (n < buf.length) {
+                            int more = in.read(buf, n, buf.length - n);
+                            if (more <= 0) break;
+                            n += more;
+                        }
+                        out.write(buf, 0, n);
+                    }
                 }
             }
         }

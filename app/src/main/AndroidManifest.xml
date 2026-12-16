@@ -30,6 +30,8 @@
         <activity
             android:name=".LauncherActivity"
             android:exported="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="dev.ipabox.app"
             android:screenOrientation="portrait"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden">
             <intent-filter>
@@ -39,93 +41,91 @@
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
         <activity
+            android:name=".ShortcutLaunchActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:noHistory="true" />
+        <activity
             android:name=".ContainerActivity"
             android:exported="false"
-            android:launchMode="standard"
-            android:documentLaunchMode="intoExisting"
-            android:maxRecents="16"
+            android:launchMode="singleTask"
+            android:autoRemoveFromRecents="false"
             android:taskAffinity="dev.ipabox.app.slot_default"
-            android:screenOrientation="portrait"
+            android:screenOrientation="fullUser"
             android:theme="@style/Panel"
             android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation" />
         <activity
             android:name=".ContainerActivity$Slot0"
             android:exported="false"
-            android:launchMode="standard"
-            android:documentLaunchMode="intoExisting"
-            android:maxRecents="16"
+            android:launchMode="singleTask"
+            android:autoRemoveFromRecents="false"
             android:taskAffinity="dev.ipabox.app.slot0"
-            android:screenOrientation="portrait"
+            android:screenOrientation="fullUser"
             android:theme="@style/Panel"
             android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation" />
         <activity
             android:name=".ContainerActivity$Slot1"
             android:exported="false"
-            android:launchMode="standard"
-            android:documentLaunchMode="intoExisting"
-            android:maxRecents="16"
+            android:launchMode="singleTask"
+            android:autoRemoveFromRecents="false"
             android:taskAffinity="dev.ipabox.app.slot1"
-            android:screenOrientation="portrait"
+            android:screenOrientation="fullUser"
             android:theme="@style/Panel"
             android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation" />
         <activity
             android:name=".ContainerActivity$Slot2"
             android:exported="false"
-            android:launchMode="standard"
-            android:documentLaunchMode="intoExisting"
-            android:maxRecents="16"
+            android:launchMode="singleTask"
+            android:autoRemoveFromRecents="false"
             android:taskAffinity="dev.ipabox.app.slot2"
-            android:screenOrientation="portrait"
+            android:screenOrientation="fullUser"
             android:theme="@style/Panel"
             android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation" />
         <activity
             android:name=".ContainerActivity$Slot3"
             android:exported="false"
-            android:launchMode="standard"
-            android:documentLaunchMode="intoExisting"
-            android:maxRecents="16"
+            android:launchMode="singleTask"
+            android:autoRemoveFromRecents="false"
             android:taskAffinity="dev.ipabox.app.slot3"
-            android:screenOrientation="portrait"
+            android:screenOrientation="fullUser"
             android:theme="@style/Panel"
             android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation" />
         <activity
             android:name=".ContainerActivity$Slot4"
             android:exported="false"
-            android:launchMode="standard"
-            android:documentLaunchMode="intoExisting"
-            android:maxRecents="16"
+            android:launchMode="singleTask"
+            android:autoRemoveFromRecents="false"
             android:taskAffinity="dev.ipabox.app.slot4"
-            android:screenOrientation="portrait"
+            android:screenOrientation="fullUser"
             android:theme="@style/Panel"
             android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation" />
         <activity
             android:name=".ContainerActivity$Slot5"
             android:exported="false"
-            android:launchMode="standard"
-            android:documentLaunchMode="intoExisting"
-            android:maxRecents="16"
+            android:launchMode="singleTask"
+            android:autoRemoveFromRecents="false"
             android:taskAffinity="dev.ipabox.app.slot5"
-            android:screenOrientation="portrait"
+            android:screenOrientation="fullUser"
             android:theme="@style/Panel"
             android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation" />
         <activity
             android:name=".ContainerActivity$Slot6"
             android:exported="false"
-            android:launchMode="standard"
-            android:documentLaunchMode="intoExisting"
-            android:maxRecents="16"
+            android:launchMode="singleTask"
+            android:autoRemoveFromRecents="false"
             android:taskAffinity="dev.ipabox.app.slot6"
-            android:screenOrientation="portrait"
+            android:screenOrientation="fullUser"
             android:theme="@style/Panel"
             android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation" />
         <activity
             android:name=".ContainerActivity$Slot7"
             android:exported="false"
-            android:launchMode="standard"
-            android:documentLaunchMode="intoExisting"
-            android:maxRecents="16"
+            android:launchMode="singleTask"
+            android:autoRemoveFromRecents="false"
             android:taskAffinity="dev.ipabox.app.slot7"
-            android:screenOrientation="portrait"
+            android:screenOrientation="fullUser"
             android:theme="@style/Panel"
             android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation" />
         <activity

@@ -37,6 +37,7 @@ final class HomeReady {
     private final PanelView panel;
     private final Runnable onReadyCallback;
     private FileObserver observer;
+    private long lastNotifiedStamp = -1L;
 
     HomeReady(Context c, PanelView panel, Runnable onReadyCallback) {
         this.dir = dir(c);
@@ -68,8 +69,17 @@ final class HomeReady {
     }
 
     private void check() {
-        boolean ready = isReadyNow();
-        panel.onReady(ready);
-        if (ready && onReadyCallback != null) onReadyCallback.run();
+        File f = new File(dir, NAME);
+        boolean ready = f.exists();
+        long stamp = ready ? f.lastModified() : 0L;
+        panel.onReady(ready, stamp);
+        if (ready) {
+            if (stamp != lastNotifiedStamp) {
+                lastNotifiedStamp = stamp;
+                if (onReadyCallback != null) onReadyCallback.run();
+            }
+        } else {
+            lastNotifiedStamp = -1L;
+        }
     }
 }

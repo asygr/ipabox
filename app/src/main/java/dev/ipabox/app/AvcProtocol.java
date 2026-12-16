@@ -7,8 +7,13 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.HashSet;
 
-/** Per-connection IAV1 (AVC) and IHV1 (HEVC) framing. All wire integers are big-endian u32. */
+/** One admission byte followed by IAV1 (AVC) or IHV1 (HEVC) framing with big-endian u32s. */
 final class AvcProtocol {
+    // 首字节与旧版的固定回复 1 区分。工厂此时没有 SPS，不能先接管再判断位深。
+    static int admission(boolean avc, boolean hevcMain, boolean hevcMain10P010) {
+        return 0x80 | (avc ? 1 : 0) | (hevcMain && hevcMain10P010 ? 2 : 0);
+    }
+
     private static final int MAX_SAMPLE = 4 * 1024 * 1024;
     private static final int MAX_PENDING = 64;
     private static final byte[] VIDEO_Y = videoLevels(235);
@@ -52,19 +57,35 @@ final class AvcProtocol {
         }
     }
 
+    // Only a full-range Main 10 stream needs the two 1024-entry tables.
+    private static final class P010 {
+        static final short[] Y = levels(876), UV = levels(896);
+
+        private static short[] levels(int span) {
+            short[] table = new short[1024];
+            for (int i = 0; i < table.length; i++)
+                table[i] = (short) ((64 + (i * span + 511) / 1023) << 6);
+            return table;
+        }
+
+        // P010 and x420 use the high ten bits of each little-endian word.
+        static void convert(byte[] data, int start, int end, short[] table) {
+            for (int i = start; i < end; i += 2) {
+                int sample = ((data[i] & 255) >> 6) | ((data[i + 1] & 255) << 2);
+                short word = table[sample];
+                data[i] = (byte) word;
+                data[i + 1] = (byte) (word >> 8);
+            }
+        }
+    }
+
     // The guest publishes 420v or x420. Only rescale explicitly full-range decoder output.
     void toVideoRange(byte[] nv12, boolean fullRange) {
         if (!fullRange) return;
         int chroma = width * height;
         if (tenBit) {
-            // P010 and x420 both store the ten bits in the high bits of each little-endian word.
-            for (int i = 0; i < nv12.length; i += 2) {
-                int sample = ((nv12[i] & 255) >> 6) | ((nv12[i + 1] & 255) << 2);
-                int span = i < 2 * chroma ? 876 : 896;
-                int word = (64 + (sample * span + 511) / 1023) << 6;
-                nv12[i] = (byte) word;
-                nv12[i + 1] = (byte) (word >> 8);
-            }
+            P010.convert(nv12, 0, 2 * chroma, P010.Y);
+            P010.convert(nv12, 2 * chroma, nv12.length, P010.UV);
             return;
         }
         for (int i = 0; i < chroma; i++) nv12[i] = VIDEO_Y[nv12[i] & 255];

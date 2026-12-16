@@ -60,7 +60,9 @@ final class GpuHost {
         File dir = new File(home, "gpu"), log = new File(home, "gpu-host.log");
         new File(dir, "tmp").mkdirs();
         try {
-            installBundle(c, new File(home, "root/System/Library/Extensions/reims-graphics.bundle"));
+            File bundleDst = new File(home, "root/System/Library/Extensions/reims-graphics.bundle");
+            installBundle(c, bundleDst);
+            invalidateStaleCache(c, dir, host, bundleDst);
             log.delete();
             for (Attempt a : attempts(c, home)) {
                 List<String> cmd = a.command(c, host);
@@ -379,6 +381,38 @@ final class GpuHost {
         } catch (IOException ignored) { }
     }
 
+    /** Clear compiled pipeline/shader caches when the APK, GPU binaries, or OS fingerprint changes. */
+    private static void invalidateStaleCache(Context c, File dir, File host, File bundleDst) {
+        File bundleBin = new File(bundleDst, "reims-graphics");
+        File apk = new File(c.getApplicationInfo().sourceDir);
+        String fp = apk.length() + ":" + apk.lastModified()
+                + "|" + host.length() + ":" + host.lastModified()
+                + "|" + bundleBin.length() + ":" + bundleBin.lastModified()
+                + "|" + Build.FINGERPRINT;
+        File marker = new File(dir, ".cache-version");
+        List<String> prev = Kernel.lines(marker);
+        if (!prev.isEmpty() && fp.equals(prev.get(0).trim())) return;
+        File cacheDir = new File(dir, ".cache");
+        deleteTree(new File(cacheDir, "reims-vgpu-rt"));
+        deleteTree(new File(cacheDir, "mesa"));
+        try (FileOutputStream out = new FileOutputStream(marker)) {
+            out.write((fp + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            Log.w(TAG, "cannot write gpu cache version marker", e);
+        }
+    }
+
+    private static void deleteTree(File f) {
+        if (f == null || !f.exists()) return;
+        if (!java.nio.file.Files.isSymbolicLink(f.toPath())) {
+            File[] children = f.listFiles();
+            if (children != null) {
+                for (File child : children) deleteTree(child);
+            }
+        }
+        f.delete();
+    }
+
     private static byte[] readAll(InputStream in) throws IOException {
         ByteArrayOutputStream all = new ByteArrayOutputStream();
         byte[] buf = new byte[65536];
@@ -389,6 +423,48 @@ final class GpuHost {
     private static byte[] readAll(File f) throws IOException {
         try (InputStream in = new FileInputStream(f)) {
             return readAll(in);
+        }
+    }
+
+    private static final int LOST_DEVICE_OVERLAP = 128;
+
+    /**
+     * Whether this boot's GPU's host log says the device was lost: reads incrementally from
+     * offset[0] (resetting to 0 if truncated) with a small overlap so markers straddling reads
+     * are still caught. Returns false without reading if the log has not grown.
+     */
+    static boolean lostDevice(File home, long[] offset) {
+        File log = new File(home, "gpu-host.log");
+        long len = log.length();
+        long from = offset != null && offset.length > 0 ? offset[0] : 0;
+        if (len < from) from = 0;
+        if (len == from) {
+            if (offset != null && offset.length > 0) offset[0] = from;
+            return false;
+        }
+        boolean lost = saysRange(log, Math.max(0, from - LOST_DEVICE_OVERLAP), len, "(rt-device-lost)");
+        if (offset != null && offset.length > 0) offset[0] = len;
+        return lost;
+    }
+
+    private static boolean saysRange(File log, long from, long to, String what) {
+        try (RandomAccessFile r = new RandomAccessFile(log, "r")) {
+            long end = Math.min(to, r.length());
+            long pos = Math.max(0, from);
+            int overlap = Math.max(0, what.length() - 1);
+            while (pos < end) {
+                r.seek(pos);
+                byte[] b = new byte[(int) Math.min(65536, end - pos)];
+                r.readFully(b);
+                if (new String(b, java.nio.charset.StandardCharsets.ISO_8859_1).contains(what)) {
+                    return true;
+                }
+                if (pos + b.length >= end) break;
+                pos += b.length - overlap;
+            }
+            return false;
+        } catch (IOException e) {
+            return false;
         }
     }
 

@@ -38,8 +38,8 @@ final class DisplayLink {
         setSurface(surface, parent != null && parent.isValid() ? parent : null);
     }
 
-    static synchronized void panel(PanelView view, int left, int top, int width, int height, boolean on) {
-        if (view == owner) setPanel(left, top, width, height, on);
+    static synchronized void panel(PanelView view, int left, int top, int width, int height, int quarterTurns, boolean on) {
+        if (view == owner) setPanel(left, top, width, height, quarterTurns, on);
     }
 
     static synchronized void alpha(PanelView view, float alpha) {
@@ -104,7 +104,7 @@ final class DisplayLink {
     private static native long frameSizeNative();
     private static native boolean onScreenNative();
     private static native boolean listeningNative(String path);
-    private static native void setPanel(int left, int top, int width, int height, boolean on);
+    private static native void setPanel(int left, int top, int width, int height, int quarterTurns, boolean on);
 
     private DisplayLink() { }
 }

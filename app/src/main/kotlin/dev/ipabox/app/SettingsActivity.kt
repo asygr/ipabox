@@ -4,6 +4,7 @@ package dev.ipabox.app
 
 import android.Manifest
 import android.app.ActivityManager
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -239,6 +240,7 @@ private fun SettingsScreen(
     var keepAlive by remember { mutableStateOf(ContainerSettings.isKeepAliveEnabled(context)) }
     var autoPrewarm by remember { mutableStateOf(ContainerSettings.isAutoPrewarmEnabled(context)) }
     var liteMode by remember { mutableStateOf(ContainerSettings.isLiteModeEnabled(context)) }
+    var fastSwitch by remember { mutableStateOf(ContainerSettings.isFastAppSwitchEnabled(context)) }
     var showSystemTools by remember { mutableStateOf(ContainerSettings.isShowSystemToolsEnabled(context)) }
     var storageStats by remember { mutableStateOf<AppRegistry.StorageStats?>(null) }
     var showDeleteSystemConfirm by remember { mutableStateOf(false) }
@@ -263,6 +265,11 @@ private fun SettingsScreen(
     var pixelPerfect by remember { mutableStateOf(ContainerSettings.isPixelPerfectEnabled(context)) }
     var showShutdownConfirm by remember { mutableStateOf(false) }
     var shuttingDown by remember { mutableStateOf(false) }
+    var showSafeModeConfirm by remember { mutableStateOf(false) }
+    var startingSafeMode by remember { mutableStateOf(false) }
+    var sharedFolderLabel by remember { mutableStateOf<String?>(null) }
+    var hasSharedFolder by remember { mutableStateOf(AndroidFolder.savedUri(context) != null) }
+    var showFolderOptionsDialog by remember { mutableStateOf(false) }
     var showBootDiagDialog by remember { mutableStateOf(false) }
     var bootDiagText by remember { mutableStateOf("") }
     var showExitReportDialog by remember { mutableStateOf(false) }
@@ -299,6 +306,25 @@ private fun SettingsScreen(
         }
     }
 
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            val saved = AndroidFolder.setTreeUri(appContext, uri)
+            val label = if (saved) AndroidFolder.queryLabel(appContext) else null
+            withContext(Dispatchers.Main) {
+                hasSharedFolder = AndroidFolder.savedUri(appContext) != null
+                sharedFolderLabel = label
+                Toast.makeText(
+                    context,
+                    if (saved) R.string.folder_ready else R.string.folder_failed,
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -307,6 +333,13 @@ private fun SettingsScreen(
                 devEndpoint = DevBridgeService.bindSummary(context)
                 micOptedIn = MicLink.optedIn(context)
                 micEnabled = MicLink.enabled(context)
+                hasSharedFolder = AndroidFolder.savedUri(appContext) != null
+                scope.launch(Dispatchers.IO) {
+                    val label = AndroidFolder.queryLabel(appContext)
+                    withContext(Dispatchers.Main) {
+                        sharedFolderLabel = label
+                    }
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -316,6 +349,10 @@ private fun SettingsScreen(
     LaunchedEffect(Unit) {
         storageStats = withContext(Dispatchers.IO) {
             AppRegistry.computeStorageStats(appContext)
+        }
+        hasSharedFolder = AndroidFolder.savedUri(appContext) != null
+        sharedFolderLabel = withContext(Dispatchers.IO) {
+            AndroidFolder.queryLabel(appContext)
         }
         if (ContainerSettings.isDevBridgeEnabled(context) && !DevBridgeService.isRunning()) {
             DevBridgeService.start(context)
@@ -796,6 +833,16 @@ private fun SettingsScreen(
                                     ContainerSettings.setLiteModeEnabled(context, on)
                                 },
                             )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.settings_fast_switch),
+                                detail = stringResource(R.string.settings_fast_switch_detail),
+                                checked = fastSwitch,
+                                onCheckedChange = { on ->
+                                    fastSwitch = on
+                                    ContainerSettings.setFastAppSwitchEnabled(context, on)
+                                },
+                            )
                         }
 
                         SettingsSectionLabel(stringResource(R.string.settings_container_permissions_group))
@@ -835,6 +882,31 @@ private fun SettingsScreen(
                                         return@SettingsClickRow
                                     }
                                     showShutdownConfirm = true
+                                },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            SettingsClickRow(
+                                title = stringResource(R.string.settings_safe_mode_start),
+                                detail = stringResource(R.string.settings_safe_mode_detail),
+                                onClick = {
+                                    if (startingSafeMode || shuttingDown) return@SettingsClickRow
+                                    if (DownloadService.running() || DownloadService.installing()) {
+                                        Toast.makeText(
+                                            context,
+                                            R.string.settings_shutdown_busy,
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                        return@SettingsClickRow
+                                    }
+                                    if (!Kernel.hasFirmware(appContext) || Setup.needed(appContext)) {
+                                        Toast.makeText(
+                                            context,
+                                            R.string.settings_safe_mode_setup,
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                        return@SettingsClickRow
+                                    }
+                                    showSafeModeConfirm = true
                                 },
                             )
                         }
@@ -1025,6 +1097,28 @@ private fun SettingsScreen(
                                     scope.launch {
                                         storageStats = withContext(Dispatchers.IO) {
                                             AppRegistry.computeStorageStats(appContext)
+                                        }
+                                    }
+                                },
+                            )
+                        }
+
+                        SettingsGroupCard {
+                            SettingsClickRow(
+                                title = stringResource(R.string.folder_title),
+                                detail = if (hasSharedFolder) {
+                                    stringResource(R.string.folder_selected, sharedFolderLabel ?: "Android")
+                                } else {
+                                    stringResource(R.string.folder_detail)
+                                },
+                                onClick = {
+                                    if (hasSharedFolder) {
+                                        showFolderOptionsDialog = true
+                                    } else {
+                                        try {
+                                            folderPickerLauncher.launch(null)
+                                        } catch (_: ActivityNotFoundException) {
+                                            Toast.makeText(context, R.string.folder_no_picker, Toast.LENGTH_SHORT).show()
                                         }
                                     }
                                 },
@@ -1650,6 +1744,100 @@ private fun SettingsScreen(
         )
     }
 
+    if (showSafeModeConfirm) {
+        AlertDialog(
+            onDismissRequest = { showSafeModeConfirm = false },
+            title = { Text(stringResource(R.string.settings_safe_mode_confirm_title)) },
+            text = { Text(stringResource(R.string.settings_safe_mode_confirm_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showSafeModeConfirm = false
+                        startingSafeMode = true
+                        scope.launch(Dispatchers.IO) {
+                            ContainerActivity.finishAllTasks()
+                            var errMsg: String? = null
+                            val state = try {
+                                Kernel.safeBoot(appContext)
+                            } catch (e: IOException) {
+                                errMsg = e.message ?: "unknown"
+                                Kernel.State.FAILED
+                            }
+                            withContext(Dispatchers.Main) {
+                                startingSafeMode = false
+                                if (state == Kernel.State.RUNNING) {
+                                    Toast.makeText(context, R.string.settings_safe_mode_started, Toast.LENGTH_SHORT).show()
+                                    activity.finish()
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(
+                                            R.string.settings_safe_mode_failed,
+                                            errMsg ?: context.getString(R.string.status_failed),
+                                        ),
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                            }
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.settings_safe_mode_action))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSafeModeConfirm = false }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (showFolderOptionsDialog) {
+        AlertDialog(
+            onDismissRequest = { showFolderOptionsDialog = false },
+            title = { Text(stringResource(R.string.folder_title)) },
+            text = { Text(stringResource(R.string.folder_detail)) },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            showFolderOptionsDialog = false
+                            scope.launch(Dispatchers.IO) {
+                                AndroidFolder.setTreeUri(appContext, null)
+                                withContext(Dispatchers.Main) {
+                                    hasSharedFolder = false
+                                    sharedFolderLabel = null
+                                    Toast.makeText(context, R.string.folder_stopped, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error,
+                        ),
+                    ) {
+                        Text(stringResource(R.string.folder_stop))
+                    }
+                    TextButton(onClick = {
+                        showFolderOptionsDialog = false
+                        try {
+                            folderPickerLauncher.launch(null)
+                        } catch (_: ActivityNotFoundException) {
+                            Toast.makeText(context, R.string.folder_no_picker, Toast.LENGTH_SHORT).show()
+                        }
+                    }) {
+                        Text(stringResource(android.R.string.ok))
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showFolderOptionsDialog = false }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            },
+        )
+    }
+
     if (showBootDiagDialog) {
         AlertDialog(
             onDismissRequest = { showBootDiagDialog = false },
@@ -1797,7 +1985,8 @@ private fun buildBootDiagnosticsText(context: Context): String {
             )
         }
     }
-    return "$boot\n\n$host"
+    val launch = LaunchMetrics.formatDiagnostics()
+    return if (launch != null) "$boot\n\n$launch\n\n$host" else "$boot\n\n$host"
 }
 
 @Composable

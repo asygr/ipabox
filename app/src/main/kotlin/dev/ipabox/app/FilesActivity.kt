@@ -2,6 +2,7 @@
 
 package dev.ipabox.app
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -66,6 +68,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -81,6 +84,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.ipabox.app.ui.theme.IpaBoxTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -130,6 +136,11 @@ private fun FilesScreen(
     val context = LocalContext.current
     val appContext = context.applicationContext
     val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var hasSharedFolder by remember { mutableStateOf(AndroidFolder.savedUri(context) != null) }
+    var sharedFolderLabel by remember { mutableStateOf<String?>(null) }
+    var showFolderOptionsDialog by remember { mutableStateOf(false) }
 
     var currentSpace by remember { mutableStateOf<ContainerFiles.Space?>(null) }
     var currentDir by remember { mutableStateOf<File?>(null) }
@@ -239,6 +250,48 @@ private fun FilesScreen(
     }
 
     BackHandler { navigateUp() }
+
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            val saved = AndroidFolder.setTreeUri(appContext, uri)
+            val label = if (saved) AndroidFolder.queryLabel(appContext) else null
+            withContext(Dispatchers.Main) {
+                hasSharedFolder = AndroidFolder.savedUri(appContext) != null
+                sharedFolderLabel = label
+                Toast.makeText(
+                    context,
+                    if (saved) R.string.folder_ready else R.string.folder_failed,
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasSharedFolder = AndroidFolder.savedUri(appContext) != null
+                scope.launch(Dispatchers.IO) {
+                    val label = AndroidFolder.queryLabel(appContext)
+                    withContext(Dispatchers.Main) {
+                        sharedFolderLabel = label
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(Unit) {
+        hasSharedFolder = AndroidFolder.savedUri(appContext) != null
+        sharedFolderLabel = withContext(Dispatchers.IO) {
+            AndroidFolder.queryLabel(appContext)
+        }
+    }
 
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
@@ -491,6 +544,65 @@ private fun FilesScreen(
                                         showDirectory(item.space, item.space.dir)
                                     },
                                 )
+                            }
+                        }
+
+                        item(key = "android_shared_folder") {
+                            Card(
+                                onClick = {
+                                    if (hasSharedFolder) {
+                                        showFolderOptionsDialog = true
+                                    } else {
+                                        try {
+                                            folderPickerLauncher.launch(null)
+                                        } catch (_: ActivityNotFoundException) {
+                                            Toast.makeText(context, R.string.folder_no_picker, Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                ),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Folder,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(28.dp),
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stringResource(R.string.folder_title),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = if (hasSharedFolder) {
+                                                stringResource(R.string.folder_selected, sharedFolderLabel ?: "Android")
+                                            } else {
+                                                stringResource(R.string.folder_detail)
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
 
@@ -942,6 +1054,51 @@ private fun FilesScreen(
             },
             dismissButton = {
                 TextButton(onClick = { deleteTarget = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (showFolderOptionsDialog) {
+        AlertDialog(
+            onDismissRequest = { showFolderOptionsDialog = false },
+            title = { Text(stringResource(R.string.folder_title)) },
+            text = { Text(stringResource(R.string.folder_detail)) },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            showFolderOptionsDialog = false
+                            scope.launch(Dispatchers.IO) {
+                                AndroidFolder.setTreeUri(appContext, null)
+                                withContext(Dispatchers.Main) {
+                                    hasSharedFolder = false
+                                    sharedFolderLabel = null
+                                    Toast.makeText(context, R.string.folder_stopped, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error,
+                        ),
+                    ) {
+                        Text(stringResource(R.string.folder_stop))
+                    }
+                    TextButton(onClick = {
+                        showFolderOptionsDialog = false
+                        try {
+                            folderPickerLauncher.launch(null)
+                        } catch (_: ActivityNotFoundException) {
+                            Toast.makeText(context, R.string.folder_no_picker, Toast.LENGTH_SHORT).show()
+                        }
+                    }) {
+                        Text(stringResource(android.R.string.ok))
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showFolderOptionsDialog = false }) {
                     Text(stringResource(R.string.cancel))
                 }
             },

@@ -3,6 +3,7 @@
 package dev.ipabox.app;
 
 import android.content.Context;
+import android.os.Build;
 import android.os.SystemClock;
 import android.util.Log;
 
@@ -29,6 +30,11 @@ final class RichTapHaptics extends Haptics {
 
     /** Null where the device has no RichTap. */
     static RichTapHaptics create(Context c) {
+        // On duchamp with Android 17 (#2181), HapticPlayer posts to its own worker,
+        // where VibratorManagerService throws in HalVibration.canPipelineWith.
+        // The exception escapes tap()'s catch. Use Android's public effects there.
+        if (Build.VERSION.SDK_INT == 37 && "duchamp".equals(Build.DEVICE)
+                && "Xiaomi".equalsIgnoreCase(Build.MANUFACTURER)) return null;
         try {
             return new RichTapHaptics(c);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {

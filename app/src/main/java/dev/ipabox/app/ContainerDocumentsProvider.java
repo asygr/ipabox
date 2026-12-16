@@ -330,12 +330,13 @@ public final class ContainerDocumentsProvider extends DocumentsProvider {
 
     private static void addFileRow(MatrixCursor cursor, String[] cols, String docId, File file) {
         boolean isDir = file.isDirectory();
-        String mime = isDir ? Document.MIME_TYPE_DIR : ContainerFiles.mimeTypeForName(file.getName());
+        String name = file.getName();
+        String mime = isDir ? Document.MIME_TYPE_DIR : ContainerFiles.mimeTypeForName(name);
         int flags = isDir
                 ? (Document.FLAG_DIR_SUPPORTS_CREATE | Document.FLAG_SUPPORTS_DELETE | Document.FLAG_SUPPORTS_RENAME)
                 : (Document.FLAG_SUPPORTS_WRITE | Document.FLAG_SUPPORTS_DELETE | Document.FLAG_SUPPORTS_RENAME);
         long size = isDir ? 0L : file.length();
-        addRow(cursor, cols, docId, file.getName(), mime, size, file.lastModified(), flags, null);
+        addRow(cursor, cols, docId, name, mime, size, file.lastModified(), flags, null);
     }
 
     private static void addRow(

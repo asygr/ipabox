@@ -30,6 +30,8 @@ final class Kernel {
     private static Process process;
     private static VideoDecoderLink video;
     private static volatile boolean bootedWithGpu;
+    private static volatile boolean bootedInSafeMode;
+    private static int generation;
     static volatile BootStats stats;
 
     enum State { NO_FIRMWARE, RUNNING, FAILED }
@@ -82,10 +84,10 @@ final class Kernel {
 
     static boolean isHealthy(Context c) {
         if (!isRunning(c)) return false;
-        boolean expectGpu = bootedWithGpu
+        boolean expectGpu = !bootedInSafeMode && (bootedWithGpu
                 || (ContainerSettings.isGpuEnabled(c)
                     && new File(c.getApplicationInfo().nativeLibraryDir, GpuHost.HOST).exists()
-                    && !new File(home(c), "no-gpu").exists());
+                    && !new File(home(c), "no-gpu").exists()));
         return !expectGpu || isGpuHostRunning();
     }
 
@@ -98,24 +100,41 @@ final class Kernel {
     }
 
     static synchronized State boot(Context c) {
+        return boot(c, false);
+    }
+
+    static synchronized State safeBoot(Context c) throws IOException {
+        if (!hasFirmware(c) || Setup.needed(c)) {
+            throw new IOException(c.getString(R.string.settings_safe_mode_setup));
+        }
+        if (DownloadService.running() || DownloadService.installing()) {
+            throw new IOException(c.getString(R.string.settings_shutdown_busy));
+        }
+        shutdown(c);
+        return boot(c, true);
+    }
+
+    private static synchronized State boot(Context c, boolean safe) {
         if (!hasFirmware(c)) return State.NO_FIRMWARE;
         ExitReport.finish();
         NetworkLink.start(c, home(c));
+        AndroidFolder.start(c);
         boolean daemonUpdateNeeded = GuestFiles.needsDaemonUpdate(c, new File(home(c), "root"));
-        if (!daemonUpdateNeeded && isHealthy(c)) {
+        if (!safe && !daemonUpdateNeeded && isHealthy(c)) {
             if (video == null) video = VideoDecoderLink.reattach(home(c));
             if (ContainerSettings.isKeepAliveEnabled(c)) ContainerKeepAliveService.start(c);
             return State.RUNNING;
         }
         killAll();
+        generation++;
         BootStats boot = new BootStats(android.os.SystemClock.elapsedRealtime(), DisplayLink.frames());
         stats = boot;
         BatteryLink.start(c);
         WifiLink.start(c);
         File home = home(c);
-        List<String> extra = lines(new File(home, "ikernel.args"));
+        List<String> extra = safe ? java.util.Collections.emptyList() : lines(new File(home, "ikernel.args"));
         List<String> decoders = takeDecoderOptions(extra);
-        if (ContainerSettings.isHwVideoDecodeEnabled(c)) {
+        if (!safe && ContainerSettings.isHwVideoDecodeEnabled(c)) {
             if (!decoders.contains(AVC_DECODER)) decoders.add(AVC_DECODER);
             if (!decoders.contains(HEVC_DECODER)) decoders.add(HEVC_DECODER);
         }
@@ -135,6 +154,7 @@ final class Kernel {
             }
         }
         HomeReady.forget(c);
+        OrientationLockSync.forget(c);
         ContainerBridge.clearPendingLaunchCommands(c);
         ContainerBridge.clearLastLaunchResult(c);
         ContainerBridge.clearForegroundState(c);
@@ -160,8 +180,9 @@ final class Kernel {
             cmd.add(display.spec());
         }
         MicLink.prepare(c, home);
-        GuestFiles.install(c, new File(home, "root"));
-        List<String> gpu = GpuHost.start(c, home, display);
+        GuestFiles.install(c, new File(home, "root"), !safe);
+        List<String> gpu = safe ? java.util.Collections.emptyList() : GpuHost.start(c, home, display);
+        bootedInSafeMode = safe;
         bootedWithGpu = !gpu.isEmpty();
         cmd.addAll(gpu);
         if (gpu.isEmpty() || gpu.contains("backboardd")) {
@@ -171,7 +192,7 @@ final class Kernel {
         int beforeExtra = cmd.size();
         cmd.addAll(extra);
         Locales.apply(c, new File(home, "root"));
-        List<String> program = lines(new File(home, "ikernel.run"));
+        List<String> program = safe ? java.util.Collections.emptyList() : lines(new File(home, "ikernel.run"));
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);
         video = VideoDecoderLink.forBoot(home, !decoders.isEmpty());
         if (video != null) cmd.addAll(beforeExtra, decoders);
@@ -223,6 +244,17 @@ final class Kernel {
         }
     }
 
+    static synchronized int generation() {
+        return generation;
+    }
+
+    static void end(int boot) {
+        synchronized (Kernel.class) {
+            if (boot != generation) return;
+        }
+        shutdown();
+    }
+
     static boolean started() {
         return process != null;
     }
@@ -270,16 +302,19 @@ final class Kernel {
         ContainerKeepAliveService.stopRunningInstance();
         WifiLink.stop();
         VolumeSync.stop();
+        AndroidFolder.stop();
         ContainerActivity.clearLastActiveBundle();
         ExitReport.suppress();
         killAll();
         process = null;
         bootedWithGpu = false;
+        bootedInSafeMode = false;
     }
 
     static synchronized void shutdown(Context c) {
         shutdown();
         HomeReady.forget(c);
+        OrientationLockSync.forget(c);
         ContainerBridge.clearPendingLaunchCommands(c);
         ContainerBridge.clearLastLaunchResult(c);
         ContainerBridge.clearForegroundState(c);

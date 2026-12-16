@@ -74,11 +74,11 @@ final class HomeShortcuts {
     }
 
     static ShortcutInfo buildShortcutInfo(Context c, AppRegistry.AppInfo app) {
-        Intent launch = new Intent(c, LauncherActivity.class)
+        Intent launch = new Intent(c, ShortcutLaunchActivity.class)
                 .setAction(ACTION_LAUNCH_APP)
                 .putExtra(ContainerActivity.EXTRA_BUNDLE_ID, app.bundleId)
                 .putExtra(ContainerActivity.EXTRA_APP_NAME, app.displayName)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         return new ShortcutInfo.Builder(c, shortcutId(app.bundleId))
                 .setShortLabel(app.displayName)
                 .setLongLabel(app.displayName)
