@@ -12,5 +12,12 @@
   <key>com.apple.springboard.launchapplications</key><true/>
   <key>com.apple.backboardd.launchapplications</key><true/>
   <key>com.apple.accessibility.physicalinteraction.client</key><true/>
+  <key>com.apple.photos.bourgeoisie</key><true/>
+  <key>com.apple.private.assets.accessible-cache</key><true/>
+  <key>com.apple.private.tcc.allow</key>
+  <array>
+    <string>kTCCServicePhotos</string>
+    <string>kTCCServicePhotosAdd</string>
+  </array>
 </dict>
 </plist>

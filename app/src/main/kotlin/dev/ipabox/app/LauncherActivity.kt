@@ -1045,18 +1045,12 @@ private fun LauncherScreen(
 
     appPrefsTarget?.let { app ->
         var orient by remember(app.bundleId) { mutableIntStateOf(AppPrefs.getOrientation(context, app.bundleId)) }
-        var fill by remember(app.bundleId) { mutableIntStateOf(AppPrefs.getFillScreen(context, app.bundleId)) }
         var floating by remember(app.bundleId) { mutableIntStateOf(AppPrefs.getFloatingBar(context, app.bundleId)) }
 
         val orientOptions = listOf(
             AppPrefs.FOLLOW to R.string.app_prefs_follow,
             AppPrefs.ORIENT_PORTRAIT to R.string.app_prefs_orient_portrait,
             AppPrefs.ORIENT_LANDSCAPE to R.string.app_prefs_orient_landscape,
-        )
-        val fillOptions = listOf(
-            AppPrefs.FOLLOW to R.string.app_prefs_follow,
-            AppPrefs.TOGGLE_ON to R.string.app_prefs_on,
-            AppPrefs.TOGGLE_OFF to R.string.app_prefs_off,
         )
         val floatOptions = listOf(
             AppPrefs.FOLLOW to R.string.app_prefs_follow,
@@ -1097,26 +1091,6 @@ private fun LauncherScreen(
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = stringResource(R.string.app_prefs_fill_screen),
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            fillOptions.forEachIndexed { idx, (mode, labelRes) ->
-                                SegmentedButton(
-                                    selected = fill == mode,
-                                    onClick = {
-                                        fill = mode
-                                        AppPrefs.setFillScreen(appContext, app.bundleId, mode)
-                                    },
-                                    shape = SegmentedButtonDefaults.itemShape(idx, fillOptions.size),
-                                ) {
-                                    Text(stringResource(labelRes), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                        }
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
                             text = stringResource(R.string.app_prefs_floating_bar),
                             style = MaterialTheme.typography.labelLarge,
                         )
@@ -1143,12 +1117,11 @@ private fun LauncherScreen(
                 }
             },
             dismissButton = {
-                if (orient != AppPrefs.FOLLOW || fill != AppPrefs.FOLLOW || floating != AppPrefs.FOLLOW) {
+                if (orient != AppPrefs.FOLLOW || floating != AppPrefs.FOLLOW) {
                     TextButton(
                         onClick = {
                             AppPrefs.clear(appContext, app.bundleId)
                             orient = AppPrefs.FOLLOW
-                            fill = AppPrefs.FOLLOW
                             floating = AppPrefs.FOLLOW
                         },
                     ) {

@@ -45,6 +45,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private static final long IDLE_VRR_MS = 1000;
     private static final float TOP_EDGE_GUARD_FRACTION = 0.048f;
     private static final float BOTTOM_EDGE_GUARD_FRACTION = 0.028f;
+    private static final int EDGE_GUARD_NONE = 0;
+    private static final int EDGE_GUARD_TOP = 1;
+    private static final int EDGE_GUARD_BOTTOM = 2;
     private static final float DEFAULT_ASPECT = 1170f / 2532f;
     private static final float MAX_FILL_STRETCH_RATIO = 1.20f;
     private static final int MAX_FINGERS = 5;
@@ -95,6 +98,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private int stylusPointerId = -1;
     private float stylusX, stylusY;
     private boolean waking;
+    private int edgeGuardZone = EDGE_GUARD_NONE;
+    private boolean edgeGuardSwallowed;
+    private int edgeGuardPointerId = -1;
+    private float edgeGuardDownX, edgeGuardDownY;
+    private long edgeGuardDownNanos;
     private volatile String status = "", statusDetail = "";
     private volatile String activeBundleId;
     private PanelLink link;
@@ -316,6 +324,12 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     }
 
     @Override
+    public void onWindowFocusChanged(boolean hasWindowFocus) {
+        super.onWindowFocusChanged(hasWindowFocus);
+        if (hasWindowFocus && requestedHz > 0) refreshRateOnFocus();
+    }
+
+    @Override
     public void surfaceCreated(SurfaceHolder holder) {
         synchronized (lock) {
             surfaceReady = true;
@@ -418,7 +432,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 && frameWidth <= width && frameHeight <= height;
         float hostAspect = (float) width / height;
         float ratio = Math.max(hostAspect / displayAspect, displayAspect / hostAspect);
-        if (!nativeSize && AppPrefs.resolveFillScreen(getContext(), activeBundleId) && ratio <= MAX_FILL_STRETCH_RATIO) {
+        if (!nativeSize && ratio <= MAX_FILL_STRETCH_RATIO) {
             synchronized (lock) {
                 nativeSizeLayout = false;
                 screen.set(0f, 0f, width, height);
@@ -708,56 +722,98 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         return activeDisplayModeId != 0 || activeRefreshRate > 0f;
     }
 
-    private void applyDisplayMode(int hz) {
-        Display display = getDisplay();
-        if (display == null || !(getContext() instanceof Activity)) return;
+    private static Display.Mode bestModeForRate(Display display, int hz) {
         Display.Mode now = display.getMode(), best = null;
-        boolean oneSize = true;
+        if (now == null) return null;
         for (Display.Mode m : display.getSupportedModes()) {
             if (m.getPhysicalWidth() != now.getPhysicalWidth() || m.getPhysicalHeight() != now.getPhysicalHeight()) {
-                oneSize = false;
                 continue;
             }
             boolean enough = m.getRefreshRate() > hz - 1, bestEnough = best != null && best.getRefreshRate() > hz - 1;
             if (best == null || (enough && !bestEnough)
                     || (enough == bestEnough && (enough ? m.getRefreshRate() < best.getRefreshRate()
-                                                        : m.getRefreshRate() > best.getRefreshRate())))
+                                                        : m.getRefreshRate() > best.getRefreshRate()))) {
                 best = m;
+            }
         }
-        if (best == null) return;
+        return best;
+    }
+
+    private static boolean rateDroppedBelowTarget(Display display, Display.Mode best) {
+        if (display == null || best == null) return false;
+        Display.Mode now = display.getMode();
+        return display.getRefreshRate() < best.getRefreshRate() - 1f
+                || (now != null && now.getModeId() != best.getModeId());
+    }
+
+    private void applyDisplayMode(int hz) {
+        applyDisplayMode(hz, false);
+    }
+
+    private void applyDisplayMode(int hz, boolean force) {
+        Display display = getDisplay();
+        if (display == null || !(getContext() instanceof Activity)) return;
+        Display.Mode now = display.getMode(), best = bestModeForRate(display, hz);
+        if (best == null || now == null) return;
+        boolean oneSize = true;
+        for (Display.Mode m : display.getSupportedModes()) {
+            if (m.getPhysicalWidth() != now.getPhysicalWidth() || m.getPhysicalHeight() != now.getPhysicalHeight()) {
+                oneSize = false;
+                break;
+            }
+        }
         int modeId = oneSize ? 0 : best.getModeId();
         float rate = oneSize ? best.getRefreshRate() : 0f;
         if (Build.VERSION.SDK_INT >= 30 && DisplayLink.LOADED && hz > 60) {
             activeDisplayModeId = modeId;
             activeRefreshRate = rate;
-            if (panelOn) boostDisplayMode();
+            if (panelOn) boostDisplayMode(force);
             else {
                 removeCallbacks(idleDisplayMode);
-                setPreferredDisplay(0, 0f);
+                setPreferredDisplay(0, 0f, false);
             }
         } else {
             activeDisplayModeId = 0;
             activeRefreshRate = 0f;
             removeCallbacks(idleDisplayMode);
-            setPreferredDisplay(modeId, rate);
+            setPreferredDisplay(modeId, rate, force);
         }
     }
 
+    /** Re-submits layer and window rate hints on focus gain if the live display rate dropped. */
+    private void refreshRateOnFocus() {
+        int hz = requestedHz;
+        if (hz <= 0 || !panelOn) return;
+        Display display = getDisplay();
+        Display.Mode best = display != null ? bestModeForRate(display, hz) : null;
+        boolean dropped = rateDroppedBelowTarget(display, best);
+        DisplayLink.frameRate(this, hz, dropped);
+        applyDisplayMode(hz, dropped);
+    }
+
     private void setPreferredDisplay(int modeId, float rate) {
+        setPreferredDisplay(modeId, rate, false);
+    }
+
+    private void setPreferredDisplay(int modeId, float rate, boolean force) {
         if (!(getContext() instanceof Activity)) return;
         modeIdle = (modeId == 0 && rate == 0f && hasActiveDisplayTarget());
         Window window = ((Activity) getContext()).getWindow();
         WindowManager.LayoutParams attrs = window.getAttributes();
-        if (attrs.preferredDisplayModeId == modeId && attrs.preferredRefreshRate == rate) return;
+        if (!force && attrs.preferredDisplayModeId == modeId && attrs.preferredRefreshRate == rate) return;
         attrs.preferredDisplayModeId = modeId;
         attrs.preferredRefreshRate = rate;
         window.setAttributes(attrs);
     }
 
     private void boostDisplayMode() {
+        boostDisplayMode(false);
+    }
+
+    private void boostDisplayMode(boolean force) {
         if (!hasActiveDisplayTarget() || !panelOn) return;
         modeIdle = false;
-        setPreferredDisplay(activeDisplayModeId, activeRefreshRate);
+        setPreferredDisplay(activeDisplayModeId, activeRefreshRate, force);
         lastModeCheckFrames = DisplayLink.frames();
         removeCallbacks(idleDisplayMode);
         postDelayed(idleDisplayMode, IDLE_VRR_MS);
@@ -928,6 +984,22 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         float[] mapped = new float[2];
         mapToPanel(px, py, mapped);
         link.touch(nanos, finger, phase, mapped[0], mapped[1]);
+    }
+
+    private void clearEdgeGuard() {
+        edgeGuardZone = EDGE_GUARD_NONE;
+        edgeGuardSwallowed = false;
+        edgeGuardPointerId = -1;
+    }
+
+    private void flushEdgeGuardDown() {
+        int pid = edgeGuardPointerId;
+        float downX = edgeGuardDownX, downY = edgeGuardDownY;
+        long downNanos = edgeGuardDownNanos;
+        clearEdgeGuard();
+        boostDisplayMode();
+        int f = fingerOf(pid, true);
+        if (f >= 0) send(downNanos, f, PanelLink.DOWN, downX, downY);
     }
 
     private void sendBackTouch(int finger, int phase, float u, float v) {
@@ -1143,6 +1215,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             }
         }
         if (action == MotionEvent.ACTION_DOWN && !panelOn) {
+            clearEdgeGuard();
             waking = true;
             refreshGestureExclusion();
             link.key(PanelLink.USAGE_POWER, true);
@@ -1156,20 +1229,79 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             return true;
         }
         trackScroll(e);
+        if (action != MotionEvent.ACTION_DOWN && edgeGuardZone != EDGE_GUARD_NONE) {
+            if (edgeGuardSwallowed) {
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    clearEdgeGuard();
+                }
+                return true;
+            }
+            if (action == MotionEvent.ACTION_MOVE) {
+                int idx = e.findPointerIndex(edgeGuardPointerId);
+                if (idx < 0) {
+                    clearEdgeGuard();
+                    return true;
+                }
+                float dx = e.getX(idx) - edgeGuardDownX;
+                float dy = e.getY(idx) - edgeGuardDownY;
+                int slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
+                if (dx * dx + dy * dy < (float) slop * slop) {
+                    return true;
+                }
+                boolean pullFromTop = edgeGuardZone == EDGE_GUARD_TOP && dy > 0f && dy >= Math.abs(dx);
+                boolean pullFromBottom = edgeGuardZone == EDGE_GUARD_BOTTOM && dy < 0f && -dy >= Math.abs(dx);
+                if (pullFromTop || pullFromBottom) {
+                    edgeGuardSwallowed = true;
+                    return true;
+                }
+                flushEdgeGuardDown();
+            } else if (action == MotionEvent.ACTION_UP) {
+                int pid = edgeGuardPointerId;
+                float downX = edgeGuardDownX, downY = edgeGuardDownY;
+                long downNanos = edgeGuardDownNanos;
+                int idx = e.findPointerIndex(pid);
+                float upX = idx >= 0 ? e.getX(idx) : downX;
+                float upY = idx >= 0 ? e.getY(idx) : downY;
+                long upNanos = timeOf(e);
+                clearEdgeGuard();
+                if ((e.getFlags() & MotionEvent.FLAG_CANCELED) == 0) {
+                    boostDisplayMode();
+                    int f = fingerOf(pid, true);
+                    if (f >= 0) {
+                        send(downNanos, f, PanelLink.DOWN, downX, downY);
+                        send(upNanos, f, PanelLink.UP, upX, upY);
+                        pointerOfFinger[f] = -1;
+                    }
+                }
+                return true;
+            } else if (action == MotionEvent.ACTION_CANCEL) {
+                clearEdgeGuard();
+                return true;
+            } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
+                flushEdgeGuardDown();
+            }
+        }
         switch (action) {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN: {
                 int i = e.getActionIndex();
+                if (action == MotionEvent.ACTION_DOWN) clearEdgeGuard();
                 float ny;
                 boolean hasScreen;
                 synchronized (lock) {
                     hasScreen = screen.height() > 0f;
                     ny = hasScreen ? (e.getY(i) - screen.top) / screen.height() : 1f;
                 }
-                // Let Android top/bottom system gestures pass through without triggering iOS Control Center, Lock Screen, or Home Bar.
-                if (action == MotionEvent.ACTION_DOWN && hasScreen
+                // Swallow Android top/bottom system edge swipes while still allowing edge button taps.
+                if (action == MotionEvent.ACTION_DOWN && hasScreen && !isStylus(e, i)
                         && (ny < TOP_EDGE_GUARD_FRACTION || ny > 1f - BOTTOM_EDGE_GUARD_FRACTION)) {
-                    return false;
+                    edgeGuardZone = ny < TOP_EDGE_GUARD_FRACTION ? EDGE_GUARD_TOP : EDGE_GUARD_BOTTOM;
+                    edgeGuardSwallowed = false;
+                    edgeGuardPointerId = e.getPointerId(i);
+                    edgeGuardDownX = e.getX(i);
+                    edgeGuardDownY = e.getY(i);
+                    edgeGuardDownNanos = timeOf(e);
+                    return true;
                 }
                 boostDisplayMode();
                 if (isStylus(e, i)) {

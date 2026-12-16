@@ -52,7 +52,6 @@ public final class ContainerSettings {
     private static final String KEY_FAST_APP_SWITCH = "fast_app_switch";
     private static final String KEY_AUTO_CHECK_UPDATE = "auto_check_update";
     private static final String KEY_FLOATING_BAR = "container_floating_bar";
-    private static final String KEY_FILL_SCREEN = "fill_screen";
     private static final String KEY_SHOW_SYSTEM_TOOLS = "show_system_tools";
     private static final String KEY_THEME_MODE = "theme_mode";
     private static final String KEY_PINNED_APPS = "launcher_pinned_apps";
@@ -288,14 +287,6 @@ public final class ContainerSettings {
 
     static void setFloatingBarEnabled(Context c, boolean enabled) {
         prefs(c).edit().putBoolean(KEY_FLOATING_BAR, enabled).apply();
-    }
-
-    static boolean isFillScreenEnabled(Context c) {
-        return prefs(c).getBoolean(KEY_FILL_SCREEN, true);
-    }
-
-    static void setFillScreenEnabled(Context c, boolean enabled) {
-        prefs(c).edit().putBoolean(KEY_FILL_SCREEN, enabled).apply();
     }
 
     static boolean isShowSystemToolsEnabled(Context c) {

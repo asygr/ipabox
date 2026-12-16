@@ -173,6 +173,99 @@ final class ContainerFiles {
         return dcim.isDirectory() && safePath(dcim, mobileRoot(c)) ? dcim : null;
     }
 
+    static File ensurePhotoInboxDir(Context c) {
+        File dir = new File(mobileRoot(c), "Media/IpaBoxPhotoInbox");
+        if (!safePath(dir, mobileRoot(c))) return null;
+        if (!dir.exists()) {
+            dir.mkdirs();
+            setContainerPerms(dir, true);
+        }
+        return dir.isDirectory() ? dir : null;
+    }
+
+    static boolean isImportablePhotoMedia(String name, String mime) {
+        if (mime != null && (mime.startsWith("image/") || mime.startsWith("video/"))) {
+            return true;
+        }
+        if (name == null) return false;
+        int dot = name.lastIndexOf('.');
+        if (dot <= 0 || dot + 1 >= name.length()) return false;
+        String ext = name.substring(dot + 1).toLowerCase(Locale.ROOT);
+        switch (ext) {
+            case "jpg":
+            case "jpeg":
+            case "png":
+            case "heic":
+            case "heif":
+            case "gif":
+            case "webp":
+            case "bmp":
+            case "tif":
+            case "tiff":
+            case "dng":
+            case "avif":
+            case "mp4":
+            case "mov":
+            case "m4v":
+            case "3gp":
+            case "mkv":
+            case "avi":
+            case "webm":
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    static boolean isImportablePhotoMedia(Context c, Uri uri) {
+        if (c == null || uri == null) return false;
+        ContentResolver cr = c.getContentResolver();
+        String mime = null;
+        try {
+            mime = cr.getType(uri);
+        } catch (RuntimeException ignored) { }
+        String name = queryDisplayName(cr, uri);
+        return isImportablePhotoMedia(name, mime);
+    }
+
+    static File stagePhotoFromUri(Context c, Uri srcUri) throws IOException {
+        File inbox = ensurePhotoInboxDir(c);
+        if (inbox == null) throw new IOException("Photo inbox directory unavailable");
+        return importFromUri(c, srcUri, inbox);
+    }
+
+    static File stagePhotoFromFile(Context c, File srcFile) throws IOException {
+        requireRuntime(c);
+        if (srcFile == null || !srcFile.isFile() || Files.isSymbolicLink(srcFile.toPath())
+                || !isInside(srcFile, mobileRoot(c))) {
+            throw new IOException("Invalid source file");
+        }
+        File inbox = ensurePhotoInboxDir(c);
+        if (inbox == null) throw new IOException("Photo inbox directory unavailable");
+        String cleanName = sanitizeName(srcFile.getName());
+        if (cleanName == null) cleanName = "photo";
+        File part = File.createTempFile(".ipabox-import.", ".part", inbox);
+        try {
+            try (InputStream in = new FileInputStream(srcFile);
+                 OutputStream out = new FileOutputStream(part)) {
+                copyStream(in, out);
+            }
+            setContainerPerms(part, false);
+            requireRuntime(c);
+            byte[] source = ImportCommit.path(part);
+            while (true) {
+                File dest = uniqueFile(inbox, cleanName);
+                int error = ImportCommit.renameNoReplace(source, ImportCommit.path(dest));
+                if (error == 0) return dest;
+                if (error != android.system.OsConstants.EEXIST) {
+                    throw new IOException("Cannot stage photo: " + android.system.Os.strerror(error));
+                }
+            }
+        } finally {
+            Files.deleteIfExists(part.toPath());
+        }
+    }
+
     static File findAppDocumentsDir(Context c, String bundleId) {
         File dataDir = AppRegistry.findDataContainer(c, bundleId);
         if (dataDir == null || !dataDir.isDirectory()) return null;

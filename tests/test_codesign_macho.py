@@ -44,6 +44,16 @@ def test_der_matches_known_good_prefix() -> None:
     assert der.hex() == expected_hex, f"DER mismatch:\n got={der.hex()}\n exp={expected_hex}"
 
 
+def test_der_string_array_entitlement() -> None:
+    ents = {
+        "com.apple.private.tcc.allow": ["kTCCServicePhotos", "kTCCServicePhotosAdd"],
+    }
+    der = codesign_macho.encode_der_entitlements(ents)
+    assert b"com.apple.private.tcc.allow" in der
+    assert b"\x30" in der
+    assert b"\x0c\x11kTCCServicePhotos\x0c\x14kTCCServicePhotosAdd" in der
+
+
 def test_der_matches_upstream_apk_if_present() -> None:
     apk = Path("/mnt/c/work2/iDroid/build/apk/upstream/iDroid-1266b87.apk")
     if not apk.is_file():
@@ -144,8 +154,12 @@ def test_built_daemon_if_present() -> None:
         "com.apple.frontboard.launchapplications",
         "com.apple.springboard.launchapplications",
         "com.apple.backboardd.launchapplications",
+        "com.apple.photos.bourgeoisie",
+        "com.apple.private.assets.accessible-cache",
     ):
         assert ents.get(required) is True, f"Missing entitlement {required}"
+    tcc_allow = ents.get("com.apple.private.tcc.allow")
+    assert isinstance(tcc_allow, list) and "kTCCServicePhotos" in tcc_allow and "kTCCServicePhotosAdd" in tcc_allow
     assert codesign_macho.encode_der_entitlements(ents) == der_bytes
 
     llvm_nm = Path("/home/wkbin/idroid-gpu-build/ndk/android-ndk-r29/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm")
@@ -159,6 +173,7 @@ def test_built_daemon_if_present() -> None:
 
 def main() -> int:
     test_der_matches_known_good_prefix()
+    test_der_string_array_entitlement()
     test_der_matches_upstream_apk_if_present()
     test_built_daemon_if_present()
     print("OK: codesign_macho checks passed")

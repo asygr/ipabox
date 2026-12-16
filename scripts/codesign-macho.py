@@ -59,6 +59,13 @@ def encode_der_entitlements(entitlements: dict) -> bytes:
             v_der = _der_tlv(0x01, b"\xff" if val else b"\x00")
         elif isinstance(val, str):
             v_der = _der_tlv(0x0C, val.encode("utf-8"))
+        elif isinstance(val, list):
+            arr = bytearray()
+            for item in val:
+                if not isinstance(item, str):
+                    raise ValueError(f"Unsupported entitlement array item for {key}: {type(item)}")
+                arr.extend(_der_tlv(0x0C, item.encode("utf-8")))
+            v_der = _der_tlv(0x30, bytes(arr))
         else:
             raise ValueError(f"Unsupported entitlement value type for {key}: {type(val)}")
         items.extend(_der_tlv(0x30, k_der + v_der))

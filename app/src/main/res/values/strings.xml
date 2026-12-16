@@ -278,8 +278,6 @@
     <string name="btn_view_progress">View Progress</string>
     <string name="settings_floating_bar">In-app floating control bar</string>
     <string name="settings_floating_bar_detail">Show a draggable right-edge handle inside iOS apps with live FPS, quick exit, and open-app switching</string>
-    <string name="settings_fill_screen">Fill screen</string>
-    <string name="settings_fill_screen_detail">Stretch slightly to match tall phone screens and remove top/bottom black bars (turn off for exact 19.5:9 aspect ratio)</string>
     <string name="overlay_home">Home</string>
     <string name="overlay_stop">Stop</string>
     <string name="overlay_closed_app">Closed %1$s</string>
@@ -411,6 +409,18 @@
     <string name="files_folder_name_hint">Folder name</string>
     <string name="files_rename_hint">New name</string>
     <string name="files_action_failed">Operation failed: %1$s</string>
+    <string name="files_import_photos_title">Import Photos / Videos to iOS Photos</string>
+    <string name="files_import_photos_detail">Pick images or videos from Android and register them into iOS Photos.app</string>
+    <string name="files_import_to_photos_action">Save to iOS Photos</string>
+    <string name="files_photos_imported_count">Imported %1$d item(s) into iOS Photos.</string>
+    <string name="files_photos_queued_count">Queued %1$d item(s) for iOS Photos. They will import automatically when the container starts.</string>
+    <string name="files_photos_import_failed">iOS Photos import failed: %1$s</string>
+    <string name="files_selected_count">%1$d selected</string>
+    <string name="files_select_all">Select all</string>
+    <string name="files_deselect_all">Clear selection</string>
+    <string name="files_batch_delete_confirm">Delete %1$d selected item(s)? Folders will be removed recursively.</string>
+    <string name="files_batch_deleted_count">Deleted %1$d item(s).</string>
+    <string name="files_batch_exported_count">Exported %1$d file(s) to Download/IpaBox.</string>
     <string name="files_saf_tip">Tip: Android Files, MT Manager, and compatible file browsers can also access &quot;IpaBox&quot; directly in their storage sidebar.</string>
     <string name="search_apps_hint">Search apps</string>
     <string name="search_apps_empty">No matching apps</string>
@@ -439,8 +449,6 @@
     <string name="settings_summary_update_auto">v%1$s · Auto-check on</string>
     <string name="settings_summary_update_manual">v%1$s · Manual check</string>
     <string name="settings_summary_about">Version %1$s · GPL-3.0-or-later</string>
-    <string name="settings_summary_fill_on">Fill screen</string>
-    <string name="settings_summary_fill_off">Native ratio</string>
     <string name="settings_summary_bar_on">Floating bar on</string>
     <string name="settings_summary_keepalive_on">Keep-alive on</string>
     <string name="settings_summary_keepalive_off">Keep-alive off</string>
@@ -463,7 +471,6 @@
     <string name="app_prefs_orient">Orientation</string>
     <string name="app_prefs_orient_portrait">Portrait</string>
     <string name="app_prefs_orient_landscape">Landscape</string>
-    <string name="app_prefs_fill_screen">Fill screen</string>
     <string name="app_prefs_floating_bar">Floating bar</string>
     <string name="app_prefs_follow">Default</string>
     <string name="app_prefs_on">On</string>
@@ -502,6 +509,7 @@
     <string name="settings_summary_refresh_30">30 Hz</string>
     <string name="phone_zoom">Display zoom</string>
     <string name="phone_points">%1$d pt</string>
+    <string name="phone_points_native">this screen\'s native resolution at 3×, nothing scaled</string>
     <string name="phone_quality">Render quality</string>
     <string name="phone_quality_2x">Saver (2x)</string>
     <string name="phone_quality_3x">Sharp (3x)</string>

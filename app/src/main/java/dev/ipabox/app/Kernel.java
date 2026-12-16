@@ -119,6 +119,7 @@ final class Kernel {
         ExitReport.finish();
         NetworkLink.start(c, home(c));
         AndroidFolder.start(c);
+        WifiLink.start(c);
         boolean daemonUpdateNeeded = GuestFiles.needsDaemonUpdate(c, new File(home(c), "root"));
         if (!safe && !daemonUpdateNeeded && isHealthy(c)) {
             if (video == null) video = VideoDecoderLink.reattach(home(c));
@@ -130,7 +131,6 @@ final class Kernel {
         BootStats boot = new BootStats(android.os.SystemClock.elapsedRealtime(), DisplayLink.frames());
         stats = boot;
         BatteryLink.start(c);
-        WifiLink.start(c);
         File home = home(c);
         List<String> extra = safe ? java.util.Collections.emptyList() : lines(new File(home, "ikernel.args"));
         List<String> decoders = takeDecoderOptions(extra);

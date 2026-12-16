@@ -77,7 +77,12 @@ final class DisplayLink {
     }
 
     static synchronized void frameRate(PanelView view, float hz) {
-        if (view == owner) setFrameRate(hz);
+        frameRate(view, hz, false);
+    }
+
+    /** As above, or forces a fresh transaction when `force` is true (e.g. actual rate dropped). */
+    static synchronized void frameRate(PanelView view, float hz, boolean force) {
+        if (LOADED && view == owner) setFrameRate(hz, force);
     }
 
     /** Renewed as the finger moves. Only wait for a commit when guest and display clocks match. */
@@ -98,7 +103,7 @@ final class DisplayLink {
 
     private static native void setPacing(long periodNanos, long durationNanos, boolean drag);
     private static native void setSurface(Surface surface, SurfaceControl parent);
-    private static native void setFrameRate(float hz);
+    private static native void setFrameRate(float hz, boolean force);
     private static native void setAlpha(float alpha);
     private static native long frameCount();
     private static native long frameSizeNative();

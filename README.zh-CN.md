@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) | [English](README.md)
 
-> **最新版本**：[`v0.15.0`](https://github.com/wkbin/IpaBox/releases/latest) · **交流 QQ 群**：`1078522768` · **开源协议**：`GPL-3.0-or-later`
+> **最新版本**：[`v0.16.0`](https://github.com/wkbin/IpaBox/releases/latest) · **交流 QQ 群**：`1078522768` · **开源协议**：`GPL-3.0-or-later`
 
 **IpaBox** 是一个以应用为中心的 Android（`arm64-v8a`）iOS `.ipa` 容器，支持在原生 Material 3 启动器或 Android 桌面快捷方式中直接导入、管理和启动未加密（已砸壳）的 iOS 应用。
 

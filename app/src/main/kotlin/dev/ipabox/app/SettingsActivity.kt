@@ -258,7 +258,6 @@ private fun SettingsScreen(
     var micEnabled by remember { mutableStateOf(MicLink.enabled(context)) }
     var showMicDeniedDialog by remember { mutableStateOf(false) }
     var floatingBar by remember { mutableStateOf(ContainerSettings.isFloatingBarEnabled(context)) }
-    var fillScreen by remember { mutableStateOf(ContainerSettings.isFillScreenEnabled(context)) }
     var displayPoints by remember { mutableStateOf(ContainerSettings.getDisplayPoints(context)) }
     var showDisplayZoomDialog by remember { mutableStateOf(false) }
     var displayScale by remember { mutableStateOf(ContainerSettings.getDisplayScale(context)) }
@@ -460,7 +459,6 @@ private fun SettingsScreen(
                         }
                         val appearanceSummary = buildList {
                             add(themeLabel)
-                            add(stringResource(if (fillScreen) R.string.settings_summary_fill_on else R.string.settings_summary_fill_off))
                             if (floatingBar) add(stringResource(R.string.settings_summary_bar_on))
                         }.joinToString(" · ")
 
@@ -701,16 +699,6 @@ private fun SettingsScreen(
                             )
                             HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
                             SettingsSwitchRow(
-                                title = stringResource(R.string.settings_fill_screen),
-                                detail = stringResource(R.string.settings_fill_screen_detail),
-                                checked = fillScreen,
-                                onCheckedChange = {
-                                    fillScreen = it
-                                    ContainerSettings.setFillScreenEnabled(context, it)
-                                },
-                            )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                            SettingsSwitchRow(
                                 title = stringResource(R.string.settings_floating_bar),
                                 detail = stringResource(R.string.settings_floating_bar_detail),
                                 checked = floatingBar,
@@ -720,12 +708,18 @@ private fun SettingsScreen(
                                 },
                             )
                             HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                            val previewDisplay = remember(displayPoints, displayScale, fillScreen) {
+                            val previewDisplay = remember(displayPoints, displayScale) {
                                 PhoneDisplay.preview(context, displayPoints, displayScale)
+                            }
+                            val pointsLabelBase = stringResource(R.string.phone_points, displayPoints)
+                            val pointsDetail = if (PhoneDisplay.preview(context, displayPoints, 3).nativeFit()) {
+                                "$pointsLabelBase · ${stringResource(R.string.phone_points_native)}"
+                            } else {
+                                pointsLabelBase
                             }
                             SettingsClickRow(
                                 title = stringResource(R.string.phone_zoom),
-                                detail = stringResource(R.string.phone_points, displayPoints) + " · " + stringResource(R.string.phone_next_boot),
+                                detail = "$pointsDetail · ${stringResource(R.string.phone_next_boot)}",
                                 onClick = { showDisplayZoomDialog = true },
                             )
                             HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
@@ -1694,8 +1688,14 @@ private fun SettingsScreen(
                         ) {
                             RadioButton(selected = displayPoints == pts, onClick = null)
                             Spacer(modifier = Modifier.width(8.dp))
+                            val optionBase = stringResource(R.string.phone_points, pts)
+                            val optionLabel = if (PhoneDisplay.preview(context, pts, 3).nativeFit()) {
+                                "$optionBase · ${stringResource(R.string.phone_points_native)}"
+                            } else {
+                                optionBase
+                            }
                             Text(
-                                text = stringResource(R.string.phone_points, pts),
+                                text = optionLabel,
                                 style = MaterialTheme.typography.bodyLarge,
                             )
                         }

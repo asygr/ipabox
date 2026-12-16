@@ -866,13 +866,15 @@ JNIEXPORT void JNICALL Java_dev_ipabox_app_DisplayLink_setPacing(JNIEnv* env, jc
   if (g_on_commit) pace(period_ns, duration_ns, drag);
 }
 
-JNIEXPORT void JNICALL Java_dev_ipabox_app_DisplayLink_setFrameRate(JNIEnv* env, jclass cls, jfloat hz) {
+JNIEXPORT void JNICALL Java_dev_ipabox_app_DisplayLink_setFrameRate(JNIEnv* env, jclass cls, jfloat hz,
+                                                                      jboolean force) {
   (void)env;
   (void)cls;
   pthread_mutex_lock(&g_lock);
   g_rate = hz;
   // Listener thread applies updated target before reporting work duration.
   if (hz > 10.0f) g_hint_target_ns = (int64_t)(1000000000.0 / hz);
+  if (force) g_rate_set = -1.0f;
   float target = (g_rate_active && g_shown) ? g_rate : 0.0f;
   if (g_layer && target != g_rate_set) {
     ASurfaceTransaction* t = ASurfaceTransaction_create();

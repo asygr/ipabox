@@ -278,8 +278,6 @@
     <string name="btn_view_progress">查看进度</string>
     <string name="settings_floating_bar">容器内悬浮控制条</string>
     <string name="settings_floating_bar_detail">在运行 iOS 应用时右侧显示可拖动拉手，支持实时 FPS、一键切换已打开应用与快速退出</string>
-    <string name="settings_fill_screen">全屏铺满画面</string>
-    <string name="settings_fill_screen_detail">自动适配手机屏幕比例以消除上下黑边（关闭则严格按 iPhone 19.5:9 原比例显示）</string>
     <string name="overlay_home">主页</string>
     <string name="overlay_stop">停止</string>
     <string name="overlay_closed_app">已关闭 %1$s</string>
@@ -411,6 +409,18 @@
     <string name="files_folder_name_hint">文件夹名称</string>
     <string name="files_rename_hint">新名称</string>
     <string name="files_action_failed">操作失败：%1$s</string>
+    <string name="files_import_photos_title">导入照片 / 视频到 iOS 照片库</string>
+    <string name="files_import_photos_detail">从安卓选择图片或视频，自动注册入库到 iOS「照片」应用</string>
+    <string name="files_import_to_photos_action">导入到 iOS 照片库</string>
+    <string name="files_photos_imported_count">已导入 %1$d 项到 iOS「照片」应用。</string>
+    <string name="files_photos_queued_count">已加入 iOS 照片库导入队列（%1$d 项），启动容器后将自动入库到「照片」。</string>
+    <string name="files_photos_import_failed">导入 iOS 照片库失败：%1$s</string>
+    <string name="files_selected_count">已选 %1$d 项</string>
+    <string name="files_select_all">全选</string>
+    <string name="files_deselect_all">取消全选</string>
+    <string name="files_batch_delete_confirm">确定删除已选的 %1$d 项吗？文件夹将连同内部文件一并删除。</string>
+    <string name="files_batch_deleted_count">已删除 %1$d 项。</string>
+    <string name="files_batch_exported_count">已导出 %1$d 个文件到 Download/IpaBox。</string>
     <string name="files_saf_tip">提示：安卓系统「文件」、MT 管理器等支持 SAF 的文件管理器，也可以在侧栏直接打开「IpaBox」读写容器目录。</string>
     <string name="search_apps_hint">搜索应用</string>
     <string name="search_apps_empty">未找到匹配的应用</string>
@@ -439,8 +449,6 @@
     <string name="settings_summary_update_auto">当前 v%1$s · 自动检查已开启</string>
     <string name="settings_summary_update_manual">当前 v%1$s · 手动检查</string>
     <string name="settings_summary_about">版本 %1$s · GPL-3.0-or-later</string>
-    <string name="settings_summary_fill_on">全屏铺满</string>
-    <string name="settings_summary_fill_off">原比例</string>
     <string name="settings_summary_bar_on">悬浮条开</string>
     <string name="settings_summary_keepalive_on">保活开</string>
     <string name="settings_summary_keepalive_off">保活关</string>
@@ -463,7 +471,6 @@
     <string name="app_prefs_orient">屏幕方向</string>
     <string name="app_prefs_orient_portrait">竖屏</string>
     <string name="app_prefs_orient_landscape">横屏</string>
-    <string name="app_prefs_fill_screen">铺满屏幕</string>
     <string name="app_prefs_floating_bar">边缘悬浮条</string>
     <string name="app_prefs_follow">跟随全局</string>
     <string name="app_prefs_on">开启</string>
@@ -502,6 +509,7 @@
     <string name="settings_summary_refresh_30">30 Hz</string>
     <string name="phone_zoom">屏幕缩放</string>
     <string name="phone_points">%1$d pt</string>
+    <string name="phone_points_native">本机 3× 原生分辨率，无缩放</string>
     <string name="phone_quality">渲染画质</string>
     <string name="phone_quality_2x">省电 (2x)</string>
     <string name="phone_quality_3x">清晰 (3x)</string>

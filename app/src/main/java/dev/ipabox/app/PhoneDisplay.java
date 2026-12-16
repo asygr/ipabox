@@ -18,7 +18,9 @@ import java.util.regex.Pattern;
  */
 final class PhoneDisplay {
     static final int AUTO = -1;
-    static final int[] WIDTHS = {320, 346, 390, 406, 460, 520};
+    // 360 pt at 3x is 1080 pixels wide: on 1080 x 2340 phones, it matches the panel's own pixels.
+    static final int[] WIDTHS = {320, 346, 360, 390, 406, 460, 520};
+    private final int shortSide, longSide;
     final int points, quality, scale, heightPoints, width, height;
 
     PhoneDisplay(int requested, int quality) {
@@ -42,6 +44,8 @@ final class PhoneDisplay {
         float ratio = shortSide > 0 ? (float) longSide / shortSide : 0f;
         if (ratio < 844f / 390f || ratio > 21f / 9f) ratio = 844f / 390f;
         int hp = 2 * Math.round(valid * ratio / 2f);
+        this.shortSide = shortSide;
+        this.longSide = longSide;
         points = valid;
         this.quality = quality == AUTO || quality == 2 ? quality : 3;
         scale = this.quality == AUTO ? (saving ? 2 : 3) : this.quality;
@@ -51,6 +55,8 @@ final class PhoneDisplay {
     }
 
     private PhoneDisplay(int points, int scale, int heightPoints) {
+        this.shortSide = 0;
+        this.longSide = 0;
         this.points = points;
         this.quality = scale;
         this.scale = scale;
@@ -81,11 +87,8 @@ final class PhoneDisplay {
     static PhoneDisplay preview(Context c, int points, int quality) {
         PowerManager pm = c.getSystemService(PowerManager.class);
         boolean saving = pm != null && pm.isPowerSaveMode();
-        if (ContainerSettings.isFillScreenEnabled(c)) {
-            DisplayMetrics dm = screenMetrics(c);
-            return new PhoneDisplay(points, quality, saving, dm.widthPixels, dm.heightPixels);
-        }
-        return new PhoneDisplay(points, quality, saving, 0, 0);
+        DisplayMetrics dm = screenMetrics(c);
+        return new PhoneDisplay(points, quality, saving, dm.widthPixels, dm.heightPixels);
     }
 
     static float snapToHostRim(float y, int hostHeight, float top, float bottom, float band) {
@@ -133,5 +136,9 @@ final class PhoneDisplay {
     }
 
     boolean standard() { return width == 1170 && height == 2532; }
+
+    /** Whether the iPhone's pixels are exactly the host panel's, in portrait. */
+    boolean nativeFit() { return shortSide > 0 && width == shortSide && height == longSide; }
+
     String mode() { return width + "x" + height; }
 }

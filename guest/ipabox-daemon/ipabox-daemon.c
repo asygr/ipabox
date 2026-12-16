@@ -153,12 +153,15 @@ extern void* NSClassFromString(void* aClassName);
 
 static const char kInboxPath[] = "/private/var/mobile/Media/iDroidInbox";
 static const char kInboxWake[] = "/private/var/mobile/Media/iDroidInbox/.wake";
+static const char kPhotoInboxPath[] = "/private/var/mobile/Media/IpaBoxPhotoInbox";
 static const char kControlDir[] = "/private/var/mobile/Media/IpaBoxControl";
 static const char kControlWake[] = "/private/var/mobile/Media/IpaBoxControl/.wake";
 static const char kLastLaunchPath[] = "/private/var/mobile/Media/IpaBoxControl/.last-launch";
 static const char kLastLaunchPart[] = "/private/var/mobile/Media/IpaBoxControl/.last-launch.part";
 static const char kForegroundPath[] = "/private/var/mobile/Media/IpaBoxControl/.foreground";
 static const char kForegroundPart[] = "/private/var/mobile/Media/IpaBoxControl/.foreground.part";
+static const char kPhotoResultPath[] = "/private/var/mobile/Media/IpaBoxControl/.photo-import";
+static const char kPhotoResultPart[] = "/private/var/mobile/Media/IpaBoxControl/.photo-import.part";
 static const char kHomeDir[] = "/private/var/idroid";
 static const char kHomeReady[] = "/private/var/idroid/home-ready";
 static const char kHomeReadyPart[] = "/private/var/idroid/home-ready.part";
@@ -185,6 +188,9 @@ static volatile int g_known_lock = 0;
 static char g_known_bundles[32][128];
 static unsigned int g_known_cursor = 0;
 static void* g_fbs_monitor = NULL;
+static void* g_photo_queue = NULL;
+static void* g_photo_pending_url = NULL;
+static int g_photo_pending_is_video = 0;
 
 struct watch_ctx {
   uint32_t gen;
@@ -1310,6 +1316,168 @@ static bool parse_control_text(const char* raw, char* verb_out, size_t verb_cap,
   return verb_out[0] != '\0' && bid_out[0] != '\0';
 }
 
+static bool has_suffix_ci(const char* name, const char* suffix) {
+  if (!name || !suffix) return false;
+  size_t nlen = strlen(name);
+  size_t slen = strlen(suffix);
+  if (nlen < slen) return false;
+  const char* a = name + (nlen - slen);
+  for (size_t i = 0; i < slen; ++i) {
+    char ca = a[i];
+    char cb = suffix[i];
+    if (ca >= 'A' && ca <= 'Z') ca = (char)(ca + ('a' - 'A'));
+    if (cb >= 'A' && cb <= 'Z') cb = (char)(cb + ('a' - 'A'));
+    if (ca != cb) return false;
+  }
+  return true;
+}
+
+static bool is_video_filename(const char* name) {
+  static const char* const kVideoExts[] = {".mp4", ".mov", ".m4v", ".3gp", ".mkv", ".avi", ".webm"};
+  for (size_t i = 0; i < sizeof kVideoExts / sizeof kVideoExts[0]; ++i) {
+    if (has_suffix_ci(name, kVideoExts[i])) return true;
+  }
+  return false;
+}
+
+static void* load_photos_framework(void) {
+  static void* handle = NULL;
+  static int tried = 0;
+  if (!tried) {
+    handle = dlopen("/System/Library/Frameworks/Photos.framework/Photos", DARWIN_RTLD_NOW);
+    tried = 1;
+  }
+  return handle;
+}
+
+static void write_photo_result(const char* status, int ok_count, int fail_count, const char* detail) {
+  char line[512];
+  int n = snprintf(line, sizeof line, "%s %d %d %s\n", status, ok_count, fail_count,
+                   detail && detail[0] ? detail : "ok");
+  if (n <= 0) return;
+  if (n > (int)(sizeof line - 1)) n = (int)(sizeof line - 1);
+  int fd = open(kPhotoResultPart, DARWIN_O_WRONLY | DARWIN_O_CREAT | DARWIN_O_TRUNC | DARWIN_O_CLOEXEC,
+                0644);
+  if (fd >= 0) {
+    (void)write(fd, line, (size_t)n);
+    close(fd);
+    rename(kPhotoResultPart, kPhotoResultPath);
+  }
+}
+
+static void (^const kPhotoChangeBlock)(void) = ^(void) {
+  void* req_cls = cls_named("PHAssetChangeRequest");
+  if (!req_cls || !g_photo_pending_url) return;
+  if (g_photo_pending_is_video) {
+    msg1(req_cls, "creationRequestForAssetFromVideoAtFileURL:", g_photo_pending_url);
+  } else {
+    msg1(req_cls, "creationRequestForAssetFromImageAtFileURL:", g_photo_pending_url);
+  }
+};
+
+static bool import_single_photo_file(void* lib, const char* cpath, const char* name,
+                                     char* err_out, size_t err_cap) {
+  void* url_cls = cls_named("NSURL");
+  void* path_ns = ns_str(cpath);
+  void* url = url_cls && path_ns ? msg1(url_cls, "fileURLWithPath:", path_ns) : NULL;
+  if (!url) {
+    snprintf(err_out, err_cap, "invalid_file_url");
+    return false;
+  }
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    if (attempt > 0) usleep(1500000);
+    g_photo_pending_url = url;
+    g_photo_pending_is_video = is_video_filename(name) ? 1 : 0;
+    void* err = NULL;
+    unsigned char ok = ((unsigned char (*)(void*, void*, void (^)(void), void**))objc_msgSend)(
+        lib, sel("performChangesAndWait:error:"), kPhotoChangeBlock, &err);
+    g_photo_pending_url = NULL;
+    if (ok != 0) return true;
+    const char* desc = err ? ns_err_desc(err) : "performChanges_failed";
+    snprintf(err_out, err_cap, "%s", desc ? desc : "performChanges_failed");
+  }
+  return false;
+}
+
+static void photo_inbox_work(void* ctx) {
+  (void)ctx;
+  void* pool = objc_autoreleasePoolPush();
+  void* fm = msg0(cls_named("NSFileManager"), "defaultManager");
+  void* names = fm ? msg2(fm, "contentsOfDirectoryAtPath:error:", ns_str(kPhotoInboxPath), NULL) : NULL;
+  void* sorted = names ? msg1(names, "sortedArrayUsingSelector:", sel("compare:")) : NULL;
+  uintptr_t count = sorted ? msg_uint0(sorted, "count") : 0;
+
+  uintptr_t queued = 0;
+  for (uintptr_t i = 0; i < count; ++i) {
+    void* name_ns = msg_at(sorted, i);
+    const char* name = ns_utf8(name_ns);
+    if (name && name[0] != '.' && !msg_bool1(name_ns, "hasSuffix:", ns_str(".part"))) {
+      queued++;
+    }
+  }
+  if (queued == 0) {
+    objc_autoreleasePoolPop(pool);
+    return;
+  }
+
+  for (int i = 0; i < 600 && !g_home_ready && access(kHomeReady, DARWIN_F_OK) != 0; ++i) {
+    usleep(100000);
+  }
+
+  load_photos_framework();
+  void* lib_cls = cls_named("PHPhotoLibrary");
+  void* lib = lib_cls ? msg0(lib_cls, "sharedPhotoLibrary") : NULL;
+  if (!lib) {
+    log_msg("PHPhotoLibrary unavailable (%lu files pending)", (unsigned long)queued);
+    write_photo_result("FAIL", 0, (int)queued, "photos_framework_unavailable");
+    objc_autoreleasePoolPop(pool);
+    return;
+  }
+
+  int ok_count = 0;
+  int fail_count = 0;
+  char last_err[256];
+  last_err[0] = '\0';
+
+  for (uintptr_t i = 0; i < count; ++i) {
+    void* item_pool = objc_autoreleasePoolPush();
+    void* name_ns = msg_at(sorted, i);
+    const char* name = ns_utf8(name_ns);
+    if (name && name[0] != '.' && !msg_bool1(name_ns, "hasSuffix:", ns_str(".part"))) {
+      void* full_ns = msg1(ns_str(kPhotoInboxPath), "stringByAppendingPathComponent:", name_ns);
+      const char* cpath = ns_fs_path(full_ns);
+      if (cpath) {
+        char err_buf[256];
+        err_buf[0] = '\0';
+        if (import_single_photo_file(lib, cpath, name, err_buf, sizeof err_buf)) {
+          ok_count++;
+          log_msg("imported into iOS Photos: %s", name);
+        } else {
+          fail_count++;
+          snprintf(last_err, sizeof last_err, "%s", err_buf[0] ? err_buf : "import_failed");
+          log_msg("failed to import %s into iOS Photos: %s", name, last_err);
+        }
+        unlink(cpath);
+      }
+    }
+    objc_autoreleasePoolPop(item_pool);
+  }
+
+  write_photo_result(fail_count == 0 ? "OK" : "FAIL", ok_count, fail_count,
+                     fail_count == 0 ? "ok" : last_err);
+  objc_autoreleasePoolPop(pool);
+}
+
+static void schedule_photo_inbox_scan(void) {
+  if (!g_photo_queue) {
+    void* q = dispatch_queue_create("dev.ipabox.photo-import", NULL);
+    if (q && !__sync_bool_compare_and_swap(&g_photo_queue, NULL, q)) {
+      // Another thread initialized g_photo_queue first.
+    }
+  }
+  if (g_photo_queue) dispatch_async_f(g_photo_queue, NULL, photo_inbox_work);
+}
+
 static void scan_control(void) {
   void* pool = objc_autoreleasePoolPush();
   void* fm = msg0(cls_named("NSFileManager"), "defaultManager");
@@ -1354,6 +1522,8 @@ static void scan_control(void) {
           if (q) {
             dispatch_async_f(q, (void*)((bid[0] == '1') ? "lock" : "unlock"), set_orient_lock_work);
           }
+        } else if (strcmp(verb, "import_photos") == 0) {
+          schedule_photo_inbox_scan();
         }
       }
     }
@@ -1420,12 +1590,17 @@ int main(int argc, char** argv) {
   ((unsigned char (*)(void*, void*, void*, unsigned char, void*, void**))objc_msgSend)(
       fm, sel("createDirectoryAtPath:withIntermediateDirectories:attributes:error:"),
       ns_str(kControlDir), 1, NULL, NULL);
+  mkdir("/private/var/mobile", 0755);
+  mkdir("/private/var/mobile/Media", 0755);
+  mkdir(kPhotoInboxPath, 0777);
+  chmod(kPhotoInboxPath, 0777);
   int lfd = open(kDaemonLogPath, DARWIN_O_WRONLY | DARWIN_O_CREAT | DARWIN_O_TRUNC | DARWIN_O_CLOEXEC,
                  0644);
   if (lfd >= 0) close(lfd);
   log_msg("starting guest daemon");
 
   start_control_watcher();
+  schedule_photo_inbox_scan();
 
   int fd = open_wake_fifo(kInboxWake);
   for (;;) {

@@ -6,7 +6,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 /**
- * Per-app runtime overrides (orientation, fill-screen, floating bar) stored independently
+ * Per-app runtime overrides (orientation, floating bar) stored independently
  * by iOS bundle ID, falling back to container defaults when set to FOLLOW.
  */
 final class AppPrefs {
@@ -18,7 +18,6 @@ final class AppPrefs {
 
     private static final String PREFS = "ipabox_app_prefs";
     private static final String P_ORIENT = "orient:";
-    private static final String P_FILL = "fill:";
     private static final String P_FLOAT = "float:";
 
     private AppPrefs() { }
@@ -41,20 +40,6 @@ final class AppPrefs {
         ed.apply();
     }
 
-    static int getFillScreen(Context c, String bundleId) {
-        if (bundleId == null || bundleId.isEmpty()) return FOLLOW;
-        int v = prefs(c).getInt(P_FILL + bundleId, FOLLOW);
-        return (v >= FOLLOW && v <= TOGGLE_OFF) ? v : FOLLOW;
-    }
-
-    static void setFillScreen(Context c, String bundleId, int mode) {
-        if (bundleId == null || bundleId.isEmpty()) return;
-        SharedPreferences.Editor ed = prefs(c).edit();
-        if (mode == FOLLOW) ed.remove(P_FILL + bundleId);
-        else ed.putInt(P_FILL + bundleId, mode);
-        ed.apply();
-    }
-
     static int getFloatingBar(Context c, String bundleId) {
         if (bundleId == null || bundleId.isEmpty()) return FOLLOW;
         int v = prefs(c).getInt(P_FLOAT + bundleId, FOLLOW);
@@ -69,13 +54,6 @@ final class AppPrefs {
         ed.apply();
     }
 
-    static boolean resolveFillScreen(Context c, String bundleId) {
-        int m = getFillScreen(c, bundleId);
-        if (m == TOGGLE_ON) return true;
-        if (m == TOGGLE_OFF) return false;
-        return ContainerSettings.isFillScreenEnabled(c);
-    }
-
     static boolean resolveFloatingBar(Context c, String bundleId) {
         int m = getFloatingBar(c, bundleId);
         if (m == TOGGLE_ON) return true;
@@ -85,7 +63,6 @@ final class AppPrefs {
 
     static boolean hasAnyOverride(Context c, String bundleId) {
         return getOrientation(c, bundleId) != FOLLOW
-                || getFillScreen(c, bundleId) != FOLLOW
                 || getFloatingBar(c, bundleId) != FOLLOW;
     }
 
@@ -93,7 +70,6 @@ final class AppPrefs {
         if (bundleId == null || bundleId.isEmpty()) return;
         prefs(c).edit()
                 .remove(P_ORIENT + bundleId)
-                .remove(P_FILL + bundleId)
                 .remove(P_FLOAT + bundleId)
                 .apply();
     }

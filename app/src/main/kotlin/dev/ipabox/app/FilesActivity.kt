@@ -5,6 +5,7 @@ package dev.ipabox.app
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.text.format.DateFormat
 import android.widget.Toast
@@ -14,6 +15,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
@@ -43,14 +48,17 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.SaveAlt
+import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -154,12 +162,29 @@ private fun FilesScreen(
     var busy by remember { mutableStateOf(false) }
 
     var selectedEntry by remember { mutableStateOf<ContainerFiles.Entry?>(null) }
+    var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<ContainerFiles.Entry?>(null) }
     var deleteTarget by remember { mutableStateOf<ContainerFiles.Entry?>(null) }
     var savedDirectory by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingImportDir by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingExportFile by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val selectionMode = currentSpace != null && currentDir != null && selectedPaths.isNotEmpty()
+    val selectedEntries = remember(entries, selectedPaths) {
+        entries.filter { it.file.absolutePath in selectedPaths }
+    }
+    val allSelected = entries.isNotEmpty() && selectedEntries.size == entries.size
+
+    fun toggleSelection(entry: ContainerFiles.Entry) {
+        val path = entry.file.absolutePath
+        selectedPaths = if (path in selectedPaths) {
+            selectedPaths - path
+        } else {
+            selectedPaths + path
+        }
+    }
 
     fun currentDocId(space: ContainerFiles.Space, file: File): String {
         val base = "space/" + Uri.encode(space.id)
@@ -168,6 +193,7 @@ private fun FilesScreen(
     }
 
     fun showDirectory(space: ContainerFiles.Space, dir: File) {
+        selectedPaths = emptySet()
         savedDirectory = currentDocId(space, dir)
         currentSpace = space
         currentDir = dir
@@ -216,12 +242,21 @@ private fun FilesScreen(
         val dir = currentDir
         if (currentSpace != null && dir != null) {
             entriesLoading = true
-            entries = withContext(Dispatchers.IO) { ContainerFiles.listEntries(dir) }
+            val loaded = withContext(Dispatchers.IO) { ContainerFiles.listEntries(dir) }
+            entries = loaded
+            if (selectedPaths.isNotEmpty()) {
+                val live = loaded.mapTo(HashSet()) { it.file.absolutePath }
+                selectedPaths = selectedPaths.intersect(live)
+            }
             entriesLoading = false
         }
     }
 
     fun navigateUp() {
+        if (selectionMode) {
+            selectedPaths = emptySet()
+            return
+        }
         val space = currentSpace
         val dir = currentDir
         if (space == null || dir == null) {
@@ -293,6 +328,77 @@ private fun FilesScreen(
         }
     }
 
+    fun showPhotoImportFeedback(stagedCount: Int, daemonResult: String?) {
+        if (stagedCount <= 0) return
+        if (daemonResult == null) {
+            Toast.makeText(
+                context,
+                context.getString(R.string.files_photos_queued_count, stagedCount),
+                Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
+        val parts = daemonResult.trim().split(' ', limit = 4)
+        val status = parts.getOrNull(0)
+        val okN = parts.getOrNull(1)?.toIntOrNull() ?: stagedCount
+        val detail = parts.getOrNull(3) ?: daemonResult
+        if (status == "OK") {
+            Toast.makeText(
+                context,
+                context.getString(R.string.files_photos_imported_count, if (okN > 0) okN else stagedCount),
+                Toast.LENGTH_SHORT,
+            ).show()
+        } else {
+            Toast.makeText(
+                context,
+                context.getString(R.string.files_photos_import_failed, detail),
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
+    fun triggerPhotoImportFromInbox(stagedCount: Int): String? {
+        if (stagedCount <= 0) return null
+        ContainerBridge.requestPhotoImport(appContext)
+        if (Kernel.isRunning(appContext) && ContainerBridge.hasDirectLaunchDaemon(appContext)) {
+            return ContainerBridge.waitForPhotoImportResult(appContext, 12000L)
+        }
+        return null
+    }
+
+    val photoImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            val (okCount, failCount, daemonResult) = withContext(Dispatchers.IO) {
+                var ok = 0
+                var fail = 0
+                for (uri in uris) {
+                    try {
+                        ContainerFiles.stagePhotoFromUri(appContext, uri)
+                        ok++
+                    } catch (_: Exception) {
+                        fail++
+                    }
+                }
+                val res = triggerPhotoImportFromInbox(ok)
+                Triple(ok, fail, res)
+            }
+            busy = false
+            refreshTick++
+            showPhotoImportFeedback(okCount, daemonResult)
+            if (failCount > 0) {
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.files_import_failed),
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+    }
+
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
@@ -301,36 +407,50 @@ private fun FilesScreen(
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         busy = true
         scope.launch {
-            val (okCount, failCount) = withContext(Dispatchers.IO) {
+            val outcome = withContext(Dispatchers.IO) {
                 val doc = runCatching {
                     ContainerDocumentsProvider.resolveDoc(appContext, target)
                 }.getOrNull()
-                if (doc == null || doc.file?.isDirectory != true) return@withContext 0 to uris.size
+                if (doc == null || doc.file?.isDirectory != true) {
+                    return@withContext Triple(0 to 0, 0 to uris.size, null as String?)
+                }
                 val dir = doc.file
-                var ok = 0
+                val isDcim = doc.space?.id == "dcim"
+                var fileOk = 0
+                var photoOk = 0
                 var fail = 0
                 for (uri in uris) {
                     try {
-                        ContainerFiles.importFromUri(appContext, uri, dir)
-                        ok++
+                        if (isDcim && ContainerFiles.isImportablePhotoMedia(appContext, uri)) {
+                            ContainerFiles.stagePhotoFromUri(appContext, uri)
+                            photoOk++
+                        } else {
+                            ContainerFiles.importFromUri(appContext, uri, dir)
+                            fileOk++
+                        }
                     } catch (_: Exception) {
                         fail++
                     }
                 }
-                if (ok > 0) {
+                if (fileOk > 0) {
                     ContainerDocumentsProvider.notifyParentChanged(appContext, target)
                 }
-                ok to fail
+                val photoRes = triggerPhotoImportFromInbox(photoOk)
+                Triple(fileOk to photoOk, fail to 0, photoRes)
             }
+            val (fileOk, photoOk) = outcome.first
+            val failCount = outcome.second.first
+            val daemonResult = outcome.third
             busy = false
             refreshTick++
-            if (okCount > 0) {
+            if (fileOk > 0) {
                 Toast.makeText(
                     context,
-                    context.getString(R.string.files_imported_count, okCount),
+                    context.getString(R.string.files_imported_count, fileOk),
                     Toast.LENGTH_SHORT,
                 ).show()
             }
+            showPhotoImportFeedback(photoOk, daemonResult)
             if (failCount > 0) {
                 Toast.makeText(
                     context,
@@ -404,33 +524,166 @@ private fun FilesScreen(
         topBar = {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(onClick = { navigateUp() }) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = stringResource(R.string.back),
-                        )
-                    }
-                },
-                title = {
-                    Column {
-                        Text(
-                            text = topTitle,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (topSubtitle != null) {
-                            Text(
-                                text = topSubtitle,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                    if (selectionMode) {
+                        IconButton(onClick = { selectedPaths = emptySet() }) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = stringResource(R.string.cancel),
+                            )
+                        }
+                    } else {
+                        IconButton(onClick = { navigateUp() }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                contentDescription = stringResource(R.string.back),
                             )
                         }
                     }
                 },
+                title = {
+                    if (selectionMode) {
+                        Text(
+                            text = stringResource(R.string.files_selected_count, selectedEntries.size),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else {
+                        Column {
+                            Text(
+                                text = topTitle,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (topSubtitle != null) {
+                                Text(
+                                    text = topSubtitle,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                },
                 actions = {
-                    if (currentSpace != null && currentDir != null) {
+                    if (selectionMode) {
+                        IconButton(
+                            onClick = {
+                                selectedPaths = if (allSelected) {
+                                    emptySet()
+                                } else {
+                                    entries.mapTo(LinkedHashSet()) { it.file.absolutePath }
+                                }
+                            },
+                            enabled = !busy,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.SelectAll,
+                                contentDescription = stringResource(
+                                    if (allSelected) R.string.files_deselect_all else R.string.files_select_all,
+                                ),
+                            )
+                        }
+                        val selectedMedia = selectedEntries.filter {
+                            !it.directory && ContainerFiles.isImportablePhotoMedia(it.name, it.mimeType)
+                        }
+                        if (selectedMedia.isNotEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    busy = true
+                                    scope.launch {
+                                        val (ok, fail, daemonResult) = withContext(Dispatchers.IO) {
+                                            var staged = 0
+                                            var failed = 0
+                                            for (item in selectedMedia) {
+                                                try {
+                                                    ContainerFiles.stagePhotoFromFile(appContext, item.file)
+                                                    staged++
+                                                } catch (_: Exception) {
+                                                    failed++
+                                                }
+                                            }
+                                            val res = triggerPhotoImportFromInbox(staged)
+                                            Triple(staged, failed, res)
+                                        }
+                                        busy = false
+                                        selectedPaths = emptySet()
+                                        refreshTick++
+                                        showPhotoImportFeedback(ok, daemonResult)
+                                        if (fail > 0) {
+                                            Toast.makeText(
+                                                context,
+                                                context.getString(R.string.files_import_failed),
+                                                Toast.LENGTH_LONG,
+                                            ).show()
+                                        }
+                                    }
+                                },
+                                enabled = !busy,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.PhotoLibrary,
+                                    contentDescription = stringResource(R.string.files_import_to_photos_action),
+                                )
+                            }
+                        }
+                        val selectedRegularFiles = selectedEntries.filter { !it.directory }
+                        if (Build.VERSION.SDK_INT >= 29 && selectedRegularFiles.isNotEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    busy = true
+                                    scope.launch {
+                                        val (exported, lastErr) = withContext(Dispatchers.IO) {
+                                            var count = 0
+                                            var err: String? = null
+                                            for (item in selectedRegularFiles) {
+                                                try {
+                                                    ContainerFiles.exportToDownloads(appContext, item.file)
+                                                    count++
+                                                } catch (e: Exception) {
+                                                    err = e.message ?: "error"
+                                                }
+                                            }
+                                            count to err
+                                        }
+                                        busy = false
+                                        selectedPaths = emptySet()
+                                        if (exported > 0) {
+                                            Toast.makeText(
+                                                context,
+                                                context.getString(R.string.files_batch_exported_count, exported),
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                        if (lastErr != null) {
+                                            Toast.makeText(
+                                                context,
+                                                context.getString(R.string.files_export_failed, lastErr),
+                                                Toast.LENGTH_LONG,
+                                            ).show()
+                                        }
+                                    }
+                                },
+                                enabled = !busy,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Download,
+                                    contentDescription = stringResource(R.string.files_export_downloads),
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { showBatchDeleteConfirm = true },
+                            enabled = !busy,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = stringResource(R.string.files_delete),
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    } else if (currentSpace != null && currentDir != null) {
                         IconButton(
                             onClick = { showNewFolderDialog = true },
                             enabled = !busy,
@@ -544,6 +797,53 @@ private fun FilesScreen(
                                         showDirectory(item.space, item.space.dir)
                                     },
                                 )
+                            }
+                        }
+
+                        item(key = "import_ios_photos") {
+                            Card(
+                                onClick = {
+                                    photoImportLauncher.launch(arrayOf("image/*", "video/*"))
+                                },
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                ),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.PhotoLibrary,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(28.dp),
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stringResource(R.string.files_import_photos_title),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.files_import_photos_detail),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
 
@@ -712,14 +1012,22 @@ private fun FilesScreen(
                 } else {
                     LazyColumn(modifier = Modifier.fillMaxSize()) {
                         items(entries, key = { it.file.absolutePath }) { entry ->
+                            val isSelected = entry.file.absolutePath in selectedPaths
                             EntryRow(
                                 entry = entry,
+                                selectionMode = selectionMode,
+                                selected = isSelected,
                                 onClick = {
-                                    if (entry.directory) {
+                                    if (selectionMode) {
+                                        toggleSelection(entry)
+                                    } else if (entry.directory) {
                                         showDirectory(space, entry.file)
                                     } else {
                                         selectedEntry = entry
                                     }
+                                },
+                                onLongClick = {
+                                    toggleSelection(entry)
                                 },
                                 onMore = { selectedEntry = entry },
                             )
@@ -840,6 +1148,47 @@ private fun FilesScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(stringResource(R.string.files_share))
                         }
+                        if (ContainerFiles.isImportablePhotoMedia(entry.name, entry.mimeType)) {
+                            FilledTonalButton(
+                                onClick = {
+                                    selectedEntry = null
+                                    busy = true
+                                    scope.launch {
+                                        val result = withContext(Dispatchers.IO) {
+                                            try {
+                                                ContainerFiles.stagePhotoFromFile(appContext, entry.file)
+                                                Result.success(triggerPhotoImportFromInbox(1))
+                                            } catch (e: Exception) {
+                                                Result.failure<String?>(e)
+                                            }
+                                        }
+                                        busy = false
+                                        refreshTick++
+                                        result.onSuccess { daemonResult ->
+                                            showPhotoImportFeedback(1, daemonResult)
+                                        }.onFailure { err ->
+                                            Toast.makeText(
+                                                context,
+                                                context.getString(
+                                                    R.string.files_photos_import_failed,
+                                                    err.message ?: "error",
+                                                ),
+                                                Toast.LENGTH_LONG,
+                                            ).show()
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.PhotoLibrary,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(stringResource(R.string.files_import_to_photos_action))
+                            }
+                        }
                     }
                     OutlinedButton(
                         onClick = {
@@ -880,6 +1229,79 @@ private fun FilesScreen(
             confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { selectedEntry = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (showBatchDeleteConfirm && selectedEntries.isNotEmpty()) {
+        val targets = selectedEntries
+        AlertDialog(
+            onDismissRequest = { showBatchDeleteConfirm = false },
+            title = { Text(stringResource(R.string.files_delete)) },
+            text = { Text(stringResource(R.string.files_batch_delete_confirm, targets.size)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val space = currentSpace
+                        val dir = currentDir
+                        showBatchDeleteConfirm = false
+                        if (space != null && dir != null) {
+                            busy = true
+                            scope.launch {
+                                val (deleted, lastErr) = withContext(Dispatchers.IO) {
+                                    var count = 0
+                                    var err: String? = null
+                                    try {
+                                        ContainerFiles.requireRuntime(appContext)
+                                        for (item in targets) {
+                                            try {
+                                                ContainerFiles.deleteEntry(item.file, space.dir)
+                                                count++
+                                            } catch (e: Exception) {
+                                                err = e.message ?: "error"
+                                            }
+                                        }
+                                    } catch (e: Exception) {
+                                        err = e.message ?: "error"
+                                    } finally {
+                                        ContainerDocumentsProvider.notifyParentChanged(
+                                            appContext,
+                                            currentDocId(space, dir),
+                                        )
+                                    }
+                                    count to err
+                                }
+                                busy = false
+                                selectedPaths = emptySet()
+                                refreshTick++
+                                if (deleted > 0) {
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(R.string.files_batch_deleted_count, deleted),
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                                if (lastErr != null) {
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(R.string.files_action_failed, lastErr),
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                ) {
+                    Text(stringResource(R.string.files_delete))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchDeleteConfirm = false }) {
                     Text(stringResource(R.string.cancel))
                 }
             },
@@ -1160,16 +1582,30 @@ private fun SpaceRowCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun EntryRow(
     entry: ContainerFiles.Entry,
+    selectionMode: Boolean,
+    selected: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
     onMore: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .background(
+                if (selected) {
+                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+                } else {
+                    MaterialTheme.colorScheme.surface
+                },
+            )
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
             .padding(start = 16.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -1200,12 +1636,19 @@ private fun EntryRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        IconButton(onClick = onMore) {
-            Icon(
-                imageVector = Icons.Outlined.MoreVert,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        if (selectionMode) {
+            Checkbox(
+                checked = selected,
+                onCheckedChange = { onClick() },
             )
+        } else {
+            IconButton(onClick = onMore) {
+                Icon(
+                    imageVector = Icons.Outlined.MoreVert,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

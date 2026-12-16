@@ -331,7 +331,9 @@ final class GpuHost {
                 "--system-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1",
                 "--system-env", "CA_DISABLE_DETACHED=1",
                 "--system-env", "RB_DISABLE_GPU=1",
-                "--system-env", "CA_DISABLE_COMPUTE_BLUR=1");
+                "--system-env", "CA_DISABLE_COMPUTE_BLUR=1",
+                "--system-env", "CA_DISABLE_COMPUTE_COPY_BASE_MIP=1",
+                "--system-env", "CA_DISABLE_COMPUTE_DOWNSAMPLE_BLUR=1");
         if (ContainerSettings.isDisableBackdropCompute(c)) {
             Collections.addAll(o, "--system-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
         }

@@ -94,6 +94,35 @@ final class ContainerBridge {
         return readSmallFile(new File(controlDir(c), ".foreground"));
     }
 
+    static void clearPhotoImportResult(Context c) {
+        File f = new File(controlDir(c), ".photo-import");
+        if (f.exists()) f.delete();
+    }
+
+    static boolean requestPhotoImport(Context c) {
+        clearPhotoImportResult(c);
+        return sendCommand(c, "import_photos 1\n");
+    }
+
+    static String readPhotoImportResult(Context c) {
+        return readSmallFile(new File(controlDir(c), ".photo-import"));
+    }
+
+    static String waitForPhotoImportResult(Context c, long timeoutMs) {
+        long deadline = System.currentTimeMillis() + Math.max(0L, timeoutMs);
+        while (System.currentTimeMillis() <= deadline) {
+            String res = readPhotoImportResult(c);
+            if (res != null && !res.isEmpty()) return res;
+            try {
+                Thread.sleep(150L);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        return readPhotoImportResult(c);
+    }
+
     private static String readSmallFile(File f) {
         if (!f.isFile() || f.length() == 0 || f.length() > 4096) return null;
         try (FileInputStream in = new FileInputStream(f)) {
