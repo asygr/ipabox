@@ -112,6 +112,10 @@ class SetupActivity : ComponentActivity() {
 
     private val currentStep = mutableStateOf(Step.WELCOME)
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLanguage.wrap(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()

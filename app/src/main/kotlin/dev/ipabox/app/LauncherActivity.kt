@@ -8,20 +8,38 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.icu.text.AlphabeticIndex
 import android.os.Build
 import android.os.Bundle
 import android.text.format.Formatter
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +50,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,11 +60,16 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.AddToHomeScreen
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.Brush
@@ -83,7 +107,7 @@ import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Podcasts
 import androidx.compose.material.icons.outlined.PowerSettingsNew
-import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
@@ -96,6 +120,7 @@ import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Watch
 import androidx.compose.ui.unit.Dp
 import androidx.compose.material3.AlertDialog
@@ -105,10 +130,13 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -120,6 +148,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -132,15 +161,29 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -156,6 +199,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.roundToInt
 
 /**
  * iOS app container manager built with Jetpack Compose Material 3:
@@ -164,6 +208,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 class LauncherActivity : ComponentActivity() {
     private val refreshSignal = mutableIntStateOf(0)
     private val pendingOtaUrl = mutableStateOf<String?>(null)
+    private var appliedLangGen = AppLanguage.generation
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLanguage.wrap(newBase))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -197,6 +246,13 @@ class LauncherActivity : ComponentActivity() {
                     onTriggerRefresh = { refreshSignal.intValue++ },
                 )
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (Build.VERSION.SDK_INT < 33 && appliedLangGen != AppLanguage.generation) {
+            recreate()
         }
     }
 
@@ -356,11 +412,46 @@ private data class LauncherSnapshot(
     val running: Boolean = false,
     val gpuEnabled: Boolean = true,
     val showSystemTools: Boolean = true,
+    val gridColumns: Int = ContainerSettings.GRID_COLUMNS_DEFAULT,
+    val hideAppLabels: Boolean = false,
     val userApps: List<AppRegistry.AppInfo> = emptyList(),
     val systemApps: List<AppRegistry.AppInfo> = emptyList(),
-    val pinnedApps: Set<String> = emptySet(),
-    val unpinnedUserApps: Set<String> = emptySet(),
+    val hiddenApps: Set<String> = emptySet(),
 )
+
+private val ALPHABET_INDEX_CHARS: List<Char> = ('A'..'Z').toList() + '#'
+
+private enum class TileSpotlight { NONE, MATCHED, DIMMED }
+
+private val zhAlphaIndex: AlphabeticIndex.ImmutableIndex<Any>? by lazy {
+    try {
+        AlphabeticIndex<Any>(Locale.SIMPLIFIED_CHINESE)
+            .addLabels(Locale.ENGLISH)
+            .buildImmutableIndex()
+    } catch (_: Throwable) {
+        null
+    }
+}
+
+private fun appIndexLetter(displayName: String): Char {
+    val trimmed = displayName.trim()
+    if (trimmed.isEmpty()) return '#'
+    val first = trimmed[0]
+    if (first in 'a'..'z' || first in 'A'..'Z') {
+        return first.uppercaseChar()
+    }
+    val index = zhAlphaIndex
+    if (index != null) {
+        val bucketIdx = index.getBucketIndex(trimmed)
+        if (bucketIdx >= 0) {
+            val label = index.getBucket(bucketIdx)?.label
+            if (!label.isNullOrEmpty() && label.length == 1 && label[0] in 'A'..'Z') {
+                return label[0]
+            }
+        }
+    }
+    return '#'
+}
 
 private data class IpaExportProgress(
     val appName: String,
@@ -396,7 +487,14 @@ private fun LauncherScreen(
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    var state by remember { mutableStateOf(LauncherSnapshot()) }
+    var state by remember {
+        mutableStateOf(
+            LauncherSnapshot(
+                gridColumns = ContainerSettings.getLauncherGridColumns(appContext),
+                hideAppLabels = ContainerSettings.isHideAppLabelsEnabled(appContext),
+            ),
+        )
+    }
     var resumeCount by remember { mutableIntStateOf(0) }
     var statusTick by remember { mutableIntStateOf(0) }
     var containerRunning by remember { mutableStateOf(false) }
@@ -404,11 +502,15 @@ private fun LauncherScreen(
     var selectedAppMenu by remember { mutableStateOf<AppRegistry.AppInfo?>(null) }
     var appPrefsTarget by remember { mutableStateOf<AppRegistry.AppInfo?>(null) }
     var searchQuery by remember { mutableStateOf("") }
+    var searchActive by remember { mutableStateOf(false) }
+    var showInstallSheet by remember { mutableStateOf(false) }
+    var showContainerSheet by remember { mutableStateOf(false) }
+    var containerActionBusy by remember { mutableStateOf(false) }
     var pendingConfirm by remember { mutableStateOf<Pair<AppRegistry.AppInfo, AppConfirmAction>?>(null) }
     var exportChoiceTarget by remember { mutableStateOf<AppRegistry.AppInfo?>(null) }
     var pendingSaveTarget by remember { mutableStateOf<AppRegistry.AppInfo?>(null) }
     var exportProgress by remember { mutableStateOf<IpaExportProgress?>(null) }
-    var showManagePinnedDialog by remember { mutableStateOf(false) }
+    var showManageHiddenDialog by remember { mutableStateOf(false) }
     var showOtaDialog by remember { mutableStateOf(false) }
     var otaInitialUrl by remember { mutableStateOf("") }
     var availableUpdate by remember { mutableStateOf<UpdateChecker.ReleaseInfo?>(null) }
@@ -489,59 +591,44 @@ private fun LauncherScreen(
             val setupNeeded = Setup.needed(appContext)
             val gpu = ContainerSettings.isGpuEnabled(appContext)
             val showSystemTools = ContainerSettings.isShowSystemToolsEnabled(appContext)
+            val gridColumns = ContainerSettings.getLauncherGridColumns(appContext)
+            val hideAppLabels = ContainerSettings.isHideAppLabelsEnabled(appContext)
             val userApps = if (setupNeeded) emptyList() else AppRegistry.scanUserApps(appContext)
             val systemApps = if (setupNeeded) emptyList() else AppRegistry.scanSystemApps(appContext)
-            val pinnedApps = if (setupNeeded) emptySet() else ContainerSettings.getPinnedApps(appContext)
-            val unpinnedUserApps = if (setupNeeded) emptySet() else ContainerSettings.getUnpinnedUserApps(appContext)
-            val topApps = userApps.filter { it.bundleId !in unpinnedUserApps } +
-                systemApps.filter { it.bundleId in pinnedApps }
-            val allUnpinnedApps = userApps.filter { it.bundleId in unpinnedUserApps } +
-                systemApps.filter { it.bundleId !in pinnedApps }
+            val hiddenApps = if (setupNeeded) emptySet() else ContainerSettings.getHiddenApps(appContext)
             val sig = if (setupNeeded) {
                 null
             } else {
-                (topApps + allUnpinnedApps).joinToString("|") { "${it.bundleId}=${it.displayName}" }
+                (userApps + systemApps).joinToString("|") { "${it.bundleId}=${it.displayName}" }
             }
             if (!setupNeeded && sig != prevSig) {
-                HomeShortcuts.syncShortcuts(appContext, topApps, allUnpinnedApps)
+                HomeShortcuts.syncShortcuts(appContext, userApps, systemApps)
             }
             LauncherSnapshot(
                 loaded = true,
                 setupNeeded = setupNeeded,
                 gpuEnabled = gpu,
                 showSystemTools = showSystemTools,
+                gridColumns = gridColumns,
+                hideAppLabels = hideAppLabels,
                 userApps = userApps,
                 systemApps = systemApps,
-                pinnedApps = pinnedApps,
-                unpinnedUserApps = unpinnedUserApps,
+                hiddenApps = hiddenApps,
             ) to sig
         }
         lastShortcutSig = result.second
         state = result.first
     }
 
-    fun togglePinToTop(app: AppRegistry.AppInfo, pinned: Boolean) {
-        ContainerSettings.setPinnedToTop(appContext, app.bundleId, app.system, pinned)
-        val nextPinned = if (app.system) {
-            if (pinned) state.pinnedApps + app.bundleId else state.pinnedApps - app.bundleId
-        } else {
-            state.pinnedApps
-        }
-        val nextUnpinnedUser = if (!app.system) {
-            if (pinned) state.unpinnedUserApps - app.bundleId else state.unpinnedUserApps + app.bundleId
-        } else {
-            state.unpinnedUserApps
-        }
-        val nextState = state.copy(pinnedApps = nextPinned, unpinnedUserApps = nextUnpinnedUser)
-        state = nextState
-        val nextTop = nextState.userApps.filter { it.bundleId !in nextUnpinnedUser } +
-            nextState.systemApps.filter { it.bundleId in nextPinned }
-        val nextRest = nextState.userApps.filter { it.bundleId in nextUnpinnedUser } +
-            nextState.systemApps.filter { it.bundleId !in nextPinned }
-        lastShortcutSig = (nextTop + nextRest).joinToString("|") { "${it.bundleId}=${it.displayName}" }
-        scope.launch(Dispatchers.IO) {
-            HomeShortcuts.syncShortcuts(appContext, nextTop, nextRest)
-        }
+    fun setAppHidden(app: AppRegistry.AppInfo, hidden: Boolean) {
+        ContainerSettings.setAppHidden(appContext, app.bundleId, hidden)
+        val nextHidden = if (hidden) state.hiddenApps + app.bundleId else state.hiddenApps - app.bundleId
+        state = state.copy(hiddenApps = nextHidden)
+    }
+
+    fun restoreAllHiddenApps() {
+        ContainerSettings.clearHiddenApps(appContext)
+        state = state.copy(hiddenApps = emptySet())
     }
 
     fun runIpaExport(
@@ -641,200 +728,411 @@ private fun LauncherScreen(
         }
     }
 
+    BackHandler(enabled = searchActive) {
+        searchActive = false
+        searchQuery = ""
+    }
+
+    val statusColors = IpaBoxThemeTokens.status
+    val modeLabel = stringResource(
+        if (state.gpuEnabled) R.string.container_mode_gpu else R.string.container_mode_cpu,
+    )
+    val statusDotColor = when {
+        !state.loaded -> MaterialTheme.colorScheme.outline
+        state.setupNeeded -> statusColors.warning
+        containerRunning -> statusColors.ok
+        else -> MaterialTheme.colorScheme.outline
+    }
+    val statusText = when {
+        !state.loaded -> stringResource(R.string.gpu_checking)
+        state.setupNeeded -> stringResource(R.string.container_need_setup)
+        containerRunning -> stringResource(R.string.container_running, modeLabel)
+        else -> stringResource(R.string.container_stopped, modeLabel)
+    }
+
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = stringResource(R.string.app_name),
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "${stringResource(R.string.launcher_subtitle)} · v$version",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                },
-                actions = {
-                    if (state.loaded && !state.setupNeeded) {
+            if (searchActive) {
+                val focusRequester = remember { FocusRequester() }
+                LaunchedEffect(Unit) {
+                    focusRequester.requestFocus()
+                }
+                TopAppBar(
+                    navigationIcon = {
                         IconButton(onClick = {
-                            context.startActivity(Intent(context, FilesActivity::class.java))
+                            searchActive = false
+                            searchQuery = ""
                         }) {
                             Icon(
-                                imageVector = Icons.Outlined.FolderOpen,
-                                contentDescription = stringResource(R.string.files_title),
+                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                contentDescription = stringResource(R.string.back),
                             )
                         }
-                    }
-                    IconButton(onClick = {
-                        context.startActivity(Intent(context, SettingsActivity::class.java))
-                    }) {
-                        Icon(
-                            imageVector = Icons.Outlined.Settings,
-                            contentDescription = stringResource(R.string.settings_title),
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                ),
-            )
-        },
-    ) { innerPadding ->
-        val trimmedQuery = searchQuery.trim()
-        val topApps = remember(state.userApps, state.systemApps, state.pinnedApps, state.unpinnedUserApps) {
-            state.userApps.filter { it.bundleId !in state.unpinnedUserApps } +
-                state.systemApps.filter { it.bundleId in state.pinnedApps }
-        }
-        val bottomApps = remember(
-            state.userApps,
-            state.systemApps,
-            state.pinnedApps,
-            state.unpinnedUserApps,
-            state.showSystemTools,
-        ) {
-            val unpinnedUsers = state.userApps.filter { it.bundleId in state.unpinnedUserApps }
-            val unpinnedSystems = if (state.showSystemTools) {
-                state.systemApps.filter { it.bundleId !in state.pinnedApps }
-            } else {
-                emptyList()
-            }
-            unpinnedUsers + unpinnedSystems
-        }
-        val filteredTopApps = remember(topApps, trimmedQuery) {
-            if (trimmedQuery.isEmpty()) topApps
-            else topApps.filter {
-                it.displayName.contains(trimmedQuery, ignoreCase = true) ||
-                    it.bundleId.contains(trimmedQuery, ignoreCase = true)
-            }
-        }
-        val filteredBottomApps = remember(bottomApps, trimmedQuery) {
-            if (trimmedQuery.isEmpty()) bottomApps
-            else bottomApps.filter {
-                it.displayName.contains(trimmedQuery, ignoreCase = true) ||
-                    it.bundleId.contains(trimmedQuery, ignoreCase = true)
-            }
-        }
-
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 74.dp),
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                ContainerStatusCard(
-                    state = state.copy(running = containerRunning),
-                    onImportIpa = {
-                        ensureKeepAliveNotificationPermission()
-                        pickIpaLauncher.launch(arrayOf("*/*"))
                     },
-                    onInstallUrl = {
-                        otaInitialUrl = ""
-                        showOtaDialog = true
-                    },
-                    onStopContainer = {
-                        userStoppedThisSession = true
-                        Toast.makeText(context, R.string.container_stopping, Toast.LENGTH_SHORT).show()
-                        scope.launch(Dispatchers.IO) {
-                            Kernel.shutdown(appContext)
-                            withContext(Dispatchers.Main) { statusTick++ }
-                        }
-                    },
-                )
-            }
-
-            if (state.loaded && state.setupNeeded) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    SetupRequiredCard(
-                        progress = setupProgress,
-                        onStartSetup = {
-                            context.startActivity(Intent(context, SetupActivity::class.java))
-                        },
-                    )
-                }
-            } else if (state.loaded) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        singleLine = true,
-                        shape = RoundedCornerShape(28.dp),
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.Search,
-                                contentDescription = null,
-                            )
-                        },
-                        trailingIcon = {
-                            if (searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { searchQuery = "" }) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Close,
-                                        contentDescription = stringResource(R.string.cancel),
-                                    )
-                                }
-                            }
-                        },
-                        placeholder = { Text(stringResource(R.string.search_apps_hint)) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
-                if (trimmedQuery.isNotEmpty() && filteredTopApps.isEmpty() && filteredBottomApps.isEmpty()) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        Text(
-                            text = stringResource(R.string.search_apps_empty),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
+                    title = {
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                color = MaterialTheme.colorScheme.onSurface,
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 24.dp),
+                                .focusRequester(focusRequester),
+                            decorationBox = { innerTextField ->
+                                Box(contentAlignment = Alignment.CenterStart) {
+                                    if (searchQuery.isEmpty()) {
+                                        Text(
+                                            text = stringResource(R.string.search_apps_hint),
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    innerTextField()
+                                }
+                            },
                         )
-                    }
-                } else {
-                    if (trimmedQuery.isEmpty() || filteredTopApps.isNotEmpty()) {
-                        item(span = { GridItemSpan(maxLineSpan) }) {
-                            val canCustomize = state.userApps.isNotEmpty() || state.systemApps.isNotEmpty()
-                            SectionHeader(
-                                title = stringResource(R.string.section_pinned_apps),
-                                actionLabel = if (canCustomize) stringResource(R.string.section_manage_pinned) else null,
-                                onAction = if (canCustomize) { { showManagePinnedDialog = true } } else null,
-                            )
-                        }
-                        if (filteredTopApps.isEmpty()) {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                EmptyAppsCard()
-                            }
-                        } else {
-                            items(filteredTopApps, key = { "top_${it.bundleId}" }) { app ->
-                                IosAppTile(
-                                    app = app,
-                                    onLaunch = { launchIosApp(context, app.bundleId, app.displayName) },
-                                    onManage = { selectedAppMenu = app },
+                    },
+                    actions = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = stringResource(R.string.cancel),
                                 )
                             }
                         }
-                    }
-                    if (filteredBottomApps.isNotEmpty()) {
-                        item(span = { GridItemSpan(maxLineSpan) }) {
-                            SectionHeader(
-                                title = stringResource(R.string.section_all_ios_apps),
-                                trailingHint = stringResource(R.string.section_hint_long_press_pin),
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                    ),
+                )
+            } else {
+                TopAppBar(
+                    title = {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = stringResource(R.string.app_name),
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable(enabled = state.loaded) {
+                                        if (state.setupNeeded) {
+                                            context.startActivity(Intent(context, SetupActivity::class.java))
+                                        } else {
+                                            showContainerSheet = true
+                                        }
+                                    },
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(statusDotColor),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = statusText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    actions = {
+                        if (state.loaded && !state.setupNeeded) {
+                            if (state.hiddenApps.isNotEmpty()) {
+                                IconButton(onClick = { showManageHiddenDialog = true }) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.VisibilityOff,
+                                        contentDescription = stringResource(R.string.manage_hidden_title),
+                                    )
+                                }
+                            }
+                            IconButton(onClick = { searchActive = true }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Search,
+                                    contentDescription = stringResource(R.string.search_apps_hint),
+                                )
+                            }
+                            IconButton(onClick = {
+                                context.startActivity(Intent(context, FilesActivity::class.java))
+                            }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.FolderOpen,
+                                    contentDescription = stringResource(R.string.files_title),
+                                )
+                            }
+                        }
+                        IconButton(onClick = {
+                            context.startActivity(Intent(context, SettingsActivity::class.java))
+                        }) {
+                            Icon(
+                                imageVector = Icons.Outlined.Settings,
+                                contentDescription = stringResource(R.string.settings_title),
                             )
                         }
-                        items(filteredBottomApps, key = { "all_${it.bundleId}" }) { app ->
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                    ),
+                )
+            }
+        },
+        floatingActionButton = {
+            if (state.loaded && !state.setupNeeded) {
+                FloatingActionButton(
+                    onClick = { showInstallSheet = true },
+                    shape = RoundedCornerShape(18.dp),
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = stringResource(R.string.install_sheet_title),
+                    )
+                }
+            }
+        },
+    ) { innerPadding ->
+        val gridState = rememberLazyGridState()
+        val haptics = LocalHapticFeedback.current
+        val density = LocalDensity.current
+        var activeIndexLetter by remember { mutableStateOf<Char?>(null) }
+        var indexBubbleFractionY by remember { mutableStateOf(0.5f) }
+        var barTopPx by remember { mutableStateOf(0f) }
+        var barHeightPx by remember { mutableIntStateOf(0) }
+        var boxHeightPx by remember { mutableIntStateOf(0) }
+
+        LaunchedEffect(searchActive) {
+            if (searchActive) activeIndexLetter = null
+        }
+
+        val appSortComparator = remember {
+            compareBy<AppRegistry.AppInfo>(
+                { appIndexLetter(it.displayName) == '#' },
+                { appIndexLetter(it.displayName) },
+                { it.displayName.lowercase(Locale.ROOT) },
+            )
+        }
+        val trimmedQuery = searchQuery.trim()
+        val visibleApps = remember(
+            state.userApps,
+            state.systemApps,
+            state.hiddenApps,
+            state.showSystemTools,
+        ) {
+            val allVisible = if (state.showSystemTools) {
+                state.userApps + state.systemApps
+            } else {
+                state.userApps
+            }
+            allVisible
+                .filter { it.bundleId !in state.hiddenApps }
+                .sortedWith(appSortComparator)
+        }
+        val filteredApps = remember(visibleApps, trimmedQuery) {
+            if (trimmedQuery.isEmpty()) visibleApps
+            else visibleApps.filter {
+                it.displayName.contains(trimmedQuery, ignoreCase = true) ||
+                    it.bundleId.contains(trimmedQuery, ignoreCase = true)
+            }
+        }
+        val appLetters = remember(filteredApps) {
+            buildMap {
+                for (app in filteredApps) {
+                    put(app.bundleId, appIndexLetter(app.displayName))
+                }
+            }
+        }
+        val availableLetters = remember(appLetters) { appLetters.values.toSet() }
+        val letterFirstGridIndex = remember(filteredApps, appLetters) {
+            buildMap {
+                filteredApps.forEachIndexed { idx, app ->
+                    val ch = appLetters[app.bundleId] ?: '#'
+                    putIfAbsent(ch, idx)
+                }
+            }
+        }
+
+        LaunchedEffect(activeIndexLetter) {
+            val ch = activeIndexLetter ?: return@LaunchedEffect
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            val targetIdx = letterFirstGridIndex[ch]
+            if (targetIdx != null) {
+                gridState.animateScrollToItem(targetIdx)
+            }
+        }
+
+        val showIndexBar = state.loaded && !state.setupNeeded && !searchActive && filteredApps.isNotEmpty()
+        val shimmerBrush = if (!state.loaded) rememberSkeletonShimmerBrush() else null
+        val gridCols = state.gridColumns.coerceIn(ContainerSettings.GRID_COLUMNS_MIN, ContainerSettings.GRID_COLUMNS_MAX)
+        val gridHSpacing = when (gridCols) {
+            3 -> 12.dp
+            5 -> 4.dp
+            else -> 8.dp
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .onGloballyPositioned { boxHeightPx = it.size.height },
+        ) {
+            LazyVerticalGrid(
+                state = gridState,
+                columns = GridCells.Fixed(gridCols),
+                userScrollEnabled = state.loaded,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = if (showIndexBar || !state.loaded) 32.dp else 16.dp,
+                    top = 8.dp,
+                    bottom = 96.dp,
+                ),
+                horizontalArrangement = Arrangement.spacedBy(gridHSpacing),
+                verticalArrangement = Arrangement.spacedBy(if (state.hideAppLabels) 12.dp else 16.dp),
+            ) {
+                if (!state.loaded && shimmerBrush != null) {
+                    items(gridCols * 5, key = { "skel_$it" }) {
+                        SkeletonAppTile(
+                            gridColumns = gridCols,
+                            hideLabel = state.hideAppLabels,
+                            brush = shimmerBrush,
+                        )
+                    }
+                } else if (state.loaded && state.setupNeeded) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        SetupRequiredCard(
+                            progress = setupProgress,
+                            onStartSetup = {
+                                context.startActivity(Intent(context, SetupActivity::class.java))
+                            },
+                        )
+                    }
+                } else if (state.loaded) {
+                    if (trimmedQuery.isNotEmpty() && filteredApps.isEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            Text(
+                                text = stringResource(R.string.search_apps_empty),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 36.dp),
+                            )
+                        }
+                    } else if (filteredApps.isEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            EmptyAppsCard(
+                                hasHiddenApps = state.hiddenApps.isNotEmpty(),
+                                onImportIpa = {
+                                    ensureKeepAliveNotificationPermission()
+                                    pickIpaLauncher.launch(arrayOf("*/*"))
+                                },
+                                onManageHidden = { showManageHiddenDialog = true },
+                            )
+                        }
+                    } else {
+                        items(filteredApps, key = { it.bundleId }) { app ->
+                            val spotlight = when {
+                                activeIndexLetter == null -> TileSpotlight.NONE
+                                appLetters[app.bundleId] == activeIndexLetter -> TileSpotlight.MATCHED
+                                else -> TileSpotlight.DIMMED
+                            }
                             IosAppTile(
                                 app = app,
+                                gridColumns = gridCols,
+                                hideLabel = state.hideAppLabels,
+                                spotlight = spotlight,
                                 onLaunch = { launchIosApp(context, app.bundleId, app.displayName) },
                                 onManage = { selectedAppMenu = app },
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (showIndexBar) {
+                AlphabetIndexBar(
+                    activeLetter = activeIndexLetter,
+                    availableLetters = availableLetters,
+                    onSelect = { ch, fractionY ->
+                        activeIndexLetter = ch
+                        indexBubbleFractionY = fractionY
+                    },
+                    onRelease = { activeIndexLetter = null },
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 4.dp)
+                        .onGloballyPositioned { coords ->
+                            barTopPx = coords.positionInParent().y
+                            barHeightPx = coords.size.height
+                        },
+                )
+
+                val bubbleLetter = activeIndexLetter
+                val bubbleSizePx = with(density) { 56.dp.toPx() }
+                val bubbleRightOffsetPx = with(density) { 38.dp.roundToPx() }
+                val maxBubbleY = (boxHeightPx - bubbleSizePx - with(density) { 16.dp.toPx() }).coerceAtLeast(0f)
+                val targetBubbleY = (barTopPx + indexBubbleFractionY * barHeightPx - bubbleSizePx / 2f)
+                    .coerceIn(with(density) { 8.dp.toPx() }, maxBubbleY)
+
+                AnimatedVisibility(
+                    visible = bubbleLetter != null,
+                    enter = fadeIn(tween(100)) + scaleIn(tween(120), initialScale = 0.75f),
+                    exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.75f),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset {
+                            IntOffset(
+                                x = -bubbleRightOffsetPx,
+                                y = targetBubbleY.roundToInt(),
+                            )
+                        },
+                ) {
+                    val displayChar = bubbleLetter ?: 'A'
+                    val hasMatches = displayChar in availableLetters
+                    Surface(
+                        shape = RoundedCornerShape(
+                            topStart = 28.dp,
+                            topEnd = 28.dp,
+                            bottomStart = 28.dp,
+                            bottomEnd = 6.dp,
+                        ),
+                        color = if (hasMatches) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHighest
+                        },
+                        contentColor = if (hasMatches) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        shadowElevation = 6.dp,
+                        modifier = Modifier.size(56.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = displayChar.toString(),
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.Bold,
                             )
                         }
                     }
@@ -843,122 +1141,230 @@ private fun LauncherScreen(
         }
     }
 
+    if (showInstallSheet) {
+        InstallAppBottomSheet(
+            onDismiss = { showInstallSheet = false },
+            onImportIpa = {
+                showInstallSheet = false
+                ensureKeepAliveNotificationPermission()
+                pickIpaLauncher.launch(arrayOf("*/*"))
+            },
+            onInstallUrl = {
+                showInstallSheet = false
+                otaInitialUrl = ""
+                showOtaDialog = true
+            },
+        )
+    }
+
+    if (showContainerSheet) {
+        ContainerControlBottomSheet(
+            version = version,
+            running = containerRunning,
+            statusDotColor = statusDotColor,
+            statusText = statusText,
+            busy = containerActionBusy,
+            onDismiss = { showContainerSheet = false },
+            onStart = {
+                if (containerActionBusy) return@ContainerControlBottomSheet
+                containerActionBusy = true
+                ensureKeepAliveNotificationPermission()
+                Toast.makeText(context, R.string.container_starting, Toast.LENGTH_SHORT).show()
+                scope.launch(Dispatchers.IO) {
+                    val bootState = Kernel.boot(appContext)
+                    withContext(Dispatchers.Main) {
+                        containerActionBusy = false
+                        statusTick++
+                        if (bootState == Kernel.State.RUNNING) {
+                            Toast.makeText(context, R.string.container_started, Toast.LENGTH_SHORT).show()
+                            showContainerSheet = false
+                        } else {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.settings_restart_failed, bootState.name),
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                    }
+                }
+            },
+            onRestart = {
+                if (containerActionBusy) return@ContainerControlBottomSheet
+                containerActionBusy = true
+                ensureKeepAliveNotificationPermission()
+                Toast.makeText(context, R.string.settings_restarting, Toast.LENGTH_SHORT).show()
+                scope.launch(Dispatchers.IO) {
+                    ContainerActivity.finishAllTasks()
+                    Kernel.shutdown(appContext)
+                    val bootState = Kernel.boot(appContext)
+                    withContext(Dispatchers.Main) {
+                        containerActionBusy = false
+                        statusTick++
+                        if (bootState == Kernel.State.RUNNING) {
+                            Toast.makeText(context, R.string.settings_restart_done, Toast.LENGTH_SHORT).show()
+                            showContainerSheet = false
+                        } else {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.settings_restart_failed, bootState.name),
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                    }
+                }
+            },
+            onStop = {
+                if (containerActionBusy) return@ContainerControlBottomSheet
+                containerActionBusy = true
+                userStoppedThisSession = true
+                Toast.makeText(context, R.string.container_stopping, Toast.LENGTH_SHORT).show()
+                scope.launch(Dispatchers.IO) {
+                    ContainerActivity.finishAllTasks()
+                    Kernel.shutdown(appContext)
+                    withContext(Dispatchers.Main) {
+                        containerActionBusy = false
+                        statusTick++
+                        showContainerSheet = false
+                    }
+                }
+            },
+        )
+    }
+
     selectedAppMenu?.let { app ->
         var dataBytes by remember(app.bundleId) { mutableStateOf<Long?>(null) }
         LaunchedEffect(app.bundleId) {
             dataBytes = withContext(Dispatchers.IO) { AppRegistry.dataSize(appContext, app.bundleId) }
         }
+        val supportsPrefsAndFiles = !app.system || app.bundleId == "com.apple.DocumentsApp"
+        val customized = supportsPrefsAndFiles && AppPrefs.hasAnyOverride(context, app.bundleId)
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-        AlertDialog(
+        ModalBottomSheet(
             onDismissRequest = { selectedAppMenu = null },
-            title = {
-                Text(
-                    text = app.displayName,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = buildString {
-                            append(app.bundleId)
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    AppIconGraphic(
+                        app = app,
+                        size = 52.dp,
+                        cornerRadius = 13.dp,
+                        vectorSize = 24.dp,
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = app.displayName,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val metaLine = buildList {
                             if (app.version.isNotEmpty()) {
-                                append('\n')
-                                append(stringResource(R.string.app_info_version, app.version))
+                                add(stringResource(R.string.app_info_version, app.version))
                             }
                             dataBytes?.let { bytes ->
-                                append('\n')
-                                append(stringResource(R.string.app_data_size, Setup.bytes(bytes)))
+                                add(Setup.bytes(bytes))
                             }
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
+                        }.joinToString(" · ")
+                        if (metaLine.isNotEmpty()) {
+                            Text(
+                                text = metaLine,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            text = app.bundleId,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     Button(
                         onClick = {
                             selectedAppMenu = null
                             launchIosApp(context, app.bundleId, app.displayName)
                         },
-                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier.height(36.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.PlayArrow,
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(16.dp),
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(stringResource(R.string.app_launch))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = stringResource(R.string.app_launch),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
                     }
-                    val isPinnedTop = if (app.system) {
-                        app.bundleId in state.pinnedApps
-                    } else {
-                        app.bundleId !in state.unpinnedUserApps
-                    }
-                    FilledTonalButton(
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AppSheetQuickAction(
+                        icon = Icons.Outlined.VisibilityOff,
+                        label = stringResource(R.string.app_action_hide_short),
+                        highlighted = false,
+                        modifier = Modifier.weight(1f),
                         onClick = {
-                            val nextPinned = !isPinnedTop
                             selectedAppMenu = null
-                            togglePinToTop(app, nextPinned)
+                            setAppHidden(app, true)
                             Toast.makeText(
                                 context,
-                                context.getString(
-                                    if (nextPinned) R.string.app_pinned_top_done else R.string.app_unpinned_top_done,
-                                    app.displayName,
-                                ),
+                                context.getString(R.string.app_hidden_done, app.displayName),
                                 Toast.LENGTH_SHORT,
                             ).show()
                         },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.PushPin,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(stringResource(if (isPinnedTop) R.string.app_unpin_top else R.string.app_pin_top))
-                    }
-                    FilledTonalButton(
+                    )
+                    AppSheetQuickAction(
+                        icon = Icons.AutoMirrored.Outlined.AddToHomeScreen,
+                        label = stringResource(R.string.app_action_home_short),
+                        highlighted = false,
+                        modifier = Modifier.weight(1f),
                         onClick = {
                             selectedAppMenu = null
                             HomeShortcuts.pinToHomeScreen(activity, app)
                         },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.AddToHomeScreen,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(stringResource(R.string.app_pin_home_detail))
-                    }
-                    if (!app.system || app.bundleId == "com.apple.DocumentsApp") {
-                        FilledTonalButton(
+                    )
+                    if (supportsPrefsAndFiles) {
+                        AppSheetQuickAction(
+                            icon = Icons.Outlined.Tune,
+                            label = stringResource(R.string.app_action_prefs_short),
+                            highlighted = customized,
+                            modifier = Modifier.weight(1f),
                             onClick = {
                                 selectedAppMenu = null
                                 appPrefsTarget = app
                             },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Tune,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            val customized = AppPrefs.hasAnyOverride(context, app.bundleId)
-                            Text(
-                                text = if (customized) {
-                                    "${stringResource(R.string.app_prefs_title)} · ${stringResource(R.string.app_prefs_customized)}"
-                                } else {
-                                    stringResource(R.string.app_prefs_title)
-                                },
-                            )
-                        }
-                        FilledTonalButton(
+                        )
+                        AppSheetQuickAction(
+                            icon = Icons.Outlined.FolderOpen,
+                            label = stringResource(R.string.app_action_files_short),
+                            highlighted = false,
+                            modifier = Modifier.weight(1f),
                             onClick = {
                                 selectedAppMenu = null
                                 val intent = Intent(context, FilesActivity::class.java)
@@ -968,79 +1374,45 @@ private fun LauncherScreen(
                                 }
                                 context.startActivity(intent)
                             },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.FolderOpen,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.app_manage_files))
-                        }
+                        )
                     }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     if (!app.system) {
-                        FilledTonalButton(
+                        AppSheetListAction(
+                            icon = Icons.Outlined.Share,
+                            label = stringResource(R.string.app_export_ipa),
                             onClick = {
                                 selectedAppMenu = null
                                 exportChoiceTarget = app
                             },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Share,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.app_export_ipa))
-                        }
+                        )
                     }
-                    OutlinedButton(
+                    AppSheetListAction(
+                        icon = Icons.Outlined.CleaningServices,
+                        label = stringResource(R.string.app_clear_data),
                         onClick = {
                             selectedAppMenu = null
                             pendingConfirm = app to AppConfirmAction.CLEAR_DATA
                         },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.CleaningServices,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(stringResource(R.string.app_clear_data))
-                    }
+                    )
                     if (!app.system) {
-                        OutlinedButton(
+                        AppSheetListAction(
+                            icon = Icons.Outlined.DeleteOutline,
+                            label = stringResource(R.string.app_uninstall),
+                            tint = MaterialTheme.colorScheme.error,
                             onClick = {
                                 selectedAppMenu = null
                                 pendingConfirm = app to AppConfirmAction.UNINSTALL
                             },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.DeleteOutline,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = stringResource(R.string.app_uninstall),
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                        }
+                        )
                     }
                 }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { selectedAppMenu = null }) {
-                    Text(stringResource(R.string.update_close))
-                }
-            },
-        )
+            }
+        }
     }
 
     appPrefsTarget?.let { app ->
@@ -1296,14 +1668,14 @@ private fun LauncherScreen(
         )
     }
 
-    if (showManagePinnedDialog) {
-        ManagePinnedAppsDialog(
+    if (showManageHiddenDialog) {
+        ManageHiddenAppsDialog(
             userApps = state.userApps,
             systemApps = state.systemApps,
-            pinnedApps = state.pinnedApps,
-            unpinnedUserApps = state.unpinnedUserApps,
-            onTogglePin = { app, pinned -> togglePinToTop(app, pinned) },
-            onDismiss = { showManagePinnedDialog = false },
+            hiddenApps = state.hiddenApps,
+            onToggleHidden = { app, hidden -> setAppHidden(app, hidden) },
+            onRestoreAll = { restoreAllHiddenApps() },
+            onDismiss = { showManageHiddenDialog = false },
         )
     }
 
@@ -1516,123 +1888,322 @@ private fun OtaInstallDialog(
     )
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ContainerStatusCard(
-    state: LauncherSnapshot,
+private fun InstallAppBottomSheet(
+    onDismiss: () -> Unit,
     onImportIpa: () -> Unit,
     onInstallUrl: () -> Unit,
-    onStopContainer: () -> Unit,
 ) {
-    val statusColors = IpaBoxThemeTokens.status
-    val modeLabel = stringResource(
-        if (state.gpuEnabled) R.string.container_mode_gpu else R.string.container_mode_cpu,
-    )
-    val dotColor = when {
-        !state.loaded -> MaterialTheme.colorScheme.outline
-        state.setupNeeded -> statusColors.warning
-        state.running -> statusColors.ok
-        else -> MaterialTheme.colorScheme.outline
-    }
-    val statusLine = when {
-        !state.loaded -> stringResource(R.string.gpu_checking)
-        state.setupNeeded -> stringResource(R.string.container_need_setup)
-        state.running -> stringResource(R.string.container_running, modeLabel)
-        else -> stringResource(R.string.container_stopped, modeLabel)
-    }
-
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        ),
-        modifier = Modifier.fillMaxWidth(),
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.install_sheet_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(bottom = 4.dp),
+            )
+            InstallMethodRow(
+                icon = Icons.Outlined.FileOpen,
+                iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                title = stringResource(R.string.btn_import_ipa),
+                subtitle = stringResource(R.string.install_ipa_desc),
+                onClick = onImportIpa,
+            )
+            InstallMethodRow(
+                icon = Icons.Outlined.Link,
+                iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                title = stringResource(R.string.btn_install_url_short),
+                subtitle = stringResource(R.string.install_url_desc),
+                onClick = onInstallUrl,
+            )
+        }
+    }
+}
+
+@Composable
+private fun InstallMethodRow(
+    icon: ImageVector,
+    iconContainerColor: Color,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(iconContainerColor),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ContainerControlBottomSheet(
+    version: String,
+    running: Boolean,
+    statusDotColor: Color,
+    statusText: String,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onStart: () -> Unit,
+    onRestart: () -> Unit,
+    onStop: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(dotColor),
-                )
-                Spacer(modifier = Modifier.width(10.dp))
                 Text(
-                    text = statusLine,
+                    text = stringResource(R.string.container_sheet_title),
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    fontWeight = FontWeight.Bold,
                 )
-                if (state.loaded && !state.setupNeeded && state.running) {
-                    Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(8.dp),
+                ) {
+                    Text(
+                        text = "v$version",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(statusDotColor),
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            if (busy) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+
+            if (running) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = onRestart,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.settings_restart_action),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     OutlinedButton(
-                        onClick = onStopContainer,
-                        modifier = Modifier.height(32.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        onClick = onStop,
+                        enabled = !busy,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                        modifier = Modifier.weight(1f),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.PowerSettingsNew,
                             contentDescription = null,
-                            tint = statusColors.error,
-                            modifier = Modifier.size(15.dp),
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp),
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = stringResource(R.string.btn_stop_short),
-                            color = statusColors.error,
-                            style = MaterialTheme.typography.labelMedium,
+                            text = stringResource(R.string.btn_stop_container),
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-            }
-
-            if (state.loaded && !state.setupNeeded) {
-                Spacer(modifier = Modifier.height(14.dp))
-                Row(
+            } else {
+                Button(
+                    onClick = onStart,
+                    enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Button(
-                        onClick = onImportIpa,
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.FileOpen,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.btn_import_ipa),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-
-                    OutlinedButton(
-                        onClick = onInstallUrl,
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Link,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = stringResource(R.string.btn_install_url_short),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Outlined.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.btn_start_container))
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AppSheetQuickAction(
+    icon: ImageVector,
+    label: String,
+    highlighted: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val containerColor = if (highlighted) {
+        MaterialTheme.colorScheme.secondaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val contentColor = if (highlighted) {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    Surface(
+        color = containerColor,
+        shape = RoundedCornerShape(14.dp),
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 12.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(22.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AppSheetListAction(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 12.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(20.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -1642,8 +2213,9 @@ private fun SetupRequiredCard(
     onStartSetup: () -> Unit,
 ) {
     Card(
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         ),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -1702,85 +2274,51 @@ private fun SetupRequiredCard(
 }
 
 @Composable
-private fun SectionHeader(
-    title: String,
-    trailingHint: String? = null,
-    actionLabel: String? = null,
-    onAction: (() -> Unit)? = null,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 6.dp, bottom = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontWeight = FontWeight.SemiBold,
-        )
-        if (!actionLabel.isNullOrEmpty() && onAction != null) {
-            TextButton(
-                onClick = onAction,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                modifier = Modifier.height(28.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Tune,
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = actionLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                )
-            }
-        } else if (!trailingHint.isNullOrEmpty()) {
-            Text(
-                text = trailingHint,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ManagePinnedAppsDialog(
+internal fun ManageHiddenAppsDialog(
     userApps: List<AppRegistry.AppInfo>,
     systemApps: List<AppRegistry.AppInfo>,
-    pinnedApps: Set<String>,
-    unpinnedUserApps: Set<String>,
-    onTogglePin: (AppRegistry.AppInfo, Boolean) -> Unit,
+    hiddenApps: Set<String>,
+    onToggleHidden: (AppRegistry.AppInfo, Boolean) -> Unit,
+    onRestoreAll: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     var filter by remember { mutableStateOf("") }
     val trimmed = filter.trim()
-    val filteredUsers = remember(userApps, trimmed) {
-        if (trimmed.isEmpty()) userApps
-        else userApps.filter {
-            it.displayName.contains(trimmed, ignoreCase = true) ||
-                it.bundleId.contains(trimmed, ignoreCase = true)
-        }
+    val sortComparator = remember {
+        compareBy<AppRegistry.AppInfo>(
+            { appIndexLetter(it.displayName) == '#' },
+            { appIndexLetter(it.displayName) },
+            { it.displayName.lowercase(Locale.ROOT) },
+        )
     }
-    val filteredSystems = remember(systemApps, trimmed) {
-        if (trimmed.isEmpty()) systemApps
-        else systemApps.filter {
-            it.displayName.contains(trimmed, ignoreCase = true) ||
-                it.bundleId.contains(trimmed, ignoreCase = true)
-        }
+    fun matchesFilter(app: AppRegistry.AppInfo): Boolean =
+        trimmed.isEmpty() ||
+            app.displayName.contains(trimmed, ignoreCase = true) ||
+            app.bundleId.contains(trimmed, ignoreCase = true)
+
+    val hiddenGroup = remember(userApps, systemApps, hiddenApps, trimmed) {
+        (userApps + systemApps)
+            .filter { it.bundleId in hiddenApps && matchesFilter(it) }
+            .sortedWith(sortComparator)
+    }
+    val visibleUsers = remember(userApps, hiddenApps, trimmed) {
+        userApps
+            .filter { it.bundleId !in hiddenApps && matchesFilter(it) }
+            .sortedWith(sortComparator)
+    }
+    val visibleSystems = remember(systemApps, hiddenApps, trimmed) {
+        systemApps
+            .filter { it.bundleId !in hiddenApps && matchesFilter(it) }
+            .sortedWith(sortComparator)
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.manage_pinned_title)) },
+        title = { Text(stringResource(R.string.manage_hidden_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = stringResource(R.string.manage_pinned_desc),
+                    text = stringResource(R.string.manage_hidden_desc),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1808,7 +2346,7 @@ private fun ManagePinnedAppsDialog(
                     placeholder = { Text(stringResource(R.string.search_apps_hint)) },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (filteredUsers.isEmpty() && filteredSystems.isEmpty()) {
+                if (hiddenGroup.isEmpty() && visibleUsers.isEmpty() && visibleSystems.isEmpty()) {
                     Text(
                         text = stringResource(R.string.search_apps_empty),
                         style = MaterialTheme.typography.bodySmall,
@@ -1825,26 +2363,43 @@ private fun ManagePinnedAppsDialog(
                             .heightIn(max = 380.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        if (filteredUsers.isNotEmpty()) {
-                            item(key = "hdr_users") {
+                        if (hiddenGroup.isNotEmpty()) {
+                            item(key = "hdr_hidden") {
                                 Text(
-                                    text = stringResource(R.string.manage_pinned_user_group),
+                                    text = stringResource(R.string.manage_hidden_group),
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
                                 )
                             }
-                            listItems(filteredUsers, key = { "dlg_u_${it.bundleId}" }) { app ->
-                                val isPinned = app.bundleId !in unpinnedUserApps
-                                PinnedPickerRow(
+                            listItems(hiddenGroup, key = { "dlg_h_${it.bundleId}" }) { app ->
+                                HiddenPickerRow(
                                     app = app,
-                                    checked = isPinned,
-                                    onCheckedChange = { onTogglePin(app, it) },
+                                    checked = true,
+                                    onCheckedChange = { onToggleHidden(app, it) },
                                 )
                             }
                         }
-                        if (filteredSystems.isNotEmpty()) {
+                        if (visibleUsers.isNotEmpty()) {
+                            item(key = "hdr_users") {
+                                Text(
+                                    text = stringResource(R.string.manage_pinned_user_group),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+                                )
+                            }
+                            listItems(visibleUsers, key = { "dlg_u_${it.bundleId}" }) { app ->
+                                HiddenPickerRow(
+                                    app = app,
+                                    checked = false,
+                                    onCheckedChange = { onToggleHidden(app, it) },
+                                )
+                            }
+                        }
+                        if (visibleSystems.isNotEmpty()) {
                             item(key = "hdr_systems") {
                                 Text(
                                     text = stringResource(R.string.manage_pinned_system_group),
@@ -1854,12 +2409,11 @@ private fun ManagePinnedAppsDialog(
                                     modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
                                 )
                             }
-                            listItems(filteredSystems, key = { "dlg_s_${it.bundleId}" }) { app ->
-                                val isPinned = app.bundleId in pinnedApps
-                                PinnedPickerRow(
+                            listItems(visibleSystems, key = { "dlg_s_${it.bundleId}" }) { app ->
+                                HiddenPickerRow(
                                     app = app,
-                                    checked = isPinned,
-                                    onCheckedChange = { onTogglePin(app, it) },
+                                    checked = false,
+                                    onCheckedChange = { onToggleHidden(app, it) },
                                 )
                             }
                         }
@@ -1872,11 +2426,18 @@ private fun ManagePinnedAppsDialog(
                 Text(stringResource(R.string.done))
             }
         },
+        dismissButton = {
+            if (hiddenApps.isNotEmpty()) {
+                TextButton(onClick = onRestoreAll) {
+                    Text(stringResource(R.string.manage_hidden_restore_all))
+                }
+            }
+        },
     )
 }
 
 @Composable
-private fun PinnedPickerRow(
+private fun HiddenPickerRow(
     app: AppRegistry.AppInfo,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
@@ -1924,8 +2485,16 @@ private fun AppIconGraphic(
     size: Dp,
     cornerRadius: Dp,
     vectorSize: Dp,
+    highlighted: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    val shape = RoundedCornerShape(cornerRadius)
+    val borderWidth = if (highlighted) 2.dp else 0.5.dp
+    val borderColor = if (highlighted) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+    }
     val bmp = app.icon
     if (bmp != null) {
         Image(
@@ -1934,7 +2503,8 @@ private fun AppIconGraphic(
             contentScale = ContentScale.Crop,
             modifier = modifier
                 .size(size)
-                .clip(RoundedCornerShape(cornerRadius)),
+                .clip(shape)
+                .border(borderWidth, borderColor, shape),
         )
     } else {
         val sysIcon = if (app.system) systemToolVectorIcon(app.bundleId) else null
@@ -1942,8 +2512,9 @@ private fun AppIconGraphic(
             contentAlignment = Alignment.Center,
             modifier = modifier
                 .size(size)
-                .clip(RoundedCornerShape(cornerRadius))
-                .background(Color(HomeShortcuts.tileColor(app.bundleId))),
+                .clip(shape)
+                .background(Color(HomeShortcuts.tileColor(app.bundleId)))
+                .border(borderWidth, borderColor, shape),
         ) {
             if (sysIcon != null) {
                 Icon(
@@ -1966,24 +2537,134 @@ private fun AppIconGraphic(
 }
 
 @Composable
-private fun EmptyAppsCard() {
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        ),
+private fun EmptyAppsCard(
+    hasHiddenApps: Boolean = false,
+    onImportIpa: () -> Unit,
+    onManageHidden: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(20.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 28.dp),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+            ) {
+                Icon(
+                    imageVector = if (hasHiddenApps) Icons.Outlined.VisibilityOff else Icons.Outlined.Apps,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+            Spacer(modifier = Modifier.height(14.dp))
             Text(
-                text = stringResource(R.string.no_ipa_apps_title),
+                text = stringResource(if (hasHiddenApps) R.string.all_apps_hidden_title else R.string.no_ipa_apps_title),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = stringResource(R.string.no_ipa_apps_body),
-                style = MaterialTheme.typography.bodyMedium,
+                text = stringResource(if (hasHiddenApps) R.string.all_apps_hidden_body else R.string.no_ipa_apps_body),
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            if (hasHiddenApps) {
+                FilledTonalButton(onClick = onManageHidden) {
+                    Icon(
+                        imageVector = Icons.Outlined.VisibilityOff,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(stringResource(R.string.manage_hidden_title))
+                }
+            } else {
+                FilledTonalButton(onClick = onImportIpa) {
+                    Icon(
+                        imageVector = Icons.Outlined.FileOpen,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(stringResource(R.string.btn_import_ipa))
+                }
+            }
+        }
+    }
+}
+
+private data class AppTileMetrics(
+    val iconSize: Dp,
+    val cornerRadius: Dp,
+    val vectorSize: Dp,
+)
+
+private fun appTileMetrics(gridColumns: Int): AppTileMetrics = when (gridColumns) {
+    3 -> AppTileMetrics(64.dp, 16.dp, 30.dp)
+    5 -> AppTileMetrics(50.dp, 12.5.dp, 23.dp)
+    else -> AppTileMetrics(58.dp, 14.5.dp, 27.dp)
+}
+
+@Composable
+private fun rememberSkeletonShimmerBrush(): Brush {
+    val base = MaterialTheme.colorScheme.surfaceContainerHigh
+    val highlight = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f).compositeOver(base)
+    val transition = rememberInfiniteTransition(label = "skeletonShimmer")
+    val translate by transition.animateFloat(
+        initialValue = -300f,
+        targetValue = 1100f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1150, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "skeletonShimmerTranslate",
+    )
+    return Brush.linearGradient(
+        colors = listOf(base, highlight, base),
+        start = Offset(translate, translate * 0.45f),
+        end = Offset(translate + 320f, translate * 0.45f + 220f),
+    )
+}
+
+@Composable
+private fun SkeletonAppTile(
+    gridColumns: Int,
+    hideLabel: Boolean,
+    brush: Brush,
+) {
+    val metrics = appTileMetrics(gridColumns)
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp, horizontal = 2.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(metrics.iconSize)
+                .clip(RoundedCornerShape(metrics.cornerRadius))
+                .background(brush),
+        )
+        if (!hideLabel) {
+            Spacer(modifier = Modifier.height(if (gridColumns >= 5) 5.dp else 7.dp))
+            Box(
+                modifier = Modifier
+                    .width(44.dp)
+                    .height(11.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(brush),
             )
         }
     }
@@ -1993,55 +2674,157 @@ private fun EmptyAppsCard() {
 @Composable
 private fun IosAppTile(
     app: AppRegistry.AppInfo,
+    gridColumns: Int = ContainerSettings.GRID_COLUMNS_DEFAULT,
+    hideLabel: Boolean = false,
+    spotlight: TileSpotlight = TileSpotlight.NONE,
     onLaunch: () -> Unit,
     onManage: () -> Unit,
 ) {
+    val (iconSize, cornerRadius, vectorSize) = appTileMetrics(gridColumns)
+    val animAlpha by animateFloatAsState(
+        targetValue = when (spotlight) {
+            TileSpotlight.NONE -> 1f
+            TileSpotlight.MATCHED -> 1f
+            TileSpotlight.DIMMED -> 0.22f
+        },
+        animationSpec = tween(140),
+        label = "tileSpotlightAlpha",
+    )
+    val animScale by animateFloatAsState(
+        targetValue = when (spotlight) {
+            TileSpotlight.NONE -> 1f
+            TileSpotlight.MATCHED -> 1.08f
+            TileSpotlight.DIMMED -> 0.92f
+        },
+        animationSpec = tween(140),
+        label = "tileSpotlightScale",
+    )
+    val matched = spotlight == TileSpotlight.MATCHED
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .graphicsLayer {
+                alpha = animAlpha
+                scaleX = animScale
+                scaleY = animScale
+            }
+            .clip(RoundedCornerShape(16.dp))
             .combinedClickable(
                 onClick = onLaunch,
                 onLongClick = onManage,
             )
-            .padding(vertical = 4.dp, horizontal = 2.dp),
+            .padding(vertical = 6.dp, horizontal = 2.dp),
     ) {
-        Box(modifier = Modifier.size(64.dp)) {
-            AppIconGraphic(
-                app = app,
-                size = 58.dp,
-                cornerRadius = 14.dp,
-                vectorSize = 28.dp,
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
+        AppIconGraphic(
+            app = app,
+            size = iconSize,
+            cornerRadius = cornerRadius,
+            vectorSize = vectorSize,
+            highlighted = matched,
+        )
 
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                shape = RoundedCornerShape(6.dp),
-                modifier = Modifier.align(Alignment.TopEnd),
-            ) {
-                Text(
-                    text = "iOS",
-                    fontSize = 9.sp,
-                    lineHeight = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                )
+        if (!hideLabel) {
+            Spacer(modifier = Modifier.height(if (gridColumns >= 5) 5.dp else 7.dp))
+
+            Text(
+                text = app.displayName,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (matched) FontWeight.Bold else FontWeight.Normal,
+                color = if (matched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                lineHeight = 14.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AlphabetIndexBar(
+    activeLetter: Char?,
+    availableLetters: Set<Char>,
+    onSelect: (Char, Float) -> Unit,
+    onRelease: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var heightPx by remember { mutableIntStateOf(0) }
+
+    fun pickAt(y: Float) {
+        val h = heightPx.toFloat()
+        if (h <= 0f) return
+        val fraction = (y / h).coerceIn(0f, 0.9999f)
+        val idx = (fraction * ALPHABET_INDEX_CHARS.size).toInt()
+            .coerceIn(0, ALPHABET_INDEX_CHARS.lastIndex)
+        onSelect(ALPHABET_INDEX_CHARS[idx], fraction)
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(
+            alpha = if (activeLetter != null) 0.92f else 0.65f,
+        ),
+        shape = RoundedCornerShape(14.dp),
+        modifier = modifier
+            .width(24.dp)
+            .onGloballyPositioned { heightPx = it.size.height }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    try {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        pickAt(down.position.y)
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                                ?: event.changes.firstOrNull()
+                                ?: break
+                            if (!change.pressed) {
+                                change.consume()
+                                break
+                            }
+                            change.consume()
+                            pickAt(change.position.y)
+                        }
+                    } finally {
+                        onRelease()
+                    }
+                }
+            },
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Top,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 6.dp),
+        ) {
+            for (ch in ALPHABET_INDEX_CHARS) {
+                val isActive = ch == activeLetter
+                val isAvailable = ch in availableLetters
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.height(15.dp),
+                ) {
+                    Text(
+                        text = ch.toString(),
+                        fontSize = if (isActive) 12.sp else 10.5.sp,
+                        lineHeight = 12.sp,
+                        fontWeight = when {
+                            isActive -> FontWeight.Bold
+                            isAvailable -> FontWeight.SemiBold
+                            else -> FontWeight.Normal
+                        },
+                        color = when {
+                            isActive -> MaterialTheme.colorScheme.primary
+                            isAvailable -> MaterialTheme.colorScheme.onSurfaceVariant
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f)
+                        },
+                    )
+                }
             }
         }
-
-        Spacer(modifier = Modifier.height(6.dp))
-
-        Text(
-            text = app.displayName,
-            style = MaterialTheme.typography.bodySmall,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            lineHeight = 15.sp,
-        )
     }
 }
 

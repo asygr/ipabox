@@ -91,6 +91,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -188,6 +189,10 @@ class SettingsActivity : ComponentActivity() {
 
     private val currentPage = mutableStateOf(Page.MAIN)
     private val currentAsset = mutableStateOf<String?>(null)
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLanguage.wrap(newBase))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -315,6 +320,10 @@ private fun SettingsScreen(
     var updateError by remember { mutableStateOf<String?>(null) }
     var availableUpdate by remember { mutableStateOf<UpdateChecker.ReleaseInfo?>(null) }
     var autoCheckUpdate by remember { mutableStateOf(ContainerSettings.isAutoCheckUpdateEnabled(context)) }
+    var hiddenApps by remember { mutableStateOf(ContainerSettings.getHiddenApps(context)) }
+    var showHiddenAppsDialog by remember { mutableStateOf(false) }
+    var hiddenDialogUserApps by remember { mutableStateOf<List<AppRegistry.AppInfo>>(emptyList()) }
+    var hiddenDialogSystemApps by remember { mutableStateOf<List<AppRegistry.AppInfo>>(emptyList()) }
 
     val markRestartNeeded: () -> Unit = {
         if (Kernel.isRunning(appContext)) pendingRestart = true
@@ -803,6 +812,131 @@ private fun SettingsScreen(
                                     }
                                 }
                             }
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            var appLanguage by remember {
+                                mutableIntStateOf(AppLanguage.current(context))
+                            }
+                            val languageOptions = listOf(
+                                ContainerSettings.LANG_SYSTEM to R.string.lang_system,
+                                ContainerSettings.LANG_ZH to R.string.lang_zh,
+                                ContainerSettings.LANG_EN to R.string.lang_en,
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_language_title),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_language_detail),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                    languageOptions.forEachIndexed { index, (mode, labelRes) ->
+                                        SegmentedButton(
+                                            selected = appLanguage == mode,
+                                            onClick = {
+                                                if (appLanguage != mode) {
+                                                    appLanguage = mode
+                                                    AppLanguage.apply(activity, mode)
+                                                }
+                                            },
+                                            shape = SegmentedButtonDefaults.itemShape(
+                                                index = index,
+                                                count = languageOptions.size,
+                                            ),
+                                        ) {
+                                            Text(
+                                                text = stringResource(labelRes),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            var gridColumns by remember {
+                                mutableIntStateOf(ContainerSettings.getLauncherGridColumns(context))
+                            }
+                            val columnOptions = listOf(3, 4, 5)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_grid_columns_title),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_grid_columns_detail),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                    columnOptions.forEachIndexed { index, cols ->
+                                        SegmentedButton(
+                                            selected = gridColumns == cols,
+                                            onClick = {
+                                                gridColumns = cols
+                                                ContainerSettings.setLauncherGridColumns(appContext, cols)
+                                            },
+                                            shape = SegmentedButtonDefaults.itemShape(
+                                                index = index,
+                                                count = columnOptions.size,
+                                            ),
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.settings_grid_columns_option, cols),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            var hideAppLabels by remember {
+                                mutableStateOf(ContainerSettings.isHideAppLabelsEnabled(context))
+                            }
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.settings_hide_app_labels_title),
+                                detail = stringResource(R.string.settings_hide_app_labels_detail),
+                                checked = hideAppLabels,
+                                onCheckedChange = { on ->
+                                    hideAppLabels = on
+                                    ContainerSettings.setHideAppLabelsEnabled(appContext, on)
+                                },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            SettingsClickRow(
+                                title = stringResource(R.string.settings_hidden_apps_title),
+                                detail = if (hiddenApps.isNotEmpty()) {
+                                    stringResource(R.string.settings_hidden_apps_count, hiddenApps.size)
+                                } else {
+                                    stringResource(R.string.settings_hidden_apps_none)
+                                },
+                                onClick = {
+                                    showHiddenAppsDialog = true
+                                    scope.launch(Dispatchers.IO) {
+                                        val users = AppRegistry.scanUserApps(appContext)
+                                        val systems = AppRegistry.scanSystemApps(appContext)
+                                        val currentHidden = ContainerSettings.getHiddenApps(appContext)
+                                        withContext(Dispatchers.Main) {
+                                            hiddenDialogUserApps = users
+                                            hiddenDialogSystemApps = systems
+                                            hiddenApps = currentHidden
+                                        }
+                                    }
+                                },
+                            )
                         }
 
                         SettingsSectionLabel(stringResource(R.string.settings_appearance_display_group))
@@ -2254,6 +2388,23 @@ private fun SettingsScreen(
                     Text(stringResource(android.R.string.ok))
                 }
             },
+        )
+    }
+
+    if (showHiddenAppsDialog) {
+        ManageHiddenAppsDialog(
+            userApps = hiddenDialogUserApps,
+            systemApps = hiddenDialogSystemApps,
+            hiddenApps = hiddenApps,
+            onToggleHidden = { app, hidden ->
+                ContainerSettings.setAppHidden(appContext, app.bundleId, hidden)
+                hiddenApps = if (hidden) hiddenApps + app.bundleId else hiddenApps - app.bundleId
+            },
+            onRestoreAll = {
+                ContainerSettings.clearHiddenApps(appContext)
+                hiddenApps = emptySet()
+            },
+            onDismiss = { showHiddenAppsDialog = false },
         )
     }
 }

@@ -18,6 +18,12 @@ public final class ContainerSettings {
     public static final int THEME_SYSTEM = 0;
     public static final int THEME_LIGHT = 1;
     public static final int THEME_DARK = 2;
+    public static final int LANG_SYSTEM = 0;
+    public static final int LANG_ZH = 1;
+    public static final int LANG_EN = 2;
+    public static final int GRID_COLUMNS_MIN = 3;
+    public static final int GRID_COLUMNS_DEFAULT = 4;
+    public static final int GRID_COLUMNS_MAX = 5;
     public static final int GPU_DRIVER_AUTO = 0;
     public static final int GPU_DRIVER_TURNIP = 1;
     public static final int GPU_DRIVER_SYSTEM = 2;
@@ -57,6 +63,10 @@ public final class ContainerSettings {
     private static final String KEY_FLOATING_BAR = "container_floating_bar";
     private static final String KEY_SHOW_SYSTEM_TOOLS = "show_system_tools";
     private static final String KEY_THEME_MODE = "theme_mode";
+    private static final String KEY_APP_LANGUAGE = "app_language";
+    private static final String KEY_LAUNCHER_COLUMNS = "launcher_grid_columns";
+    private static final String KEY_HIDE_APP_LABELS = "launcher_hide_app_labels";
+    private static final String KEY_HIDDEN_APPS = "launcher_hidden_apps";
     private static final String KEY_PINNED_APPS = "launcher_pinned_apps";
     private static final String KEY_UNPINNED_USER_APPS = "launcher_unpinned_user_apps";
 
@@ -338,6 +348,52 @@ public final class ContainerSettings {
         prefs(c).edit().putInt(KEY_THEME_MODE, clean).apply();
     }
 
+    public static int getAppLanguage(Context c) {
+        int mode = prefs(c).getInt(KEY_APP_LANGUAGE, LANG_SYSTEM);
+        return (mode == LANG_ZH || mode == LANG_EN) ? mode : LANG_SYSTEM;
+    }
+
+    public static void setAppLanguage(Context c, int mode) {
+        int clean = (mode == LANG_ZH || mode == LANG_EN) ? mode : LANG_SYSTEM;
+        prefs(c).edit().putInt(KEY_APP_LANGUAGE, clean).apply();
+    }
+
+    public static int getLauncherGridColumns(Context c) {
+        int cols = prefs(c).getInt(KEY_LAUNCHER_COLUMNS, GRID_COLUMNS_DEFAULT);
+        if (cols < GRID_COLUMNS_MIN || cols > GRID_COLUMNS_MAX) return GRID_COLUMNS_DEFAULT;
+        return cols;
+    }
+
+    public static void setLauncherGridColumns(Context c, int columns) {
+        int clean = Math.max(GRID_COLUMNS_MIN, Math.min(GRID_COLUMNS_MAX, columns));
+        prefs(c).edit().putInt(KEY_LAUNCHER_COLUMNS, clean).apply();
+    }
+
+    public static boolean isHideAppLabelsEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_HIDE_APP_LABELS, false);
+    }
+
+    public static void setHideAppLabelsEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean(KEY_HIDE_APP_LABELS, enabled).apply();
+    }
+
+    public static Set<String> getHiddenApps(Context c) {
+        Set<String> raw = prefs(c).getStringSet(KEY_HIDDEN_APPS, null);
+        return raw == null ? new HashSet<>() : new HashSet<>(raw);
+    }
+
+    public static void setAppHidden(Context c, String bundleId, boolean hidden) {
+        if (bundleId == null || bundleId.isEmpty()) return;
+        Set<String> next = getHiddenApps(c);
+        if (hidden) next.add(bundleId);
+        else next.remove(bundleId);
+        prefs(c).edit().putStringSet(KEY_HIDDEN_APPS, next).apply();
+    }
+
+    public static void clearHiddenApps(Context c) {
+        prefs(c).edit().remove(KEY_HIDDEN_APPS).apply();
+    }
+
     static Set<String> getPinnedApps(Context c) {
         Set<String> raw = prefs(c).getStringSet(KEY_PINNED_APPS, null);
         return raw == null ? new HashSet<>() : new HashSet<>(raw);
@@ -374,12 +430,15 @@ public final class ContainerSettings {
         if (bundleId == null || bundleId.isEmpty()) return;
         Set<String> pinned = getPinnedApps(c);
         Set<String> unpinned = getUnpinnedUserApps(c);
+        Set<String> hidden = getHiddenApps(c);
         boolean changedPinned = pinned.remove(bundleId);
         boolean changedUnpinned = unpinned.remove(bundleId);
-        if (!changedPinned && !changedUnpinned) return;
+        boolean changedHidden = hidden.remove(bundleId);
+        if (!changedPinned && !changedUnpinned && !changedHidden) return;
         SharedPreferences.Editor editor = prefs(c).edit();
         if (changedPinned) editor.putStringSet(KEY_PINNED_APPS, pinned);
         if (changedUnpinned) editor.putStringSet(KEY_UNPINNED_USER_APPS, unpinned);
+        if (changedHidden) editor.putStringSet(KEY_HIDDEN_APPS, hidden);
         editor.apply();
     }
 

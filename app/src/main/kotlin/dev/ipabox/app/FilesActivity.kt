@@ -3,6 +3,7 @@
 package dev.ipabox.app
 
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -110,6 +111,10 @@ class FilesActivity : ComponentActivity() {
     companion object {
         const val EXTRA_BUNDLE_ID = "dev.ipabox.app.FILES_BUNDLE_ID"
         const val EXTRA_APP_NAME = "dev.ipabox.app.FILES_APP_NAME"
+    }
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLanguage.wrap(newBase))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
