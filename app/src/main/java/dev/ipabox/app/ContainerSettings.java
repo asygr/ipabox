@@ -43,6 +43,9 @@ public final class ContainerSettings {
     private static final String KEY_HW_VIDEO_DECODE = "hw_video_decode_enabled";
     private static final String KEY_CAMERA = "iphone_camera_enabled";
     private static final String KEY_MIC = "guest_microphone_enabled";
+    private static final String KEY_AUDIO_EFFECTS = "system_audio_effects";
+    private static final String KEY_SILEO = "sileo_enabled";
+    private static final String KEY_TWEAKS = "tweaks_enabled";
     private static final String KEY_DEV_BRIDGE = "dev_bridge_enabled";
     private static final String KEY_DEV_LAN = "dev_bridge_lan";
     private static final String KEY_DEV_TOKEN = "dev_bridge_token";
@@ -231,6 +234,34 @@ public final class ContainerSettings {
 
     static void setMicEnabled(Context c, boolean enabled) {
         prefs(c).edit().putBoolean(KEY_MIC, enabled).apply();
+    }
+
+    static boolean isAudioEffectsEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_AUDIO_EFFECTS, false);
+    }
+
+    static void setAudioEffectsEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean(KEY_AUDIO_EFFECTS, enabled).apply();
+    }
+
+    static boolean isSileoEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_SILEO, false);
+    }
+
+    static void setSileoEnabled(Context c, boolean enabled) {
+        android.content.SharedPreferences.Editor editor = prefs(c).edit().putBoolean(KEY_SILEO, enabled);
+        if (!enabled) {
+            editor.putBoolean(KEY_TWEAKS, false);
+        }
+        editor.apply();
+    }
+
+    static boolean isTweaksEnabled(Context c) {
+        return isSileoEnabled(c) && prefs(c).getBoolean(KEY_TWEAKS, false);
+    }
+
+    static void setTweaksEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean(KEY_TWEAKS, enabled && isSileoEnabled(c)).apply();
     }
 
     static boolean isDevBridgeEnabled(Context c) {

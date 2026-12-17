@@ -32,12 +32,14 @@ final class GuestFiles {
     static String installStamp(Context c) {
         String lite = ContainerSettings.isLiteModeEnabled(c) ? "1" : "0";
         String mic = MicLink.enabled(c) ? "1" : "0";
+        String sileo = ContainerSettings.isSileoEnabled(c) ? "1" : "0";
         try {
             android.content.pm.PackageInfo info = c.getPackageManager().getPackageInfo(c.getPackageName(), 0);
             long ver = android.os.Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
-            return info.lastUpdateTime + " " + ver + " " + android.os.Build.FINGERPRINT + " lite=" + lite + " mic=" + mic;
+            return info.lastUpdateTime + " " + ver + " " + android.os.Build.FINGERPRINT
+                    + " lite=" + lite + " mic=" + mic + " sileo=" + sileo;
         } catch (Exception e) {
-            return android.os.Build.FINGERPRINT + " lite=" + lite + " mic=" + mic;
+            return android.os.Build.FINGERPRINT + " lite=" + lite + " mic=" + mic + " sileo=" + sileo;
         }
     }
 
@@ -52,6 +54,8 @@ final class GuestFiles {
         }
         return new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver/iDroidAudio").isFile()
                 && new File(root, "usr/libexec/idroid-installd").isFile()
+                && (!ContainerBridge.hasDirectLaunchDaemon(c)
+                        || new File(root, "usr/libexec/ipabox-daemon").isFile())
                 && new File(root, "usr/libexec/idroid-dns").isFile()
                 && new File(root, "private/var/Managed Preferences/mobile/.GlobalPreferences.plist").isFile();
     }
@@ -67,16 +71,21 @@ final class GuestFiles {
     }
 
     static void install(Context c, File root) {
-        install(c, root, true);
+        install(c, root, true, false);
     }
 
     static void install(Context c, File root, boolean allowCamera) {
+        install(c, root, allowCamera, false);
+    }
+
+    static void install(Context c, File root, boolean allowCamera, boolean enableSileo) {
         timeZone(root);
         boolean cameraEnabled = allowCamera && ContainerSettings.isCameraEnabled(c);
         if (isUpToDate(c, root)) {
             if (cameraEnabled && !new File(root, "System/Library/MediaCapture/ISP.mediacapture").isFile()) {
                 camera(c, root);
             }
+            prepareSileo(c, root, enableSileo);
             return;
         }
         MicLink.prepare(c, Kernel.home(c));
@@ -88,7 +97,17 @@ final class GuestFiles {
         if (cameraEnabled) {
             camera(c, root);
         }
+        prepareSileo(c, root, enableSileo);
         writeStamp(new File(Kernel.home(c), STAMP_FILE), installStamp(c));
+    }
+
+    private static void prepareSileo(Context c, File root, boolean enableSileo) {
+        try {
+            SileoBootstrap.installOrRefresh(
+                    new File(c.getApplicationInfo().sourceDir), root, enableSileo, GuestFiles::setGuestMode);
+        } catch (IOException e) {
+            Log.w(TAG, "cannot prepare rootless bootstrap", e);
+        }
     }
 
     private static void camera(Context c, File root) {
@@ -113,7 +132,7 @@ final class GuestFiles {
                     new File(staging, "ISP.mediacapture").getPath(), inventory.getPath())
                     .redirectErrorStream(true)
                     .redirectOutput(new File(c.getFilesDir(), "fwprep-camera.log")).start();
-            if (!p.waitFor(30, TimeUnit.SECONDS)) {
+            if (!BootWait.exited(p, 30)) {
                 p.destroyForcibly();
                 Log.w(TAG, "Camera preparation timed out");
             } else if (p.exitValue() != 0) Log.w(TAG, "Camera preparation failed (files/fwprep-camera.log)");
@@ -137,7 +156,7 @@ final class GuestFiles {
         }
         if (ContainerBridge.hasDirectLaunchDaemon(c)) {
             byte[] bytes = readApkAsset(c, "assets/daemon/ipabox-daemon");
-            if (bytes != null) writeExecutable(new File(libexec, "idroid-installd"), bytes);
+            if (bytes != null) writeExecutable(new File(libexec, "ipabox-daemon"), bytes);
         }
     }
 
@@ -216,7 +235,7 @@ final class GuestFiles {
                     .redirectErrorStream(true)
                     .redirectOutput(new File(root.getParentFile(), "fwprep-registry.log"))
                     .start();
-            if (!p.waitFor(30, TimeUnit.SECONDS)) p.destroy();
+            if (!BootWait.exited(p, 30)) p.destroy();
             else if (p.exitValue() != 0) Log.w(TAG, "fwprep registry failed (files/fwprep-registry.log)");
         } catch (IOException e) {
             Log.w(TAG, "cannot update IOKit registry", e);
@@ -241,7 +260,7 @@ final class GuestFiles {
                     .redirectErrorStream(true)
                     .redirectOutput(new File(root.getParentFile(), "fwprep-job.log"))
                     .start();
-            if (!p.waitFor(30, TimeUnit.SECONDS)) p.destroy();
+            if (!BootWait.exited(p, 30)) p.destroy();
             else if (p.exitValue() != 0) Log.w(TAG, "fwprep job failed (files/fwprep-job.log)");
         } catch (IOException e) {
             Log.w(TAG, "cannot register guest daemons", e);
@@ -259,6 +278,32 @@ final class GuestFiles {
             }
         } catch (IOException e) {
             return null;
+        }
+    }
+
+    /**
+     * Applies host owner-writable permissions while persisting restrictive guest modes (e.g. 0440
+     * read-only configuration files) in user.idroid.mode, matching kernel/darwin.cpp.
+     */
+    static void setGuestMode(File f, int mode, boolean directory) throws IOException {
+        int guestPerms = mode & 07777;
+        int hostPerms = (guestPerms & 0777) | (directory ? 0700 : 0600);
+        chmod(f, hostPerms);
+        try {
+            if (guestPerms != hostPerms) {
+                byte[] raw = new byte[] {
+                    (byte) (guestPerms & 0xff),
+                    (byte) ((guestPerms >> 8) & 0xff),
+                };
+                android.system.Os.setxattr(f.getPath(), "user.idroid.mode", raw, 0);
+            } else {
+                try {
+                    android.system.Os.removexattr(f.getPath(), "user.idroid.mode");
+                } catch (android.system.ErrnoException ignored) {
+                }
+            }
+        } catch (android.system.ErrnoException e) {
+            throw new IOException("setxattr user.idroid.mode " + Integer.toOctalString(guestPerms) + " " + f, e);
         }
     }
 

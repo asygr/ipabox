@@ -68,6 +68,7 @@ final class AppRegistry {
             "com.apple.RemoteiCloudQuotaUI",
             "com.apple.carkit.DNDBuddy"
     ));
+    private static final Set<String> HIDDEN_INTERNAL_BUNDLES = Collections.singleton("dev.idroid.install");
     private static final LruCache<String, AppInfo> APP_CACHE = new LruCache<String, AppInfo>(8 << 20) {
         @Override protected int sizeOf(String key, AppInfo info) {
             return 512 + (info.icon == null ? 0 : info.icon.getAllocationByteCount());
@@ -146,7 +147,7 @@ final class AppRegistry {
             for (File item : items) {
                 if (!item.isDirectory() || !item.getName().endsWith(".app")) continue;
                 AppInfo info = readApp(item, containerDir, false, null, false, false);
-                if (info != null) apps.add(info);
+                if (info != null && !HIDDEN_INTERNAL_BUNDLES.contains(info.bundleId)) apps.add(info);
             }
         }
         Collections.sort(apps, (a, b) -> a.displayName.compareToIgnoreCase(b.displayName));

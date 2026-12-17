@@ -173,6 +173,10 @@ public class ContainerActivity extends Activity {
     private HapticLink haptics;
     private static CameraLink sharedCamera;
     private android.hardware.display.DisplayManager displayManager;
+    private android.os.PowerManager powerManager;
+    private Object thermalListener;
+    private boolean powerSaveRegistered;
+    private int lastDisplayRotationState = -1;
     private OrientationLockSync orientationLock;
     private int appliedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
     private final android.hardware.display.DisplayManager.DisplayListener displayListener =
@@ -185,10 +189,108 @@ public class ContainerActivity extends Activity {
 
                 @Override
                 public void onDisplayChanged(int displayId) {
-                    if (panel != null) panel.syncRotation();
+                    if (panel == null) return;
+                    android.view.Display d = currentDisplay();
+                    if (d != null && d.getDisplayId() != displayId) return;
+                    syncDisplayRefreshRate(d);
+                    int state = displayRotationState(d);
+                    if (state == -1 || state != lastDisplayRotationState) {
+                        lastDisplayRotationState = state;
+                        panel.syncRotation();
+                    }
                 }
             };
+    private final android.content.BroadcastReceiver powerSaveMode = new android.content.BroadcastReceiver() {
+        @Override
+        public void onReceive(android.content.Context context, Intent intent) {
+            syncDisplayRefreshRate();
+        }
+    };
     private final ReturnKey returnKey = new ReturnKey();
+    private final VolumeKeys volumeKeys = new VolumeKeys() {
+        @Override void delay(boolean start) {
+            if (start) fpsHandler.postDelayed(this, CHORD_MS);
+            else fpsHandler.removeCallbacks(this);
+        }
+        @Override void key(int usage, boolean down) {
+            if (link != null) link.key(usage, down);
+        }
+        @Override void pair(int first, boolean firstDown, int second, boolean secondDown) {
+            if (link != null) link.keyPair(PanelLink.PAGE_CONSUMER, first, firstDown, second, secondDown);
+        }
+    };
+
+    private static int displayRotationState(android.view.Display d) {
+        if (d == null) return -1;
+        int rot = d.getRotation() & 3;
+        android.view.Display.Mode mode = d.getMode();
+        int natLand = (mode != null && mode.getPhysicalWidth() > 0 && mode.getPhysicalHeight() > 0)
+                ? (mode.getPhysicalWidth() > mode.getPhysicalHeight() ? 1 : 0)
+                : 2;
+        return (rot << 2) | natLand;
+    }
+
+    @android.annotation.TargetApi(36)
+    private void registerDisplayListenerApi36() {
+        displayManager.registerDisplayListener(
+                getMainExecutor(),
+                android.hardware.display.DisplayManager.EVENT_TYPE_DISPLAY_CHANGED
+                        | android.hardware.display.DisplayManager.EVENT_TYPE_DISPLAY_REFRESH_RATE,
+                displayListener);
+    }
+
+    @android.annotation.TargetApi(29)
+    private void registerThermalListener() {
+        if (powerManager == null || thermalListener != null) return;
+        android.os.PowerManager.OnThermalStatusChangedListener l = status -> syncDisplayRefreshRate();
+        powerManager.addThermalStatusListener(getMainExecutor(), l);
+        thermalListener = l;
+    }
+
+    @android.annotation.TargetApi(29)
+    private void unregisterThermalListener() {
+        if (powerManager != null && thermalListener != null) {
+            powerManager.removeThermalStatusListener(
+                    (android.os.PowerManager.OnThermalStatusChangedListener) thermalListener);
+        }
+        thermalListener = null;
+    }
+
+    @android.annotation.TargetApi(29)
+    private boolean isThermallyThrottled() {
+        return powerManager != null
+                && powerManager.getCurrentThermalStatus() >= android.os.PowerManager.THERMAL_STATUS_MODERATE;
+    }
+
+    private boolean isDisplayRateCapped() {
+        if (powerManager == null) return false;
+        return powerManager.isPowerSaveMode()
+                || (Build.VERSION.SDK_INT >= 29 && isThermallyThrottled());
+    }
+
+    @SuppressWarnings("deprecation")
+    private android.view.Display currentDisplay() {
+        android.view.Display d = panel != null ? panel.getDisplay() : null;
+        if (d != null) return d;
+        if (Build.VERSION.SDK_INT >= 30) d = getDisplay();
+        if (d != null) return d;
+        WindowManager wm = getWindowManager();
+        return wm != null ? wm.getDefaultDisplay() : null;
+    }
+
+    private void syncDisplayRefreshRate() {
+        syncDisplayRefreshRate(currentDisplay());
+    }
+
+    private void syncDisplayRefreshRate(android.view.Display d) {
+        if (d == null) return;
+        android.view.Display.Mode mode = d.getMode();
+        float modeHz = mode != null ? mode.getRefreshRate() : 0f;
+        float liveHz = d.getRefreshRate();
+        if (modeHz > 0f || liveHz > 0f) {
+            DisplayLink.displayRefreshRate(d.getDisplayId(), modeHz, liveHz, isDisplayRateCapped());
+        }
+    }
     private Thread bootWatch;
     private PanelView panel;
     private HomeReady homeReady;
@@ -204,6 +306,7 @@ public class ContainerActivity extends Activity {
         public void run() {
             if (!resumed || panel == null) return;
             panel.sampleFrames();
+            syncDisplayRefreshRate();
             fpsHandler.postDelayed(this, 1000);
         }
     };
@@ -288,6 +391,7 @@ public class ContainerActivity extends Activity {
             panel.setAppRevealAllowed(false);
         }
         displayManager = (android.hardware.display.DisplayManager) getSystemService(DISPLAY_SERVICE);
+        powerManager = getSystemService(android.os.PowerManager.class);
         orientationLock = new OrientationLockSync(
                 this,
                 this::syncRequestedOrientation,
@@ -529,7 +633,6 @@ public class ContainerActivity extends Activity {
             if (e.getAction() == KeyEvent.ACTION_UP && !e.isCanceled()) backWithoutGesture();
             return true;
         }
-        int usage;
         switch (e.getKeyCode()) {
             case KeyEvent.KEYCODE_ENTER:
             case KeyEvent.KEYCODE_NUMPAD_ENTER: {
@@ -542,13 +645,14 @@ public class ContainerActivity extends Activity {
                 }
                 return returnKey.handle(e, link) || super.dispatchKeyEvent(e);
             }
-            case KeyEvent.KEYCODE_VOLUME_UP: usage = PanelLink.USAGE_VOLUME_UP; break;
-            case KeyEvent.KEYCODE_VOLUME_DOWN: usage = PanelLink.USAGE_VOLUME_DOWN; break;
+            case KeyEvent.KEYCODE_VOLUME_UP:
+            case KeyEvent.KEYCODE_VOLUME_DOWN:
+                if (e.getRepeatCount() == 0 && (e.getAction() == KeyEvent.ACTION_DOWN || e.getAction() == KeyEvent.ACTION_UP))
+                    volumeKeys.handle(e.getKeyCode() == KeyEvent.KEYCODE_VOLUME_UP,
+                            e.getAction() == KeyEvent.ACTION_DOWN, e.isCanceled(), true);
+                return true;
             default: return super.dispatchKeyEvent(e);
         }
-        if (e.getRepeatCount() == 0 && (e.getAction() == KeyEvent.ACTION_DOWN || e.getAction() == KeyEvent.ACTION_UP))
-            link.key(usage, e.getAction() == KeyEvent.ACTION_DOWN);
-        return true;
     }
 
     @android.annotation.TargetApi(28)
@@ -694,6 +798,7 @@ public class ContainerActivity extends Activity {
         if (mic != null) mic.focus(false);
         resumed = false;
         returnKey.cancel();
+        volumeKeys.cancel();
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(reapplyImmersive);
         super.onPause();
@@ -707,6 +812,7 @@ public class ContainerActivity extends Activity {
             applyImmersiveMode();
         } else {
             returnKey.cancel();
+            volumeKeys.cancel();
             View decor = getWindow().peekDecorView();
             if (decor != null) decor.removeCallbacks(reapplyImmersive);
         }
@@ -794,10 +900,25 @@ public class ContainerActivity extends Activity {
         activityStarted = true;
         kernelReadyForLaunch = false;
         if (displayManager != null) {
-            displayManager.registerDisplayListener(displayListener, fpsHandler);
+            if (Build.VERSION.SDK_INT >= 36) registerDisplayListenerApi36();
+            else displayManager.registerDisplayListener(displayListener, fpsHandler);
+        }
+        if (Build.VERSION.SDK_INT >= 29) registerThermalListener();
+        if (!powerSaveRegistered) {
+            android.content.IntentFilter powerSave =
+                    new android.content.IntentFilter(android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(powerSaveMode, powerSave, android.content.Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(powerSaveMode, powerSave);
+            }
+            powerSaveRegistered = true;
         }
         if (orientationLock != null) orientationLock.start();
+        android.view.Display startDisplay = currentDisplay();
+        lastDisplayRotationState = displayRotationState(startDisplay);
         if (panel != null) panel.syncRotation();
+        syncDisplayRefreshRate(startDisplay);
         final android.content.Context app = getApplicationContext();
         startControlObserver(app);
         if (pendingBundleId != null
@@ -983,7 +1104,14 @@ public class ContainerActivity extends Activity {
         containerRunningForPeripherals = false;
         pendingPeripheralLink = null;
         pendingPeripheralSound = null;
+        volumeKeys.cancel();
         if (displayManager != null) displayManager.unregisterDisplayListener(displayListener);
+        if (Build.VERSION.SDK_INT >= 29) unregisterThermalListener();
+        if (powerSaveRegistered) {
+            powerSaveRegistered = false;
+            unregisterReceiver(powerSaveMode);
+        }
+        lastDisplayRotationState = -1;
         if (orientationLock != null) orientationLock.stop();
         sessionGen++;
         activityStarted = false;

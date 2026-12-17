@@ -220,6 +220,9 @@
     <string name="settings_hw_video_decode_detail">实验性：通过 Android MediaCodec 硬解 AVPlayer 视频</string>
     <string name="settings_camera">iPhone 相机</string>
     <string name="settings_camera_detail">不使用相机时可关闭此功能，减少内存和 GPU 占用。下次启动容器时生效。</string>
+    <string name="settings_audio_effects">系统音效</string>
+    <string name="settings_audio_effects_on">让容器音频走普通混音路径，使设备可应用系统音效（如杜比全景声 / 空间音频，视设备与耳机支持而定）；若发现铃声与振动不同步可关闭</string>
+    <string name="settings_audio_effects_off">低延迟路径（默认），保持铃声与振动同步</string>
     <string name="camera_permission_off">请在 Android 的 IpaBox 应用设置中允许使用相机。</string>
     <string name="settings_logs">分享诊断日志</string>
     <string name="settings_logs_detail">打包容器、GPU Host 与启动日志为 ZIP 文件</string>
@@ -567,4 +570,27 @@
     <string name="crashes_failed">暂时无法读取日志，请稍后重试。</string>
     <string name="crashes_app">应用 · %1$s\n%2$s × %3$d</string>
     <string name="crashes_extension">扩展 · %1$s\n%2$s × %3$d</string>
+    <string name="settings_sileo_group">软件包与插件</string>
+    <string name="settings_sileo">Sileo 与 rootless 环境</string>
+    <string name="settings_sileo_detail">在 /var/jb 下安装 Procursus 命令行工具、dpkg/apt 与 Sileo</string>
+    <string name="settings_sileo_confirm">启用 Sileo？</string>
+    <string name="settings_sileo_enable">启用</string>
+    <string name="settings_sileo_warning">仅供学习。Sileo 默认关闭。首次启用后，下次启动将安装 Sileo 和 Procursus。再次启用会沿用现有环境，不会恢复已卸载的软件包。软件包能运行脚本并修改虚拟设备中的文件，请只安装可信的软件包。\n\n插件注入需单独开启开关并安装注入器。关闭 Sileo 后，已安装的软件包和图标仍会保留。</string>
+    <string name="settings_tweaks">启用插件注入</string>
+    <string name="settings_tweaks_detail">下次启动时将已安装的插件加载到 SpringBoard 和客体应用</string>
+    <string name="settings_tweaks_confirm">启用插件注入？</string>
+    <string name="settings_tweaks_enable">启用注入</string>
+    <string name="settings_tweaks_warning">默认关闭。此设置在下次启动时生效，且仅在安装了兼容的注入器和插件后才会加载插件。插件在 SpringBoard 和客体应用中运行，可读取或修改客体数据，也可能导致崩溃或无法启动。请只安装可信且兼容此 iOS 版本的插件。\n\nSpringBoard 连续崩溃后，IpaBox 会尝试不加载插件启动并显示安全模式提醒；此措施无法解决所有故障。若需恢复，请关闭此开关并重启客体系统，再到 Sileo 中移除有问题的插件。关闭开关不会卸载软件包或撤销其改动。</string>
+    <string name="safemode_channel">安全模式提醒</string>
+    <string name="safemode_title">SpringBoard 已进入安全模式</string>
+    <string name="safemode_body_culprit">启用插件后 SpringBoard 反复崩溃，已临时禁用插件。\n\n疑似插件：%1$s\n\n请打开 Sileo 卸载该插件，然后注销桌面。</string>
+    <string name="safemode_body_loaded">启用插件后 SpringBoard 反复崩溃，已临时禁用插件。\n\n已加载插件：%1$s\n\n请打开 Sileo 卸载不兼容的插件，然后注销桌面。</string>
+    <string name="safemode_body_unknown">启用插件后 SpringBoard 反复崩溃，已临时禁用插件。\n\n请打开 Sileo 卸载最近安装的插件，然后注销桌面。</string>
+    <string name="settings_restart_container">一键重启容器</string>
+    <string name="settings_restart_container_detail">重启 iOS 内核与 GPU 进程，使最新配置立即生效（不清除应用数据）</string>
+    <string name="settings_restart_banner_text">部分已修改的设置需重启容器后生效</string>
+    <string name="settings_restart_action">立即重启</string>
+    <string name="settings_restarting">正在重启…</string>
+    <string name="settings_restart_done">iOS 容器已重启，新设置已生效</string>
+    <string name="settings_restart_failed">重启容器失败（%1$s）</string>
 </resources>

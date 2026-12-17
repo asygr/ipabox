@@ -25,6 +25,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -40,6 +41,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -51,16 +53,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -162,6 +167,8 @@ class SettingsActivity : ComponentActivity() {
                 .append(", DisableBackdropCompute: ")
                 .append(if (ContainerSettings.isDisableBackdropCompute(c)) "on" else "off")
                 .append(", LiteMode: ").append(if (ContainerSettings.isLiteModeEnabled(c)) "on" else "off")
+                .append(", Sileo: ").append(if (ContainerSettings.isSileoEnabled(c)) "on" else "off")
+                .append(", Tweaks: ").append(if (ContainerSettings.isTweaksEnabled(c)) "on" else "off")
                 .append(", Mic: ").append(if (MicLink.enabled(c)) "on" else "off").append('\n')
             s.append("- Setup: ").append(if (Setup.needed(c)) "not done" else "done")
                 .append(", runtime ").append(if (Kernel.hasFirmware(c)) "installed" else "not installed").append('\n')
@@ -241,6 +248,16 @@ private fun SettingsScreen(
     var autoPrewarm by remember { mutableStateOf(ContainerSettings.isAutoPrewarmEnabled(context)) }
     var liteMode by remember { mutableStateOf(ContainerSettings.isLiteModeEnabled(context)) }
     var fastSwitch by remember { mutableStateOf(ContainerSettings.isFastAppSwitchEnabled(context)) }
+    val sileoAvailable = remember {
+        SileoBootstrap.available(
+            java.io.File(context.applicationInfo.sourceDir),
+            java.io.File(Kernel.home(context), "root"),
+        )
+    }
+    var sileoEnabled by remember { mutableStateOf(ContainerSettings.isSileoEnabled(context)) }
+    var tweaksEnabled by remember { mutableStateOf(ContainerSettings.isTweaksEnabled(context)) }
+    var showSileoConfirm by remember { mutableStateOf(false) }
+    var showTweaksConfirm by remember { mutableStateOf(false) }
     var showSystemTools by remember { mutableStateOf(ContainerSettings.isShowSystemToolsEnabled(context)) }
     var storageStats by remember { mutableStateOf<AppRegistry.StorageStats?>(null) }
     var showDeleteSystemConfirm by remember { mutableStateOf(false) }
@@ -257,6 +274,7 @@ private fun SettingsScreen(
     var micOptedIn by remember { mutableStateOf(MicLink.optedIn(context)) }
     var micEnabled by remember { mutableStateOf(MicLink.enabled(context)) }
     var showMicDeniedDialog by remember { mutableStateOf(false) }
+    var audioEffects by remember { mutableStateOf(ContainerSettings.isAudioEffectsEnabled(context)) }
     var floatingBar by remember { mutableStateOf(ContainerSettings.isFloatingBarEnabled(context)) }
     var displayPoints by remember { mutableStateOf(ContainerSettings.getDisplayPoints(context)) }
     var showDisplayZoomDialog by remember { mutableStateOf(false) }
@@ -264,6 +282,8 @@ private fun SettingsScreen(
     var pixelPerfect by remember { mutableStateOf(ContainerSettings.isPixelPerfectEnabled(context)) }
     var showShutdownConfirm by remember { mutableStateOf(false) }
     var shuttingDown by remember { mutableStateOf(false) }
+    var restartingContainer by remember { mutableStateOf(false) }
+    var pendingRestart by remember { mutableStateOf(false) }
     var showSafeModeConfirm by remember { mutableStateOf(false) }
     var startingSafeMode by remember { mutableStateOf(false) }
     var sharedFolderLabel by remember { mutableStateOf<String?>(null) }
@@ -290,6 +310,10 @@ private fun SettingsScreen(
     var availableUpdate by remember { mutableStateOf<UpdateChecker.ReleaseInfo?>(null) }
     var autoCheckUpdate by remember { mutableStateOf(ContainerSettings.isAutoCheckUpdateEnabled(context)) }
 
+    val markRestartNeeded: () -> Unit = {
+        if (Kernel.isRunning(appContext)) pendingRestart = true
+    }
+
     val notifLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { }
@@ -297,9 +321,14 @@ private fun SettingsScreen(
     val micPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        val wasOptedIn = MicLink.optedIn(context)
+        val wasEnabled = MicLink.enabled(context)
         ContainerSettings.setMicEnabled(context, granted)
         micOptedIn = MicLink.optedIn(context)
         micEnabled = MicLink.enabled(context)
+        if (micOptedIn != wasOptedIn || micEnabled != wasEnabled) {
+            markRestartNeeded()
+        }
         if (!granted && !activity.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
             showMicDeniedDialog = true
         }
@@ -382,6 +411,36 @@ private fun SettingsScreen(
         handleBack()
     }
 
+    val triggerContainerRestart: () -> Unit = {
+        if (!restartingContainer && !shuttingDown && !startingSafeMode) {
+            if (DownloadService.running() || DownloadService.installing()) {
+                Toast.makeText(context, R.string.settings_shutdown_busy, Toast.LENGTH_LONG).show()
+            } else if (!Kernel.hasFirmware(appContext) || Setup.needed(appContext)) {
+                Toast.makeText(context, R.string.settings_safe_mode_setup, Toast.LENGTH_SHORT).show()
+            } else {
+                restartingContainer = true
+                scope.launch(Dispatchers.IO) {
+                    ContainerActivity.finishAllTasks()
+                    Kernel.shutdown(appContext)
+                    val state = Kernel.boot(appContext)
+                    withContext(Dispatchers.Main) {
+                        restartingContainer = false
+                        if (state == Kernel.State.RUNNING) {
+                            pendingRestart = false
+                            Toast.makeText(context, R.string.settings_restart_done, Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.settings_restart_failed, state.name),
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     val title = when (page) {
         SettingsActivity.Page.MAIN -> stringResource(R.string.settings_title)
         SettingsActivity.Page.APPEARANCE -> stringResource(R.string.settings_cat_appearance)
@@ -422,6 +481,60 @@ private fun SettingsScreen(
                     containerColor = MaterialTheme.colorScheme.surface,
                 ),
             )
+        },
+        bottomBar = {
+            AnimatedVisibility(visible = pendingRestart || restartingContainer) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    tonalElevation = 6.dp,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.RestartAlt,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = stringResource(
+                                if (restartingContainer) R.string.settings_restarting
+                                else R.string.settings_restart_banner_text,
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = triggerContainerRestart,
+                            enabled = !restartingContainer,
+                        ) {
+                            Text(
+                                text = stringResource(
+                                    if (restartingContainer) R.string.settings_restarting
+                                    else R.string.settings_restart_action,
+                                ),
+                                maxLines = 1,
+                            )
+                        }
+                        if (!restartingContainer) {
+                            IconButton(onClick = { pendingRestart = false }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = stringResource(android.R.string.cancel),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         },
     ) { innerPadding ->
         AnimatedContent(
@@ -753,8 +866,11 @@ private fun SettingsScreen(
                                         SegmentedButton(
                                             selected = displayScale == scaleOpt,
                                             onClick = {
-                                                displayScale = scaleOpt
-                                                ContainerSettings.setDisplayScale(context, scaleOpt)
+                                                if (displayScale != scaleOpt) {
+                                                    displayScale = scaleOpt
+                                                    ContainerSettings.setDisplayScale(context, scaleOpt)
+                                                    markRestartNeeded()
+                                                }
                                             },
                                             shape = SegmentedButtonDefaults.itemShape(
                                                 index = index,
@@ -825,6 +941,7 @@ private fun SettingsScreen(
                                 onCheckedChange = { on ->
                                     liteMode = on
                                     ContainerSettings.setLiteModeEnabled(context, on)
+                                    markRestartNeeded()
                                 },
                             )
                             HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
@@ -835,8 +952,47 @@ private fun SettingsScreen(
                                 onCheckedChange = { on ->
                                     fastSwitch = on
                                     ContainerSettings.setFastAppSwitchEnabled(context, on)
+                                    markRestartNeeded()
                                 },
                             )
+                        }
+
+                        if (sileoAvailable) {
+                            SettingsSectionLabel(stringResource(R.string.settings_sileo_group))
+                            SettingsGroupCard {
+                                SettingsSwitchRow(
+                                    title = stringResource(R.string.settings_sileo),
+                                    detail = "${stringResource(R.string.settings_sileo_detail)} · ${stringResource(R.string.phone_next_boot)}",
+                                    checked = sileoEnabled,
+                                    onCheckedChange = { on ->
+                                        if (!on) {
+                                            sileoEnabled = false
+                                            tweaksEnabled = false
+                                            ContainerSettings.setSileoEnabled(context, false)
+                                            markRestartNeeded()
+                                        } else {
+                                            showSileoConfirm = true
+                                        }
+                                    },
+                                )
+                                if (sileoEnabled) {
+                                    HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                    SettingsSwitchRow(
+                                        title = stringResource(R.string.settings_tweaks),
+                                        detail = stringResource(R.string.settings_tweaks_detail),
+                                        checked = tweaksEnabled,
+                                        onCheckedChange = { on ->
+                                            if (!on) {
+                                                tweaksEnabled = false
+                                                ContainerSettings.setTweaksEnabled(context, false)
+                                                markRestartNeeded()
+                                            } else {
+                                                showTweaksConfirm = true
+                                            }
+                                        },
+                                    )
+                                }
+                            }
                         }
 
                         SettingsSectionLabel(stringResource(R.string.settings_container_permissions_group))
@@ -861,6 +1017,15 @@ private fun SettingsScreen(
 
                         SettingsSectionLabel(stringResource(R.string.settings_storage_manage_group))
                         SettingsGroupCard {
+                            SettingsClickRow(
+                                title = stringResource(
+                                    if (restartingContainer) R.string.settings_restarting
+                                    else R.string.settings_restart_container,
+                                ),
+                                detail = stringResource(R.string.settings_restart_container_detail),
+                                onClick = { triggerContainerRestart() },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
                             SettingsClickRow(
                                 title = stringResource(R.string.settings_shutdown_container),
                                 detail = stringResource(R.string.settings_shutdown_container_detail),
@@ -916,6 +1081,7 @@ private fun SettingsScreen(
                                 onCheckedChange = {
                                     gpuEnabled = it
                                     ContainerSettings.setGpuEnabled(context, it)
+                                    markRestartNeeded()
                                 },
                             )
                             if (GpuHost.carriesTurnip(context)) {
@@ -945,8 +1111,11 @@ private fun SettingsScreen(
                                             SegmentedButton(
                                                 selected = gpuDriverMode == mode,
                                                 onClick = {
-                                                    gpuDriverMode = mode
-                                                    ContainerSettings.setGpuDriverMode(context, mode)
+                                                    if (gpuDriverMode != mode) {
+                                                        gpuDriverMode = mode
+                                                        ContainerSettings.setGpuDriverMode(context, mode)
+                                                        markRestartNeeded()
+                                                    }
                                                 },
                                                 shape = SegmentedButtonDefaults.itemShape(
                                                     index = index,
@@ -1000,8 +1169,11 @@ private fun SettingsScreen(
                                         SegmentedButton(
                                             selected = refreshMode == mode,
                                             onClick = {
-                                                refreshMode = mode
-                                                ContainerSettings.setRefreshMode(context, mode)
+                                                if (refreshMode != mode) {
+                                                    refreshMode = mode
+                                                    ContainerSettings.setRefreshMode(context, mode)
+                                                    markRestartNeeded()
+                                                }
                                             },
                                             shape = SegmentedButtonDefaults.itemShape(
                                                 index = index,
@@ -1025,6 +1197,7 @@ private fun SettingsScreen(
                                 onCheckedChange = {
                                     disableBackdrop = it
                                     ContainerSettings.setDisableBackdropCompute(context, it)
+                                    markRestartNeeded()
                                 },
                             )
                             HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
@@ -1035,6 +1208,7 @@ private fun SettingsScreen(
                                 onCheckedChange = {
                                     hwVideoDecode = it
                                     ContainerSettings.setHwVideoDecodeEnabled(context, it)
+                                    markRestartNeeded()
                                 },
                             )
                             HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
@@ -1045,6 +1219,7 @@ private fun SettingsScreen(
                                 onCheckedChange = {
                                     cameraEnabled = it
                                     ContainerSettings.setCameraEnabled(context, it)
+                                    markRestartNeeded()
                                 },
                             )
                             HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
@@ -1065,7 +1240,21 @@ private fun SettingsScreen(
                                         ContainerSettings.setMicEnabled(context, on)
                                         micOptedIn = MicLink.optedIn(context)
                                         micEnabled = MicLink.enabled(context)
+                                        markRestartNeeded()
                                     }
+                                },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.settings_audio_effects),
+                                detail = stringResource(
+                                    if (audioEffects) R.string.settings_audio_effects_on
+                                    else R.string.settings_audio_effects_off,
+                                ),
+                                checked = audioEffects,
+                                onCheckedChange = {
+                                    audioEffects = it
+                                    ContainerSettings.setAudioEffectsEnabled(context, it)
                                 },
                             )
                         }
@@ -1644,8 +1833,11 @@ private fun SettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    turnipMode = mode
-                                    ContainerSettings.setTurnipMode(context, mode)
+                                    if (turnipMode != mode) {
+                                        turnipMode = mode
+                                        ContainerSettings.setTurnipMode(context, mode)
+                                        markRestartNeeded()
+                                    }
                                     showTurnipDialog = false
                                 }
                                 .padding(vertical = 8.dp),
@@ -1680,8 +1872,11 @@ private fun SettingsScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    displayPoints = pts
-                                    ContainerSettings.setDisplayPoints(context, pts)
+                                    if (displayPoints != pts) {
+                                        displayPoints = pts
+                                        ContainerSettings.setDisplayPoints(context, pts)
+                                        markRestartNeeded()
+                                    }
                                     showDisplayZoomDialog = false
                                 }
                                 .padding(vertical = 8.dp),
@@ -1725,6 +1920,7 @@ private fun SettingsScreen(
                             ContainerActivity.finishAllTasks()
                             withContext(Dispatchers.Main) {
                                 shuttingDown = false
+                                pendingRestart = false
                                 Toast.makeText(context, R.string.settings_shutdown_done, Toast.LENGTH_SHORT).show()
                             }
                         }
@@ -1930,6 +2126,56 @@ private fun SettingsScreen(
             confirmButton = {
                 TextButton(onClick = { showCrashesDialog = false }) {
                     Text(stringResource(android.R.string.ok))
+                }
+            },
+        )
+    }
+
+    if (showSileoConfirm) {
+        AlertDialog(
+            onDismissRequest = { showSileoConfirm = false },
+            title = { Text(stringResource(R.string.settings_sileo_confirm)) },
+            text = { Text(stringResource(R.string.settings_sileo_warning)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showSileoConfirm = false
+                        sileoEnabled = true
+                        ContainerSettings.setSileoEnabled(context, true)
+                        markRestartNeeded()
+                    },
+                ) {
+                    Text(stringResource(R.string.settings_sileo_enable))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSileoConfirm = false }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (showTweaksConfirm) {
+        AlertDialog(
+            onDismissRequest = { showTweaksConfirm = false },
+            title = { Text(stringResource(R.string.settings_tweaks_confirm)) },
+            text = { Text(stringResource(R.string.settings_tweaks_warning)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showTweaksConfirm = false
+                        tweaksEnabled = true
+                        ContainerSettings.setTweaksEnabled(context, true)
+                        markRestartNeeded()
+                    },
+                ) {
+                    Text(stringResource(R.string.settings_tweaks_enable))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTweaksConfirm = false }) {
+                    Text(stringResource(android.R.string.cancel))
                 }
             },
         )

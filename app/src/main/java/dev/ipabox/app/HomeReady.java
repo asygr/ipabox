@@ -2,6 +2,7 @@
 
 package dev.ipabox.app;
 
+import android.app.Activity;
 import android.content.Context;
 import android.os.FileObserver;
 
@@ -13,6 +14,7 @@ import java.io.File;
  */
 final class HomeReady {
     private static final String NAME = "home-ready";
+    private static final String REBOOT_REQUEST = "reboot-request";
 
     private static File dir(Context c) {
         return new File(Kernel.home(c), "root/private/var/idroid");
@@ -20,6 +22,7 @@ final class HomeReady {
 
     static void forget(Context c) {
         new File(dir(c), NAME).delete();
+        new File(dir(c), REBOOT_REQUEST).delete();
     }
 
     static boolean isReady(Context c) {
@@ -36,6 +39,7 @@ final class HomeReady {
     private final File dir;
     private final PanelView panel;
     private final Runnable onReadyCallback;
+    private final Activity activity;
     private FileObserver observer;
     private long lastNotifiedStamp = -1L;
 
@@ -43,6 +47,7 @@ final class HomeReady {
         this.dir = dir(c);
         this.panel = panel;
         this.onReadyCallback = onReadyCallback;
+        this.activity = c instanceof Activity ? (Activity) c : null;
     }
 
     boolean isReadyNow() {
@@ -57,9 +62,15 @@ final class HomeReady {
             @Override
             public void onEvent(int event, String path) {
                 if (NAME.equals(path)) check();
+                else if (REBOOT_REQUEST.equals(path) && (event & FileObserver.MOVED_TO) != 0)
+                    checkRebootRequest();
+                else if (SafeModeNotice.NAME.equals(path)
+                        && (event & (FileObserver.MOVED_TO | FileObserver.CLOSE_WRITE)) != 0)
+                    SafeModeNotice.checkAndShow(activity);
             }
         };
         observer.startWatching();
+        checkRebootRequest();
         check();
     }
 
@@ -68,11 +79,28 @@ final class HomeReady {
         observer = null;
     }
 
-    private void check() {
+    private synchronized void checkRebootRequest() {
+        if (observer == null || activity == null) return;
+        if (!new File(dir, REBOOT_REQUEST).delete()) return;
+        int boot = Kernel.generation();
+        Context app = activity.getApplicationContext();
+        new Thread(() -> {
+            // Let pkgd return the command result to Sileo before ending its guest process.
+            android.os.SystemClock.sleep(250);
+            if (!Kernel.restartIfCurrent(app, boot)) return;
+            activity.runOnUiThread(() -> {
+                if (!activity.isFinishing() && !activity.isDestroyed()) activity.recreate();
+            });
+        }, "package guest reboot").start();
+    }
+
+    private synchronized void check() {
+        if (observer == null) return;
         File f = new File(dir, NAME);
         boolean ready = f.exists();
         long stamp = ready ? f.lastModified() : 0L;
         panel.onReady(ready, stamp);
+        SafeModeNotice.checkAndShow(activity);
         if (ready) {
             if (stamp != lastNotifiedStamp) {
                 lastNotifiedStamp = stamp;

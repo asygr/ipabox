@@ -1205,6 +1205,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     public boolean onTouchEvent(MotionEvent e) {
         if (link == null) return false;
         int action = e.getActionMasked();
+        // Ask ViewRootImpl for every move right as the gesture starts, without queueing them
+        // behind the next choreographer frame callback.
+        if (action == MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(e);
         synchronized (lock) {
             if (splashStart != 0) {
                 if (up(SystemClock.uptimeMillis()) && splashFade == 0 && action == MotionEvent.ACTION_DOWN) {

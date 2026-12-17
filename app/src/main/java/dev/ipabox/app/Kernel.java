@@ -52,11 +52,11 @@ final class Kernel {
 
     static boolean isRunning() {
         File sock = lastPanelSocket;
-        return (process != null && process.isAlive()) || (sock != null && panelAnswers(sock));
+        return process != null ? process.isAlive() : (sock != null && panelAnswers(sock));
     }
 
     static boolean isRunning(Context c) {
-        return (process != null && process.isAlive()) || panelAnswers(c);
+        return process != null ? process.isAlive() : panelAnswers(c);
     }
 
     static boolean isGpuHostRunning() {
@@ -153,6 +153,7 @@ final class Kernel {
                 Log.w(TAG, "could not refresh MobileGestalt scale");
             }
         }
+        SafeModeNotice.forget(c);
         HomeReady.forget(c);
         OrientationLockSync.forget(c);
         ContainerBridge.clearPendingLaunchCommands(c);
@@ -180,7 +181,11 @@ final class Kernel {
             cmd.add(display.spec());
         }
         MicLink.prepare(c, home);
-        GuestFiles.install(c, new File(home, "root"), !safe);
+        File root = new File(home, "root");
+        boolean sileo = !safe && ContainerSettings.isSileoEnabled(c);
+        GuestFiles.install(c, root, !safe, sileo);
+        sileo = sileo && SileoBootstrap.isInstalled(root);
+        boolean tweaks = sileo && ContainerSettings.isTweaksEnabled(c);
         List<String> gpu = safe ? java.util.Collections.emptyList() : GpuHost.start(c, home, display);
         bootedInSafeMode = safe;
         bootedWithGpu = !gpu.isEmpty();
@@ -189,6 +194,8 @@ final class Kernel {
             cmd.add("--system-env");
             cmd.add("CA_DISABLE_ASYNCHRONOUS=1");
         }
+        if (sileo && !extra.contains("--sileo")) cmd.add("--sileo");
+        if (tweaks && !extra.contains("--tweaks")) cmd.add("--tweaks");
         int beforeExtra = cmd.size();
         cmd.addAll(extra);
         Locales.apply(c, new File(home, "root"));
@@ -224,7 +231,14 @@ final class Kernel {
     }
 
     private static int optionWidth(String arg) {
-        return "--no-qos-nice".equals(arg) ? 1 : 2;
+        return "--no-qos-nice".equals(arg)
+                || "--sileo".equals(arg)
+                || "--tweaks".equals(arg)
+                || "--avc-decoder".equals(arg)
+                || "--hevc-decoder".equals(arg)
+                || "--pacga-trap".equals(arg)
+                ? 1
+                : 2;
     }
 
     private static List<String> takeDecoderOptions(List<String> args) {
@@ -313,11 +327,20 @@ final class Kernel {
 
     static synchronized void shutdown(Context c) {
         shutdown();
+        SafeModeNotice.forget(c);
         HomeReady.forget(c);
         OrientationLockSync.forget(c);
         ContainerBridge.clearPendingLaunchCommands(c);
         ContainerBridge.clearLastLaunchResult(c);
         ContainerBridge.clearForegroundState(c);
+    }
+
+    /** Accepts a delayed package reboot only while its original guest boot still owns it. */
+    static synchronized boolean restartIfCurrent(Context c, int expectedGeneration) {
+        if (generation != expectedGeneration || !hasFirmware(c)) return false;
+        shutdown(c);
+        boot(c);
+        return true;
     }
 
     /** Staging directory for deferred/retried deletion of a removed iOS system root. */

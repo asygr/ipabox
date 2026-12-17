@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// IpaBox guest daemon: replaces idroid-installd with single-shot direct app launch,
-// foreground exit/crash monitoring, and uninstall control over
-// /private/var/mobile/Media/IpaBoxControl while preserving IPA inbox installation.
+// IpaBox guest daemon: handles direct app launch, foreground exit/crash monitoring,
+// uninstall control, photo import, and orientation-lock commands over
+// /private/var/mobile/Media/IpaBoxControl while upstream idroid-installd handles IPA/Sileo installs.
 //
 // Written in pure C99 + global blocks against Objective-C / C runtime symbols so it
 // cross-compiles cleanly from Linux/WSL using Clang + ld64.lld as well as macOS Xcode.
@@ -17,6 +17,7 @@
 #define DARWIN_O_WRONLY 1
 #define DARWIN_O_RDWR 2
 #define DARWIN_O_APPEND 0x8
+#define DARWIN_O_NONBLOCK 0x4
 #define DARWIN_O_CREAT 0x200
 #define DARWIN_O_TRUNC 0x400
 #define DARWIN_O_CLOEXEC 0x1000000
@@ -33,54 +34,9 @@
 #define DARWIN_QOS_CLASS_USER_INITIATED 0x19
 #define DARWIN_CLOCK_MONOTONIC 6
 #define DARWIN_DISPATCH_TIME_NOW 0ULL
-#define NS_DATA_READING_MAPPED_IF_SAFE 1u
 #define CF_STRING_ENCODING_UTF8 0x08000100u
 
-// Mach-O definitions.
-#define MH_MAGIC_64_VAL 0xfeedfacfu
-#define FAT_CIGAM_VAL 0xbebafecau
-#define CPU_TYPE_ARM64_VAL 0x0100000c
-#define LC_ENCRYPTION_INFO_64_VAL 0x2cu
-
-struct macho_header_64 {
-  uint32_t magic;
-  int32_t cputype;
-  int32_t cpusubtype;
-  uint32_t filetype;
-  uint32_t ncmds;
-  uint32_t sizeofcmds;
-  uint32_t flags;
-  uint32_t reserved;
-};
-
-struct fat_hdr {
-  uint32_t magic;
-  uint32_t nfat_arch;
-};
-
-struct fat_arch_entry {
-  int32_t cputype;
-  int32_t cpusubtype;
-  uint32_t offset;
-  uint32_t size;
-  uint32_t align;
-};
-
-struct load_cmd {
-  uint32_t cmd;
-  uint32_t cmdsize;
-};
-
-struct enc_info_cmd_64 {
-  uint32_t cmd;
-  uint32_t cmdsize;
-  uint32_t cryptoff;
-  uint32_t cryptsize;
-  uint32_t cryptid;
-  uint32_t pad;
-};
-
-// libSystem C / POSIX / dispatch / notify / dyld declarations.
+// libSystem C / POSIX / dispatch / dyld declarations.
 extern int access(const char* path, int amode);
 extern int chmod(const char* path, uint16_t mode);
 extern int close(int fd);
@@ -108,9 +64,6 @@ extern int usleep(unsigned int useconds);
 extern int vsnprintf(char* str, size_t size, const char* format, va_list ap);
 extern long write(int fd, const void* buf, size_t nbyte);
 
-#define IPABOX_DARWIN_LIBC_DECLARED 1
-#include "adhoc_sign_freestanding.h"
-
 struct darwin_timespec {
   long tv_sec;
   long tv_nsec;
@@ -124,8 +77,6 @@ extern long dispatch_semaphore_signal(void* dsema);
 extern long dispatch_semaphore_wait(void* dsema, uint64_t timeout);
 extern uint64_t dispatch_time(uint64_t when, int64_t delta);
 extern int clock_gettime(int clk_id, struct darwin_timespec* tp);
-extern uint32_t notify_register_dispatch(const char* name, int* out_token, void* queue,
-                                         void (^handler)(int token));
 extern int posix_spawn(int* pid, const char* path, const void* file_actions, const void* attrp,
                        char* const argv[], char* const envp[]);
 extern int waitpid(int pid, int* stat_loc, int options);
@@ -145,13 +96,8 @@ extern void* CFStringCreateWithCString(const void* alloc, const char* cStr, uint
 extern unsigned char CFStringGetCString(const void* theString, char* buffer, long bufferSize,
                                         uint32_t encoding);
 extern void CFRelease(const void* cf);
-extern int32_t CFUserNotificationDisplayNotice(double timeout, unsigned long flags,
-                                             const void* iconURL, const void* soundURL,
-                                             const void* localizationURL, const void* alertHeader,
-                                             const void* alertMessage, const void* defaultButtonTitle);
 extern void* NSClassFromString(void* aClassName);
 
-static const char kInboxPath[] = "/private/var/mobile/Media/iDroidInbox";
 static const char kInboxWake[] = "/private/var/mobile/Media/iDroidInbox/.wake";
 static const char kPhotoInboxPath[] = "/private/var/mobile/Media/IpaBoxPhotoInbox";
 static const char kControlDir[] = "/private/var/mobile/Media/IpaBoxControl";
@@ -162,18 +108,13 @@ static const char kForegroundPath[] = "/private/var/mobile/Media/IpaBoxControl/.
 static const char kForegroundPart[] = "/private/var/mobile/Media/IpaBoxControl/.foreground.part";
 static const char kPhotoResultPath[] = "/private/var/mobile/Media/IpaBoxControl/.photo-import";
 static const char kPhotoResultPart[] = "/private/var/mobile/Media/IpaBoxControl/.photo-import.part";
-static const char kHomeDir[] = "/private/var/idroid";
 static const char kHomeReady[] = "/private/var/idroid/home-ready";
-static const char kHomeReadyPart[] = "/private/var/idroid/home-ready.part";
 static const char kDaemonLogPath[] = "/private/var/mobile/Media/IpaBoxControl/.daemon.log";
-static const char kSelf[] = "/usr/libexec/idroid-installd";
+static const char kSelf[] = "/usr/libexec/ipabox-daemon";
 static const char kOrientationHelper[] = "--orientation-lock";
 static const char kOrientationLockDev[] = "/dev/idroid-orientation-lock";
 
-static volatile int g_home_ready = 0;
 static void* g_orient_queue = NULL;
-static bool g_springboard_ready = false;
-static int g_last_orientation_lock = -1;
 static volatile int g_fbs_done = 0;
 static volatile int g_fbs_ok = 0;
 static char g_fbs_err[160];
@@ -183,10 +124,6 @@ static void* g_layout_sem = NULL;
 static volatile uint32_t g_watch_gen = 0;
 static volatile int g_fbs_init_lock = 0;
 static volatile int g_fbs_call_lock = 0;
-static volatile int g_inbox_lock = 0;
-static volatile int g_known_lock = 0;
-static char g_known_bundles[32][128];
-static unsigned int g_known_cursor = 0;
 static void* g_fbs_monitor = NULL;
 static void* g_photo_queue = NULL;
 static void* g_photo_pending_url = NULL;
@@ -294,15 +231,12 @@ static int open_wake_fifo(const char* wake_path) {
   return fd;
 }
 
-static void alert_notice(const char* title, const char* message) {
-  log_msg("%s: %s", title ? title : "", message ? message : "");
-  const void* cf_title = CFStringCreateWithCString(NULL, title ? title : "IpaBox", CF_STRING_ENCODING_UTF8);
-  const void* cf_msg = CFStringCreateWithCString(NULL, message ? message : "", CF_STRING_ENCODING_UTF8);
-  const void* cf_ok = CFStringCreateWithCString(NULL, "OK", CF_STRING_ENCODING_UTF8);
-  CFUserNotificationDisplayNotice(0.0, 0, NULL, NULL, NULL, cf_title, cf_msg, cf_ok);
-  if (cf_title) CFRelease(cf_title);
-  if (cf_msg) CFRelease(cf_msg);
-  if (cf_ok) CFRelease(cf_ok);
+static void poke_inbox_wake(void) {
+  int fd = open(kInboxWake, DARWIN_O_WRONLY | DARWIN_O_NONBLOCK | DARWIN_O_CLOEXEC);
+  if (fd >= 0) {
+    (void)write(fd, "1", 1);
+    close(fd);
+  }
 }
 
 static void* ax_springboard_server(void) {
@@ -382,29 +316,6 @@ static void report_orientation_lock(bool locked) {
     log_msg("orientation-lock write: %s", strerror(err));
     return;
   }
-  g_last_orientation_lock = locked ? 1 : 0;
-}
-
-static void publish_orientation_lock(bool force) {
-  if (!g_springboard_ready) return;
-  int locked = run_orientation_helper("query");
-  if (locked >= 0 && (force || g_last_orientation_lock != locked)) {
-    report_orientation_lock(locked == 1);
-  }
-}
-
-static void orient_init_work(void* ctx) {
-  (void)ctx;
-  if (access(kHomeReady, DARWIN_F_OK) == 0) {
-    g_springboard_ready = true;
-    publish_orientation_lock(true);
-  }
-}
-
-static void home_ready_orient_work(void* ctx) {
-  (void)ctx;
-  g_springboard_ready = true;
-  publish_orientation_lock(true);
 }
 
 static void set_orient_lock_work(void* ctx) {
@@ -415,445 +326,10 @@ static void set_orient_lock_work(void* ctx) {
   objc_autoreleasePoolPop(pool);
 }
 
-static void (^const kOrientLockBlock)(int) = ^(int token) {
-  (void)token;
-  publish_orientation_lock(false);
-};
-
-static void watch_orientation_lock(void) {
-  void* q = orientation_lock_queue();
-  if (!q) return;
-  dispatch_async_f(q, NULL, orient_init_work);
-  static int token;
-  notify_register_dispatch("com.apple.backboardd.orientationlock", &token, q, kOrientLockBlock);
-}
-
-static void write_home_ready(int token) {
-  (void)token;
-  mkdir(kHomeDir, 0755);
-  int fd = open(kHomeReadyPart, DARWIN_O_WRONLY | DARWIN_O_CREAT | DARWIN_O_TRUNC | DARWIN_O_CLOEXEC,
-                0644);
-  bool written = fd >= 0 && write(fd, "1\n", 2) == 2;
-  if (fd >= 0 && close(fd) != 0) written = false;
-  if (!written || rename(kHomeReadyPart, kHomeReady) != 0) {
-    log_msg("%s failed: %s", kHomeReady, strerror(*__error()));
-  } else {
-    g_home_ready = 1;
-    log_msg("Home Screen is ready");
-    void* q = orientation_lock_queue();
-    if (q) dispatch_async_f(q, NULL, home_ready_orient_work);
-  }
-}
-
-static void (^const kHomeReadyBlock)(int) = ^(int token) { write_home_ready(token); };
-
-static void watch_home(void) {
-  static int token;
-  void* q = dispatch_get_global_queue(DARWIN_QOS_CLASS_USER_INITIATED, 0);
-  notify_register_dispatch("com.apple.springboard.finishedstartup", &token, q, kHomeReadyBlock);
-}
-
-static const char* executable_problem(void* exe_ns_path) {
-  void* nsdata_cls = cls_named("NSData");
-  void* d = ((void* (*)(void*, void*, void*, uintptr_t, void**))objc_msgSend)(
-      nsdata_cls, sel("dataWithContentsOfFile:options:error:"), exe_ns_path,
-      NS_DATA_READING_MAPPED_IF_SAFE, NULL);
-  if (!d) return "Its executable is missing.";
-  uintptr_t len = msg_uint0(d, "length");
-  if (len < sizeof(struct macho_header_64)) return "Its executable is missing.";
-  const uint8_t* base = (const uint8_t*)msg0(d, "bytes");
-  if (!base) return "Its executable is missing.";
-
-  uint64_t slice_offsets[8];
-  int slice_count = 0;
-  uint32_t magic = 0;
-  memcpy(&magic, base, 4);
-
-  if (magic == FAT_CIGAM_VAL) {
-    struct fat_hdr fh;
-    memcpy(&fh, base, sizeof fh);
-    uint32_t n = __builtin_bswap32(fh.nfat_arch);
-    for (uint32_t i = 0; i < n && slice_count < 8; ++i) {
-      size_t off = sizeof(struct fat_hdr) + (size_t)i * sizeof(struct fat_arch_entry);
-      if (off + sizeof(struct fat_arch_entry) > len) break;
-      struct fat_arch_entry fa;
-      memcpy(&fa, base + off, sizeof fa);
-      if ((int32_t)__builtin_bswap32((uint32_t)fa.cputype) == CPU_TYPE_ARM64_VAL) {
-        slice_offsets[slice_count++] = (uint64_t)__builtin_bswap32(fa.offset);
-      }
-    }
-  } else if (magic == MH_MAGIC_64_VAL) {
-    struct macho_header_64 mh;
-    memcpy(&mh, base, sizeof mh);
-    if (mh.cputype == CPU_TYPE_ARM64_VAL) slice_offsets[slice_count++] = 0;
-  }
-
-  if (slice_count == 0) return "It has no 64-bit ARM code.";
-
-  for (int s = 0; s < slice_count; ++s) {
-    uint64_t at = slice_offsets[s];
-    if (at + sizeof(struct macho_header_64) > len) return "Its executable is cut short.";
-    struct macho_header_64 mh;
-    memcpy(&mh, base + at, sizeof mh);
-    uint64_t end = at + sizeof mh + mh.sizeofcmds;
-    if (end > len) return "Its executable is cut short.";
-    at += sizeof mh;
-    for (uint32_t i = 0; i < mh.ncmds && at + sizeof(struct load_cmd) <= end; ++i) {
-      struct load_cmd lc;
-      memcpy(&lc, base + at, sizeof lc);
-      if (lc.cmdsize < sizeof lc) break;
-      if (lc.cmd == LC_ENCRYPTION_INFO_64_VAL &&
-          at + sizeof(struct enc_info_cmd_64) <= end) {
-        struct enc_info_cmd_64 ec;
-        memcpy(&ec, base + at, sizeof ec);
-        if (ec.cryptid != 0) {
-          return "It is encrypted by the App Store. Only decrypted IPA files can be installed.";
-        }
-      }
-      at += lc.cmdsize;
-    }
-  }
-  return NULL;
-}
-
-static void* container_url(const char* cls_name, void* bundle_id_ns, void** err) {
-  void* cls = cls_named(cls_name);
-  if (!cls) return NULL;
-  unsigned char existed = 0;
-  void* c = ((void* (*)(void*, void*, void*, unsigned char, unsigned char*, void**))objc_msgSend)(
-      cls, sel("containerWithIdentifier:createIfNecessary:existed:error:"), bundle_id_ns, 1,
-      &existed, err);
-  return msg0(c, "url");
-}
-
-static bool register_app_group(const char* ident, uint64_t data_class, const char* parent_id,
-                               const char* group_id) {
-  static uint64_t (*set_cs)(const char*, void*, void*) = NULL;
-  static void* (*cf_to_xpc)(const void*) = NULL;
-  static void (*xpc_rel)(void*) = NULL;
-  if (!set_cs) {
-    set_cs = (uint64_t (*)(const char*, void*, void*))dlsym(
-        DARWIN_RTLD_DEFAULT, "container_set_code_signing_info_for_identifier");
-    cf_to_xpc = (void* (*)(const void*))dlsym(DARWIN_RTLD_DEFAULT,
-                                              "_CFXPCCreateXPCObjectFromCFObject");
-    xpc_rel = (void (*)(void*))dlsym(DARWIN_RTLD_DEFAULT, "xpc_release");
-  }
-  if (!set_cs || !cf_to_xpc || !xpc_rel) return false;
-
-  void* nsdict_cls = cls_named("NSDictionary");
-  void* nsarray_cls = cls_named("NSArray");
-  void* nsmut_cls = cls_named("NSMutableDictionary");
-  void* nsnum_cls = cls_named("NSNumber");
-  void* groups = msg1(nsarray_cls, "arrayWithObject:", ns_str(group_id));
-  void* ents = ((void* (*)(void*, void*, void*, void*))objc_msgSend)(
-      nsdict_cls, sel("dictionaryWithObject:forKey:"), groups,
-      ns_str("com.apple.security.application-groups"));
-  void* cs_info = ((void* (*)(void*, void*, void*, void*))objc_msgSend)(
-      nsdict_cls, sel("dictionaryWithObject:forKey:"), ents,
-      ns_str("com.apple.MobileContainerManager.Entitlements"));
-  void* dc_num = ((void* (*)(void*, void*, uint64_t))objc_msgSend)(
-      nsnum_cls, sel("numberWithUnsignedLongLong:"), data_class);
-  void* opts = ((void* (*)(void*, void*, void*, void*))objc_msgSend)(
-      nsmut_cls, sel("dictionaryWithObject:forKey:"), dc_num,
-      ns_str("com.apple.MobileContainerManager.DataContainerClass"));
-  if (parent_id) {
-    msg2(opts, "setObject:forKey:", ns_str(parent_id),
-         ns_str("com.apple.MobileContainerManager.ParentBundleID"));
-  }
-  void* x_info = cf_to_xpc(cs_info);
-  void* x_opts = cf_to_xpc(opts);
-  if (!x_info || !x_opts) {
-    if (x_info) xpc_rel(x_info);
-    if (x_opts) xpc_rel(x_opts);
-    return false;
-  }
-  uint64_t status = set_cs(ident, x_info, x_opts);
-  xpc_rel(x_info);
-  xpc_rel(x_opts);
-  if (status != 1) {
-    log_msg("container_set_code_signing_info_for_identifier(%s) failed: %llu", ident,
-            (unsigned long long)status);
-  }
-  return status == 1;
-}
-
-static const char kSideloadTeam[] = "IDROIDAPPS";
-
-static void* bundle_info_for_dir(void* dir_ns, void* info_cache) {
-  void* nsdict_cls = cls_named("NSDictionary");
-  void* cached = msg1(info_cache, "objectForKey:", dir_ns);
-  if (cached) {
-    return objc_opt_isKindOfClass(cached, nsdict_cls) ? cached : NULL;
-  }
-  void* plist_ns = msg1(dir_ns, "stringByAppendingPathComponent:", ns_str("Info.plist"));
-  void* data = ((void* (*)(void*, void*, void*, uintptr_t, void**))objc_msgSend)(
-      cls_named("NSData"), sel("dataWithContentsOfFile:options:error:"), plist_ns, 0, NULL);
-  void* info = data
-      ? ((void* (*)(void*, void*, void*, uintptr_t, uintptr_t*, void**))objc_msgSend)(
-            cls_named("NSPropertyListSerialization"),
-            sel("propertyListWithData:options:format:error:"), data, 0, NULL, NULL)
-      : NULL;
-  void* nsstr_cls = cls_named("NSString");
-  void* bid = objc_opt_isKindOfClass(info, nsdict_cls)
-      ? msg1(info, "objectForKey:", ns_str("CFBundleIdentifier"))
-      : NULL;
-  bool ok = objc_opt_isKindOfClass(bid, nsstr_cls) && ns_utf8(bid) && ns_utf8(bid)[0] != '\0';
-  void* sentinel = ok ? info : msg0(cls_named("NSNull"), "null");
-  if (sentinel) msg2(info_cache, "setObject:forKey:", sentinel, dir_ns);
-  return ok ? info : NULL;
-}
-
-static enum AdhocSignResult sign_bundle_macho(void* fm, void* path_ns, void* info_cache) {
-  void* attrs = msg2(fm, "attributesOfItemAtPath:error:", path_ns, NULL);
-  if (!attrs) return ADHOC_SIGN_SKIPPED;
-  const char* ftype = ns_utf8(msg1(attrs, "objectForKey:", ns_str("NSFileType")));
-  if (!ftype || strcmp(ftype, "NSFileTypeRegular") != 0) return ADHOC_SIGN_SKIPPED;
-
-  void* dir_ns = msg0(path_ns, "stringByDeletingLastPathComponent");
-  void* last_ns = msg0(path_ns, "lastPathComponent");
-  void* info = bundle_info_for_dir(dir_ns, info_cache);
-  void* nsstr_cls = cls_named("NSString");
-  void* ident_ns = info ? msg1(info, "objectForKey:", ns_str("CFBundleIdentifier")) : last_ns;
-  const char* ident = ns_utf8(ident_ns);
-  if (!ident || !ident[0]) return ADHOC_SIGN_SKIPPED;
-
-  void* exe = info ? msg1(info, "objectForKey:", ns_str("CFBundleExecutable")) : NULL;
-  const char* dir_ext = ns_utf8(msg0(dir_ns, "pathExtension"));
-  bool is_bundle = dir_ext && (strcmp(dir_ext, "app") == 0 || strcmp(dir_ext, "appex") == 0);
-  bool is_main = is_bundle && objc_opt_isKindOfClass(exe, nsstr_cls) &&
-                 msg_bool1(exe, "isEqualToString:", last_ns);
-
-  struct AdhocSignInfo sign = {ident, kSideloadTeam, NULL, 0, NULL, 0};
-  uint8_t* xml = NULL;
-  uint8_t* der = NULL;
-  if (is_main &&
-      !adhoc_app_entitlements(kSideloadTeam, ident, &xml, &sign.ents_xml_len, &der,
-                              &sign.ents_der_len)) {
-    return ADHOC_SIGN_ERROR;
-  }
-  sign.ents_xml = xml;
-  sign.ents_der = der;
-
-  const char* cpath = ns_fs_path(path_ns);
-  enum AdhocSignResult sr = cpath ? adhoc_sign_file_info(cpath, &sign) : ADHOC_SIGN_ERROR;
-  free(xml);
-  free(der);
-  if (is_main && sr == ADHOC_SIGN_SIGNED) {
-    const char* lname = ns_utf8(last_ns);
-    log_msg("%s: signed with keychain access group %s.%s", lname ? lname : ident, kSideloadTeam,
-            ident);
-  }
-  return sr;
-}
-
 static const char* ns_err_desc(void* err) {
   if (!err) return "unknown error";
   const char* s = ns_utf8(msg0(err, "localizedDescription"));
   return s ? s : "unknown error";
-}
-
-static bool install_entry(const char* entry_name, char* display_buf, size_t display_cap,
-                          char* err_buf, size_t err_cap) {
-  snprintf(display_buf, display_cap, "%s", entry_name);
-  void* fm = msg0(cls_named("NSFileManager"), "defaultManager");
-  void* entry_ns = msg1(ns_str(kInboxPath), "stringByAppendingPathComponent:", ns_str(entry_name));
-  void* payload_ns = msg1(entry_ns, "stringByAppendingPathComponent:", ns_str("Payload"));
-  void* contents = msg2(fm, "contentsOfDirectoryAtPath:error:", payload_ns, NULL);
-  uintptr_t count = msg_uint0(contents, "count");
-
-  void* app_name_ns = NULL;
-  int app_count = 0;
-  for (uintptr_t i = 0; i < count; ++i) {
-    void* item = msg_at(contents, i);
-    if (msg_bool1(item, "hasSuffix:", ns_str(".app"))) {
-      app_name_ns = item;
-      app_count++;
-    }
-  }
-  if (app_count != 1 || !app_name_ns) {
-    snprintf(err_buf, err_cap, "The IPA file does not have one app in it.");
-    return false;
-  }
-
-  void* app_ns = msg1(payload_ns, "stringByAppendingPathComponent:", app_name_ns);
-  const char* stem = ns_utf8(msg0(app_name_ns, "stringByDeletingPathExtension"));
-  if (stem && stem[0]) snprintf(display_buf, display_cap, "%s", stem);
-
-  void* plist_ns = msg1(app_ns, "stringByAppendingPathComponent:", ns_str("Info.plist"));
-  void* plist_err = NULL;
-  void* plist_data = ((void* (*)(void*, void*, void*, uintptr_t, void**))objc_msgSend)(
-      cls_named("NSData"), sel("dataWithContentsOfFile:options:error:"), plist_ns, 0, &plist_err);
-  void* info = plist_data
-      ? ((void* (*)(void*, void*, void*, uintptr_t, uintptr_t*, void**))objc_msgSend)(
-            cls_named("NSPropertyListSerialization"),
-            sel("propertyListWithData:options:format:error:"), plist_data, 0, NULL, &plist_err)
-      : NULL;
-  if (!objc_opt_isKindOfClass(info, cls_named("NSDictionary"))) {
-    snprintf(err_buf, err_cap, "Its Info.plist cannot be read (%s).",
-             plist_err ? ns_err_desc(plist_err) : "it is not a dictionary");
-    return false;
-  }
-  void* nsstr_cls = cls_named("NSString");
-  void* bundle_id_ns = msg1(info, "objectForKey:", ns_str("CFBundleIdentifier"));
-  void* exe_ns = msg1(info, "objectForKey:", ns_str("CFBundleExecutable"));
-  if (!objc_opt_isKindOfClass(bundle_id_ns, nsstr_cls) ||
-      !objc_opt_isKindOfClass(exe_ns, nsstr_cls)) {
-    snprintf(err_buf, err_cap, "Its Info.plist has no bundle identifier or executable.");
-    return false;
-  }
-
-  void* shown = msg1(info, "objectForKey:", ns_str("CFBundleDisplayName"));
-  if (!objc_opt_isKindOfClass(shown, nsstr_cls)) {
-    shown = msg1(info, "objectForKey:", ns_str("CFBundleName"));
-  }
-  if (objc_opt_isKindOfClass(shown, nsstr_cls)) {
-    const char* s = ns_utf8(shown);
-    if (s && s[0]) snprintf(display_buf, display_cap, "%s", s);
-  }
-
-  void* exe_pool = objc_autoreleasePoolPush();
-  void* exe_path_ns = msg1(app_ns, "stringByAppendingPathComponent:", exe_ns);
-  const char* problem = executable_problem(exe_path_ns);
-  if (problem) {
-    snprintf(err_buf, err_cap, "%s", problem);
-    objc_autoreleasePoolPop(exe_pool);
-    return false;
-  }
-  objc_autoreleasePoolPop(exe_pool);
-
-  const char* app_cpath = ns_fs_path(app_ns);
-  if (app_cpath) chmod(app_cpath, 0755);
-  void* info_cache = msg0(cls_named("NSMutableDictionary"), "dictionary");
-  if (info_cache) msg2(info_cache, "setObject:forKey:", info, app_ns);
-  void* enumerator = msg1(fm, "enumeratorAtPath:", app_ns);
-  unsigned signed_count = 0;
-  for (;;) {
-    void* rel_pool = objc_autoreleasePoolPush();
-    void* rel = msg0(enumerator, "nextObject");
-    if (!rel) {
-      objc_autoreleasePoolPop(rel_pool);
-      break;
-    }
-    void* full = msg1(app_ns, "stringByAppendingPathComponent:", rel);
-    const char* p = ns_fs_path(full);
-    if (p) chmod(p, 0755);
-    enum AdhocSignResult sr = sign_bundle_macho(fm, full, info_cache);
-    if (sr == ADHOC_SIGN_SIGNED) {
-      ++signed_count;
-    } else if (sr == ADHOC_SIGN_ERROR) {
-      const char* rel_c = ns_utf8(rel);
-      log_msg("failed to ad-hoc sign %s", rel_c ? rel_c : "?");
-      snprintf(err_buf, err_cap, "Could not ad-hoc sign %s.", rel_c ? rel_c : "binary");
-      objc_autoreleasePoolPop(rel_pool);
-      return false;
-    }
-    objc_autoreleasePoolPop(rel_pool);
-  }
-  if (signed_count > 0) {
-    const char* bid_early = ns_utf8(bundle_id_ns);
-    log_msg("%s: ad-hoc signed %u Mach-O binaries", bid_early ? bid_early : "?", signed_count);
-  }
-
-  void* err = NULL;
-  void* bundle_url = container_url("MCMAppContainer", bundle_id_ns, &err);
-  void* data_url = bundle_url ? container_url("MCMAppDataContainer", bundle_id_ns, &err) : NULL;
-  if (!bundle_url || !data_url) {
-    snprintf(err_buf, err_cap, "No container for it: %s", ns_err_desc(err));
-    return false;
-  }
-  const char* bid_str = ns_utf8(bundle_id_ns);
-  if (bid_str && strcmp(bid_str, "dev.idroid.install") == 0) {
-    const char* group_id = "group.dev.idroid.install.folder";
-    const char* ext_id = "dev.idroid.install.folder";
-    void* gerr = NULL;
-    void* group_url = container_url("MCMSharedDataContainer", ns_str(group_id), &gerr);
-    if (!group_url) {
-      log_msg("Cannot create Android folder group: %s", ns_err_desc(gerr));
-    } else if (!container_url("MCMPluginKitPluginDataContainer", ns_str(ext_id), &gerr)) {
-      log_msg("Cannot create Android folder extension container: %s", ns_err_desc(gerr));
-    } else if (!register_app_group(bid_str, 2, NULL, group_id) ||
-               !register_app_group(ext_id, 4, bid_str, group_id)) {
-      log_msg("Cannot register Android folder group with ContainerManager");
-    }
-  }
-
-  void* bundle_path = msg0(bundle_url, "path");
-  void* old_items = msg2(fm, "contentsOfDirectoryAtPath:error:", bundle_path, NULL);
-  uintptr_t old_count = msg_uint0(old_items, "count");
-  for (uintptr_t i = 0; i < old_count; ++i) {
-    void* old = msg_at(old_items, i);
-    if (msg_bool1(old, "hasSuffix:", ns_str(".app"))) {
-      msg2(fm, "removeItemAtPath:error:",
-           msg1(bundle_path, "stringByAppendingPathComponent:", old), NULL);
-    }
-  }
-
-  void* dst_path = msg1(bundle_path, "stringByAppendingPathComponent:", app_name_ns);
-  bool moved = ((unsigned char (*)(void*, void*, void*, void*, void**))objc_msgSend)(
-                   fm, sel("moveItemAtPath:toPath:error:"), app_ns, dst_path, &err) != 0;
-  if (!moved) {
-    snprintf(err_buf, err_cap, "%s", ns_err_desc(err));
-    return false;
-  }
-
-  void* ws = msg0(cls_named("LSApplicationWorkspace"), "defaultWorkspace");
-  ((unsigned char (*)(void*, void*, unsigned char, unsigned char, unsigned char))objc_msgSend)(
-      ws, sel("_LSPrivateRebuildApplicationDatabasesForSystemApps:internal:user:"), 1, 0, 0);
-  const char* bid = ns_utf8(bundle_id_ns);
-  bool registered = msg_bool1(ws, "applicationIsInstalled:", bundle_id_ns);
-  log_msg("installed %s, LaunchServices registered=%d", bid ? bid : "?", registered ? 1 : 0);
-  if (!registered) {
-    snprintf(err_buf, err_cap, "LaunchServices did not register it.");
-    return false;
-  }
-  if (bid && bid[0] && strlen(bid) < sizeof g_known_bundles[0]) {
-    while (__sync_lock_test_and_set(&g_known_lock, 1) != 0) {}
-    bool seen = false;
-    for (unsigned int i = 0; i < 32; ++i) {
-      if (strcmp(g_known_bundles[i], bid) == 0) {
-        seen = true;
-        break;
-      }
-    }
-    if (!seen) {
-      snprintf(g_known_bundles[g_known_cursor % 32], sizeof g_known_bundles[0], "%s", bid);
-      g_known_cursor++;
-    }
-    __sync_lock_release(&g_known_lock);
-  }
-  return true;
-}
-
-static void scan_inbox(void) {
-  while (__sync_lock_test_and_set(&g_inbox_lock, 1) != 0) {
-    usleep(20000);
-  }
-  void* pool = objc_autoreleasePoolPush();
-  void* fm = msg0(cls_named("NSFileManager"), "defaultManager");
-  void* names = msg2(fm, "contentsOfDirectoryAtPath:error:", ns_str(kInboxPath), NULL);
-  void* sorted = msg1(names, "sortedArrayUsingSelector:", sel("compare:"));
-  uintptr_t count = msg_uint0(sorted, "count");
-  for (uintptr_t i = 0; i < count; ++i) {
-    void* entry_pool = objc_autoreleasePoolPush();
-    void* name_ns = msg_at(sorted, i);
-    const char* name = ns_utf8(name_ns);
-    if (name && name[0] != '.' && !msg_bool1(name_ns, "hasSuffix:", ns_str(".part"))) {
-      char disp[256];
-      char err_msg[512];
-      err_msg[0] = '\0';
-      bool ok = install_entry(name, disp, sizeof disp, err_msg, sizeof err_msg);
-      msg2(fm, "removeItemAtPath:error:",
-           msg1(ns_str(kInboxPath), "stringByAppendingPathComponent:", name_ns), NULL);
-      if (!ok) {
-        char title[320];
-        snprintf(title, sizeof title, "Cannot install \"%s\"", disp);
-        alert_notice(title, err_msg);
-      }
-    }
-    objc_autoreleasePoolPop(entry_pool);
-  }
-  objc_autoreleasePoolPop(pool);
-  __sync_lock_release(&g_inbox_lock);
 }
 
 static void write_status_file(const char* part_path, const char* final_path, const char* status,
@@ -897,20 +373,6 @@ static bool is_springboard_bundle(const char* bid) {
   }
   char next = bid[sizeof(kSb) - 1];
   return next == '\0' || next == '.';
-}
-
-static bool is_known_bundle(const char* bid) {
-  if (!bid || !bid[0]) return false;
-  while (__sync_lock_test_and_set(&g_known_lock, 1) != 0) {}
-  bool found = false;
-  for (unsigned int i = 0; i < 32; ++i) {
-    if (strcmp(g_known_bundles[i], bid) == 0) {
-      found = true;
-      break;
-    }
-  }
-  __sync_lock_release(&g_known_lock);
-  return found;
 }
 
 static int64_t monotonic_ms(void) {
@@ -1227,15 +689,13 @@ static bool try_open_with_sbs(const char* bundle_id) {
 }
 
 static void launch_bundle_id(const char* bundle_id) {
-  for (int i = 0; i < 600 && !g_home_ready && access(kHomeReady, DARWIN_F_OK) != 0; ++i) {
+  for (int i = 0; i < 600 && access(kHomeReady, DARWIN_F_OK) != 0; ++i) {
     usleep(100000);
   }
   void* ws = msg0(cls_named("LSApplicationWorkspace"), "defaultWorkspace");
   if (ws && !msg_bool1(ws, "applicationIsInstalled:", ns_str(bundle_id))) {
-    if (!is_known_bundle(bundle_id)) {
-      log_msg("%s not registered yet; waiting for inbox install", bundle_id);
-      scan_inbox();
-    }
+    log_msg("%s not registered yet; waking inbox installer", bundle_id);
+    poke_inbox_wake();
     for (int wait = 0; wait < 10 && !msg_bool1(ws, "applicationIsInstalled:", ns_str(bundle_id)); ++wait) {
       usleep(250000);
     }
@@ -1420,7 +880,7 @@ static void photo_inbox_work(void* ctx) {
     return;
   }
 
-  for (int i = 0; i < 600 && !g_home_ready && access(kHomeReady, DARWIN_F_OK) != 0; ++i) {
+  for (int i = 0; i < 600 && access(kHomeReady, DARWIN_F_OK) != 0; ++i) {
     usleep(100000);
   }
 
@@ -1559,15 +1019,6 @@ static void control_watcher_work(void* ctx) {
   }
 }
 
-static void start_control_watcher(void) {
-  mkdir("/private/var/mobile", 0755);
-  mkdir("/private/var/mobile/Media", 0755);
-  mkdir(kControlDir, 0777);
-  chmod(kControlDir, 0777);
-  void* q = dispatch_get_global_queue(DARWIN_QOS_CLASS_USER_INITIATED, 0);
-  dispatch_async_f(q, NULL, control_watcher_work);
-}
-
 int main(int argc, char** argv) {
   if (argc == 3 && strcmp(argv[1], kOrientationHelper) == 0) {
     void* pool = objc_autoreleasePoolPush();
@@ -1576,41 +1027,22 @@ int main(int argc, char** argv) {
     return rc;
   }
   void* pool = objc_autoreleasePoolPush();
-  watch_home();
-  watch_orientation_lock();
-  dlopen("/System/Library/PrivateFrameworks/MobileContainerManager.framework/MobileContainerManager",
-         DARWIN_RTLD_NOW);
   dlopen("/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices",
          DARWIN_RTLD_NOW);
 
-  void* fm = msg0(cls_named("NSFileManager"), "defaultManager");
-  ((unsigned char (*)(void*, void*, void*, unsigned char, void*, void**))objc_msgSend)(
-      fm, sel("createDirectoryAtPath:withIntermediateDirectories:attributes:error:"),
-      ns_str(kInboxPath), 1, NULL, NULL);
-  ((unsigned char (*)(void*, void*, void*, unsigned char, void*, void**))objc_msgSend)(
-      fm, sel("createDirectoryAtPath:withIntermediateDirectories:attributes:error:"),
-      ns_str(kControlDir), 1, NULL, NULL);
   mkdir("/private/var/mobile", 0755);
   mkdir("/private/var/mobile/Media", 0755);
+  mkdir(kControlDir, 0777);
+  chmod(kControlDir, 0777);
   mkdir(kPhotoInboxPath, 0777);
   chmod(kPhotoInboxPath, 0777);
   int lfd = open(kDaemonLogPath, DARWIN_O_WRONLY | DARWIN_O_CREAT | DARWIN_O_TRUNC | DARWIN_O_CLOEXEC,
                  0644);
   if (lfd >= 0) close(lfd);
-  log_msg("starting guest daemon");
+  log_msg("starting guest control daemon");
 
-  start_control_watcher();
   schedule_photo_inbox_scan();
-
-  int fd = open_wake_fifo(kInboxWake);
-  for (;;) {
-    scan_inbox();
-    char buf[64];
-    if (fd < 0) {
-      sleep(10);
-    } else if (read(fd, buf, sizeof buf) < 0 && *__error() != DARWIN_EINTR) {
-      objc_autoreleasePoolPop(pool);
-      return 1;
-    }
-  }
+  control_watcher_work(NULL);
+  objc_autoreleasePoolPop(pool);
+  return 0;
 }

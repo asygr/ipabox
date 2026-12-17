@@ -10,6 +10,7 @@ import android.media.AudioManager;
 import android.media.AudioTimestamp;
 import android.media.AudioTrack;
 import android.os.Build;
+import android.os.Process;
 import android.util.Log;
 
 import java.io.DataInputStream;
@@ -34,6 +35,7 @@ final class AudioLink {
     private static final int MAX_SYNC_MS = 250;
     private static final int DEFAULT_HAL_MS = 25;
 
+    private final Context app;
     private final AudioManager audioManager;
     private volatile boolean running = true;
     private boolean started;
@@ -43,7 +45,8 @@ final class AudioLink {
     private volatile int latencyMs;
 
     AudioLink(Context context) {
-        this.audioManager = (AudioManager) context.getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
+        this.app = context.getApplicationContext();
+        this.audioManager = (AudioManager) this.app.getSystemService(Context.AUDIO_SERVICE);
     }
 
     int outputLatencyMs() {
@@ -78,7 +81,19 @@ final class AudioLink {
         if (t != null) t.interrupt();
     }
 
+    private static void raiseAudioPriority() {
+        try {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO);
+        } catch (SecurityException | IllegalArgumentException e) {
+            try {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
+            } catch (SecurityException | IllegalArgumentException ignored) {
+            }
+        }
+    }
+
     private void run() {
+        raiseAudioPriority();
         long startedAt = android.os.SystemClock.uptimeMillis();
         byte[] header = new byte[16];
         AudioTimestamp ts = new AudioTimestamp();
@@ -110,15 +125,19 @@ final class AudioLink {
                 if (minBytes <= 0) throw new IOException("AudioTrack.getMinBufferSize: " + minBytes);
                 int bufBytes = Math.max(minBytes, rate * BUFFER_MS / 1000 * frame);
                 bufBytes += (frame - bufBytes % frame) % frame;
-                track = new AudioTrack.Builder()
+                // Opt-in: normal mixer keeps OEM/system effects (Dolby, spatial audio) applied to
+                // this track. Default stays low latency so ringtone and haptic-sync stay tight.
+                AudioTrack.Builder trackBuilder = new AudioTrack.Builder()
                         .setAudioAttributes(attrs)
                         .setAudioFormat(new AudioFormat.Builder()
                                 .setSampleRate(rate).setChannelMask(mask)
                                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
                         .setBufferSizeInBytes(bufBytes)
-                        .setTransferMode(AudioTrack.MODE_STREAM)
-                        .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-                        .build();
+                        .setTransferMode(AudioTrack.MODE_STREAM);
+                if (app == null || !ContainerSettings.isAudioEffectsEnabled(app)) {
+                    trackBuilder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY);
+                }
+                track = trackBuilder.build();
                 int bufFrames = Math.max(1, track.getBufferSizeInFrames());
                 int target = Math.min(rate * TARGET_MS / 1000, Math.max(1, bufFrames / 2));
                 if (Build.VERSION.SDK_INT >= 31) track.setStartThresholdInFrames(target);

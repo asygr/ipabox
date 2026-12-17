@@ -64,10 +64,10 @@ final class GpuHost {
             installBundle(c, bundleDst);
             invalidateStaleCache(c, dir, host, bundleDst);
             log.delete();
+            boolean timedOut = false;
             for (Attempt a : attempts(c, home)) {
                 List<String> cmd = a.command(c, host);
-                List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
-                if (flags.isEmpty()) cmd.add("-v"); else cmd.addAll(flags);
+                cmd.addAll(hostFlags(home));
                 if (display != null) {
                     Collections.addAll(cmd, "--mode", display.mode());
                 } else {
@@ -85,12 +85,13 @@ final class GpuHost {
                 if (listens(p, log, from, SOCKET)) {
                     hostProcess = p;
                     Log.i(TAG, "GPU host is up (" + a.name() + ", " + a.probe + ")");
-                    remember(c, home, a.turnip);
+                    remember(c, home, a, !timedOut);
                     if (a.probe == Probe.SERVICES) return serviceOptions(c, home);
                     List<String> o = options(c, home, a.small);
                     if (a.probe == Probe.APPS) Collections.addAll(o, "--gpu-not", "backboardd");
                     return o;
                 }
+                if (p.isAlive()) timedOut = true;
                 boolean ended = end(p);
                 Log.w(TAG, "GPU host failed to start with " + a.name());
                 if (!ended) break;
@@ -112,15 +113,17 @@ final class GpuHost {
         new File(dir, "tmp").mkdirs();
         log.delete();
         try {
+            boolean timedOut = false;
             for (Attempt a : attempts(c, home)) {
                 List<String> cmd = a.command(c, host);
                 Collections.addAll(cmd, "-v", SOCKET + "-probe");
                 long from = log.length();
                 Process p = launch(cmd, dir, log, a.small);
                 boolean up = listens(p, log, from, SOCKET + "-probe");
+                if (!up && p.isAlive()) timedOut = true;
                 boolean ended = end(p);
                 if (up) {
-                    remember(c, home, a.turnip);
+                    remember(c, home, a, !timedOut);
                     return a.probe;
                 }
                 if (!ended) break;
@@ -154,6 +157,14 @@ final class GpuHost {
         String name() {
             return (turnip ? "Turnip" : "system driver") + (adapt ? " through the 1.3 adapter" : "");
         }
+
+        String driverId() {
+            return turnip ? "turnip" : "system";
+        }
+
+        String mode() {
+            return adapt ? "adapt" : small ? "small" : "";
+        }
     }
 
     private static List<Attempt> attempts(Context c, File home) {
@@ -169,7 +180,28 @@ final class GpuHost {
         for (boolean turnip : drvs) {
             order.add(new Attempt(turnip, true, false, Probe.SERVICES));
         }
+        if (home != null) {
+            promoteRemembered(order, Kernel.lines(new File(home, DRIVER)), stamp(c));
+        }
         return order;
+    }
+
+    static void promoteRemembered(List<Attempt> order, List<String> record, String currentStamp) {
+        if (order.isEmpty() || record.size() < 3 || !currentStamp.equals(record.get(1))) return;
+        String savedDriver = record.get(0), savedMode = record.get(2);
+        if (savedMode.isEmpty() || !order.get(0).driverId().equals(savedDriver)) return;
+        for (int i = 1; i < order.size(); i++) {
+            Attempt a = order.get(i);
+            if (a.driverId().equals(savedDriver) && a.mode().equals(savedMode)) {
+                order.remove(i);
+                order.add(0, a);
+                return;
+            }
+        }
+    }
+
+    static List<String> hostFlags(File home) {
+        return Kernel.lines(new File(home, "gpu-host.args"));
     }
 
     /** Short GPU probe log summary for SetupActivity failure diagnosis. */
@@ -210,8 +242,9 @@ final class GpuHost {
 
     static boolean preferTurnip(File home, String stamp, boolean preferSoc) {
         List<String> record = home != null ? Kernel.lines(new File(home, DRIVER)) : Collections.emptyList();
-        if (preferSoc && (record.size() != 2 || !stamp.equals(record.get(1)))) return true;
-        return record.equals(Arrays.asList("turnip", stamp));
+        boolean stamped = record.size() >= 2 && stamp.equals(record.get(1));
+        if (preferSoc && !stamped) return true;
+        return stamped && "turnip".equals(record.get(0));
     }
 
     private static List<Boolean> drivers(Context c, File home) {
@@ -241,9 +274,14 @@ final class GpuHost {
         return o;
     }
 
-    private static void remember(Context c, File home, boolean turnip) {
+    static String formatRecord(Attempt a, String stamp, boolean persistMode) {
+        String mode = persistMode ? a.mode() : "";
+        return a.driverId() + "\n" + stamp + "\n" + (mode.isEmpty() ? "" : mode + "\n");
+    }
+
+    private static void remember(Context c, File home, Attempt a, boolean persistMode) {
         if (home == null) return;
-        String record = (turnip ? "turnip" : "system") + "\n" + stamp(c) + "\n";
+        String record = formatRecord(a, stamp(c), persistMode);
         try (OutputStream out = new FileOutputStream(new File(home, DRIVER))) {
             out.write(record.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         } catch (IOException e) {
@@ -282,13 +320,7 @@ final class GpuHost {
     private static boolean listens(Process p, File log, long from, String socket)
             throws InterruptedException {
         String ready = "gpu-host: listening on " + socket + "\n";
-        for (int i = 0; i < 750; i++) {
-            boolean said = says(log, from, ready);
-            if (!p.isAlive()) return false;
-            if (said) return true;
-            Thread.sleep(20);
-        }
-        return false;
+        return BootWait.await(p, 15, () -> says(log, from, ready));
     }
 
     private static int[] panel(File home) {
@@ -383,22 +415,34 @@ final class GpuHost {
         } catch (IOException ignored) { }
     }
 
-    /** Clear compiled pipeline/shader caches when the APK, GPU binaries, or OS fingerprint changes. */
+    /** An APK reinstall can change all the timestamps without changing any GPU code. */
     private static void invalidateStaleCache(Context c, File dir, File host, File bundleDst) {
         File bundleBin = new File(bundleDst, "reims-graphics");
+        if (!bundleBin.exists()) bundleBin = new File(bundleDst, "Contents/MacOS/reims-graphics");
         File apk = new File(c.getApplicationInfo().sourceDir);
-        String fp = apk.length() + ":" + apk.lastModified()
+        String fp = "v2|" + apk.getPath() + "|" + apk.length() + ":" + apk.lastModified()
                 + "|" + host.length() + ":" + host.lastModified()
                 + "|" + bundleBin.length() + ":" + bundleBin.lastModified()
                 + "|" + Build.FINGERPRINT;
         File marker = new File(dir, ".cache-version");
         List<String> prev = Kernel.lines(marker);
-        if (!prev.isEmpty() && fp.equals(prev.get(0).trim())) return;
-        File cacheDir = new File(dir, ".cache");
-        deleteTree(new File(cacheDir, "reims-vgpu-rt"));
-        deleteTree(new File(cacheDir, "mesa"));
+        if (prev.size() == 2 && fp.equals(prev.get(0))) return;
+        String key = null;
+        try {
+            key = GpuCacheKey.content(host, bundleBin, Build.FINGERPRINT);
+        } catch (IOException e) {
+            Log.w(TAG, "cannot verify GPU cache compatibility", e);
+        }
+        if (key == null || prev.size() != 2 || !key.equals(prev.get(1))) {
+            marker.delete();
+            File cacheDir = new File(dir, ".cache");
+            File rt = new File(cacheDir, "reims-vgpu-rt"), mesa = new File(cacheDir, "mesa");
+            deleteTree(rt);
+            deleteTree(mesa);
+            if (key == null || rt.exists() || mesa.exists()) return;
+        }
         try (FileOutputStream out = new FileOutputStream(marker)) {
-            out.write((fp + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            out.write((fp + "\n" + key + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
         } catch (IOException e) {
             Log.w(TAG, "cannot write gpu cache version marker", e);
         }

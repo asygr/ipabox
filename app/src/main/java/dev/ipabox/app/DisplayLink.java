@@ -54,6 +54,11 @@ final class DisplayLink {
         return LOADED && listeningNative(path);
     }
 
+    /** The physical display's live presented refresh rate (bounded by its active mode), for ADPF targets. */
+    static void displayRefreshRate(int displayId, float modeHz, float liveHz, boolean capped) {
+        if (LOADED && (modeHz > 0f || liveHz > 0f)) setDisplayRefreshRate(displayId, modeHz, liveHz, capped);
+    }
+
     static long frames() {
         return LOADED ? frameCount() : 0;
     }
@@ -110,6 +115,7 @@ final class DisplayLink {
     private static native boolean onScreenNative();
     private static native boolean listeningNative(String path);
     private static native void setPanel(int left, int top, int width, int height, int quarterTurns, boolean on);
+    private static native void setDisplayRefreshRate(int displayId, float modeHz, float liveHz, boolean capped);
 
     private DisplayLink() { }
 }
