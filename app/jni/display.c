@@ -62,6 +62,7 @@ static struct Layer* g_layer;
 static int g_left, g_top, g_width, g_height;
 static int32_t g_transform = ANATIVEWINDOW_TRANSFORM_IDENTITY;
 static int g_shown = 1;
+static int g_has_surface;
 static float g_alpha = 0;
 static int64_t g_frames;
 static int g_client = -1;
@@ -207,7 +208,8 @@ static SetBufferWithRelease buffer_release_api(void) {  // g_lock held
 
 static void send_showing(void) {  // g_lock held
   if (g_client < 0) return;
-  struct DisplayPacket p = {kDisplayShowing, g_layer != NULL, buffer_release_api() != NULL, kDisplayVersion, 0};
+  const uint32_t flags = (!g_layer && !g_has_surface) ? kDisplayShowingHidden : 0u;
+  struct DisplayPacket p = {kDisplayShowing, g_layer != NULL, buffer_release_api() != NULL, kDisplayVersion, flags};
   ssize_t sent;
   do sent = send(g_client, &p, sizeof p, MSG_NOSIGNAL | MSG_DONTWAIT);
   while (sent < 0 && errno == EINTR);
@@ -897,6 +899,7 @@ JNIEXPORT void JNICALL Java_dev_ipabox_app_DisplayLink_setSurface(JNIEnv* env, j
     }
     g_rate_set = 0;
   }
+  g_has_surface = (surface != NULL);
   g_rate_active = 0;
   pace(0, 0, 0);
   send_showing();

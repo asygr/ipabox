@@ -86,27 +86,35 @@ final class GuestFiles {
                 camera(c, root);
             }
             prepareSileo(c, root, enableSileo);
+            daemonJobs(c, root, enableSileo && SileoBootstrap.isInstalled(root));
             return;
         }
         MicLink.prepare(c, Kernel.home(c));
         copy(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
         installDaemons(c, root);
-        daemonJobs(c, root);
         shallowFramebuffer(root);
         registry(c, root);
         if (cameraEnabled) {
             camera(c, root);
         }
         prepareSileo(c, root, enableSileo);
+        daemonJobs(c, root, enableSileo && SileoBootstrap.isInstalled(root));
         writeStamp(new File(Kernel.home(c), STAMP_FILE), installStamp(c));
     }
 
     private static void prepareSileo(Context c, File root, boolean enableSileo) {
+        File downloads = SileoDownload.dir(root.getParentFile());
         try {
+            File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
             SileoBootstrap.installOrRefresh(
-                    new File(c.getApplicationInfo().sourceDir), root, enableSileo, GuestFiles::setGuestMode);
+                    enableSileo ? SileoDownload.archive(fwprep, downloads) : null,
+                    root,
+                    enableSileo,
+                    GuestFiles::setGuestMode);
+            if (SileoBootstrap.isInstalled(root)) SileoDownload.clear(downloads);
         } catch (IOException e) {
             Log.w(TAG, "cannot prepare rootless bootstrap", e);
+            if (!SileoBootstrap.isInstalled(root)) SileoDownload.reject(downloads);
         }
     }
 
@@ -244,7 +252,7 @@ final class GuestFiles {
         }
     }
 
-    private static void daemonJobs(Context c, File root) {
+    private static void daemonJobs(Context c, File root, boolean packages) {
         if (!new File(root, "System/Library/xpc/launchd.plist").exists()
                 && !new File(root, "System/Library/xpc/launchd.plist.orig").exists()) return;
         try {
@@ -256,6 +264,7 @@ final class GuestFiles {
             java.util.List<String> cmd = new java.util.ArrayList<>(
                     Arrays.asList(fwprep.getPath(), "job", "-root", root.getPath()));
             if (ContainerSettings.isLiteModeEnabled(c)) cmd.add("-lite");
+            if (packages) cmd.add("-packages");
             Process p = new ProcessBuilder(cmd)
                     .redirectErrorStream(true)
                     .redirectOutput(new File(root.getParentFile(), "fwprep-job.log"))

@@ -166,6 +166,8 @@ class SettingsActivity : ComponentActivity() {
                 .append(if (ContainerSettings.isPixelPerfectEnabled(c)) "/1:1" else "")
                 .append(", DisableBackdropCompute: ")
                 .append(if (ContainerSettings.isDisableBackdropCompute(c)) "on" else "off")
+                .append(", HwDec: ")
+                .append(if (ContainerSettings.isHwVideoDecodeEnabled(c)) "on" else "off")
                 .append(", LiteMode: ").append(if (ContainerSettings.isLiteModeEnabled(c)) "on" else "off")
                 .append(", Sileo: ").append(if (ContainerSettings.isSileoEnabled(c)) "on" else "off")
                 .append(", Tweaks: ").append(if (ContainerSettings.isTweaksEnabled(c)) "on" else "off")
@@ -248,16 +250,20 @@ private fun SettingsScreen(
     var autoPrewarm by remember { mutableStateOf(ContainerSettings.isAutoPrewarmEnabled(context)) }
     var liteMode by remember { mutableStateOf(ContainerSettings.isLiteModeEnabled(context)) }
     var fastSwitch by remember { mutableStateOf(ContainerSettings.isFastAppSwitchEnabled(context)) }
-    val sileoAvailable = remember {
-        SileoBootstrap.available(
-            java.io.File(context.applicationInfo.sourceDir),
-            java.io.File(Kernel.home(context), "root"),
+    var sileoThere by remember {
+        mutableStateOf(
+            SileoBootstrap.isInstalled(File(Kernel.home(context), "root"))
+                || SileoDownload.ready(SileoDownload.dir(Kernel.home(context))),
         )
     }
-    var sileoEnabled by remember { mutableStateOf(ContainerSettings.isSileoEnabled(context)) }
-    var tweaksEnabled by remember { mutableStateOf(ContainerSettings.isTweaksEnabled(context)) }
+    var sileoEnabled by remember { mutableStateOf(sileoThere && ContainerSettings.isSileoEnabled(context)) }
+    var tweaksEnabled by remember { mutableStateOf(sileoEnabled && ContainerSettings.isTweaksEnabled(context)) }
     var showSileoConfirm by remember { mutableStateOf(false) }
     var showTweaksConfirm by remember { mutableStateOf(false) }
+    var sileoDownloading by remember { mutableStateOf(false) }
+    var sileoDownloadPercent by remember { mutableStateOf(0) }
+    var sileoDownloadError by remember { mutableStateOf<String?>(null) }
+    var sileoDownloadCancel by remember { mutableStateOf<java.util.concurrent.atomic.AtomicBoolean?>(null) }
     var showSystemTools by remember { mutableStateOf(ContainerSettings.isShowSystemToolsEnabled(context)) }
     var storageStats by remember { mutableStateOf<AppRegistry.StorageStats?>(null) }
     var showDeleteSystemConfirm by remember { mutableStateOf(false) }
@@ -957,41 +963,39 @@ private fun SettingsScreen(
                             )
                         }
 
-                        if (sileoAvailable) {
-                            SettingsSectionLabel(stringResource(R.string.settings_sileo_group))
-                            SettingsGroupCard {
+                        SettingsSectionLabel(stringResource(R.string.settings_sileo_group))
+                        SettingsGroupCard {
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.settings_sileo),
+                                detail = "${stringResource(R.string.settings_sileo_detail)} · ${stringResource(R.string.phone_next_boot)}",
+                                checked = sileoEnabled,
+                                onCheckedChange = { on ->
+                                    if (!on) {
+                                        sileoEnabled = false
+                                        tweaksEnabled = false
+                                        ContainerSettings.setSileoEnabled(context, false)
+                                        markRestartNeeded()
+                                    } else {
+                                        showSileoConfirm = true
+                                    }
+                                },
+                            )
+                            if (sileoEnabled) {
+                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
                                 SettingsSwitchRow(
-                                    title = stringResource(R.string.settings_sileo),
-                                    detail = "${stringResource(R.string.settings_sileo_detail)} · ${stringResource(R.string.phone_next_boot)}",
-                                    checked = sileoEnabled,
+                                    title = stringResource(R.string.settings_tweaks),
+                                    detail = stringResource(R.string.settings_tweaks_detail),
+                                    checked = tweaksEnabled,
                                     onCheckedChange = { on ->
                                         if (!on) {
-                                            sileoEnabled = false
                                             tweaksEnabled = false
-                                            ContainerSettings.setSileoEnabled(context, false)
+                                            ContainerSettings.setTweaksEnabled(context, false)
                                             markRestartNeeded()
                                         } else {
-                                            showSileoConfirm = true
+                                            showTweaksConfirm = true
                                         }
                                     },
                                 )
-                                if (sileoEnabled) {
-                                    HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                                    SettingsSwitchRow(
-                                        title = stringResource(R.string.settings_tweaks),
-                                        detail = stringResource(R.string.settings_tweaks_detail),
-                                        checked = tweaksEnabled,
-                                        onCheckedChange = { on ->
-                                            if (!on) {
-                                                tweaksEnabled = false
-                                                ContainerSettings.setTweaksEnabled(context, false)
-                                                markRestartNeeded()
-                                            } else {
-                                                showTweaksConfirm = true
-                                            }
-                                        },
-                                    )
-                                }
                             }
                         }
 
@@ -2140,9 +2144,53 @@ private fun SettingsScreen(
                 TextButton(
                     onClick = {
                         showSileoConfirm = false
-                        sileoEnabled = true
-                        ContainerSettings.setSileoEnabled(context, true)
-                        markRestartNeeded()
+                        if (sileoThere) {
+                            sileoEnabled = true
+                            ContainerSettings.setSileoEnabled(context, true)
+                            markRestartNeeded()
+                        } else if (!sileoDownloading) {
+                            val cancelFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+                            sileoDownloadCancel = cancelFlag
+                            sileoDownloadPercent = 0
+                            sileoDownloading = true
+                            scope.launch(Dispatchers.IO) {
+                                var err: String? = null
+                                try {
+                                    val home = Kernel.home(appContext)
+                                    val fwprep = File(appContext.applicationInfo.nativeLibraryDir, "libfwprep.so")
+                                    var shown = 0
+                                    SileoDownload.fetch(
+                                        SileoDownload.items(fwprep),
+                                        SileoDownload.dir(home),
+                                        SileoDownload.https("IpaBox/$version"),
+                                        { done, total ->
+                                            val pct = if (total > 0L) ((done * 100L) / total).toInt().coerceIn(0, 100) else 0
+                                            if (pct != shown) {
+                                                shown = pct
+                                                activity.runOnUiThread {
+                                                    sileoDownloadPercent = pct
+                                                }
+                                            }
+                                        },
+                                        cancelFlag,
+                                    )
+                                } catch (e: IOException) {
+                                    err = e.message ?: e.toString()
+                                }
+                                withContext(Dispatchers.Main) {
+                                    sileoDownloading = false
+                                    sileoDownloadCancel = null
+                                    if (err == null) {
+                                        sileoThere = true
+                                        sileoEnabled = true
+                                        ContainerSettings.setSileoEnabled(context, true)
+                                        markRestartNeeded()
+                                    } else if (!cancelFlag.get()) {
+                                        sileoDownloadError = err
+                                    }
+                                }
+                            }
+                        }
                     },
                 ) {
                     Text(stringResource(R.string.settings_sileo_enable))
@@ -2176,6 +2224,34 @@ private fun SettingsScreen(
             dismissButton = {
                 TextButton(onClick = { showTweaksConfirm = false }) {
                     Text(stringResource(android.R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (sileoDownloading) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text(stringResource(R.string.settings_sileo)) },
+            text = { Text(stringResource(R.string.settings_sileo_downloading, sileoDownloadPercent)) },
+            confirmButton = {
+                TextButton(
+                    onClick = { sileoDownloadCancel?.set(true) },
+                ) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            },
+        )
+    }
+
+    sileoDownloadError?.let { err ->
+        AlertDialog(
+            onDismissRequest = { sileoDownloadError = null },
+            title = { Text(stringResource(R.string.settings_sileo)) },
+            text = { Text(stringResource(R.string.settings_sileo_download_failed, err)) },
+            confirmButton = {
+                TextButton(onClick = { sileoDownloadError = null }) {
+                    Text(stringResource(android.R.string.ok))
                 }
             },
         )
