@@ -294,6 +294,13 @@ internal fun SettingsScreen(
     var showDeviceSwitchDialog by remember { mutableStateOf(false) }
     var deviceModel by remember { mutableStateOf(ContainerSettings.getDeviceModel(context)) }
     var showDeviceModelDialog by remember { mutableStateOf(false) }
+    var customSerial by remember { mutableStateOf(Kernel.serial(appContext)) }
+    var defaultSerial by remember { mutableStateOf(Kernel.defaultSerial(appContext)) }
+    var deviceIdentity by remember { mutableStateOf(Kernel.deviceIdentity(appContext)) }
+    var hasIdentityArea by remember { mutableStateOf(Kernel.hasDeviceIdentityArea(appContext)) }
+    var hasIdentityFile by remember { mutableStateOf(Kernel.hasDeviceIdentityFile(appContext)) }
+    var showSerialDialog by remember { mutableStateOf(false) }
+    var showDeviceIdentityDialog by remember { mutableStateOf(false) }
     var disableBackdrop by remember { mutableStateOf(ContainerSettings.isDisableBackdropCompute(context)) }
     var hwVideoDecode by remember { mutableStateOf(ContainerSettings.isHwVideoDecodeEnabled(context)) }
     var cameraEnabled by remember { mutableStateOf(ContainerSettings.isCameraEnabled(context)) }
@@ -1471,12 +1478,17 @@ internal fun SettingsScreen(
                                     markRestartNeeded()
                                 },
                             )
-                            if (GpuHost.carriesTurnip(context)) {
-                                val driverOptions = listOf(
-                                    ContainerSettings.GPU_DRIVER_AUTO to R.string.settings_gpu_driver_auto,
-                                    ContainerSettings.GPU_DRIVER_TURNIP to R.string.settings_gpu_driver_turnip,
-                                    ContainerSettings.GPU_DRIVER_SYSTEM to R.string.settings_gpu_driver_system,
-                                )
+                            if (GpuHost.carriesTurnip(context) || GpuHost.carriesPanvk(context)) {
+                                val driverOptions = buildList {
+                                    add(ContainerSettings.GPU_DRIVER_AUTO to R.string.settings_gpu_driver_auto)
+                                    if (GpuHost.carriesTurnip(context)) {
+                                        add(ContainerSettings.GPU_DRIVER_TURNIP to R.string.settings_gpu_driver_turnip)
+                                    }
+                                    if (GpuHost.carriesPanvk(context)) {
+                                        add(ContainerSettings.GPU_DRIVER_PANVK to R.string.settings_gpu_driver_panvk)
+                                    }
+                                    add(ContainerSettings.GPU_DRIVER_SYSTEM to R.string.settings_gpu_driver_system)
+                                }
                                 HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
                                 Column(
                                     modifier = Modifier
@@ -1518,6 +1530,8 @@ internal fun SettingsScreen(
                                         }
                                     }
                                 }
+                            }
+                            if (GpuHost.carriesTurnip(context)) {
                                 HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
                                 SettingsClickRow(
                                     title = stringResource(R.string.settings_turnip_mode),
@@ -1582,6 +1596,20 @@ internal fun SettingsScreen(
                                 detail = "${ContainerSettings.deviceModelDisplayName(deviceModel)} ($deviceModel) · ${stringResource(R.string.phone_next_boot)}",
                                 onClick = { showDeviceModelDialog = true },
                             )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            SettingsClickRow(
+                                title = stringResource(R.string.settings_serial),
+                                detail = customSerial ?: stringResource(R.string.settings_serial_default, defaultSerial),
+                                onClick = { showSerialDialog = true },
+                            )
+                            if (activeDevice.isInstalled(appContext) && hasIdentityArea) {
+                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                SettingsClickRow(
+                                    title = stringResource(R.string.settings_identity),
+                                    detail = deviceIdentity?.uuid ?: stringResource(R.string.settings_identity_pending),
+                                    onClick = { showDeviceIdentityDialog = true },
+                                )
+                            }
                             HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
                             SettingsSwitchRow(
                                 title = stringResource(R.string.settings_backdrop_disable),
@@ -2416,6 +2444,11 @@ internal fun SettingsScreen(
                     withContext(Dispatchers.Main) {
                         activeDevice = target
                         deviceModel = nextModel
+                        customSerial = Kernel.serial(appContext)
+                        defaultSerial = Kernel.defaultSerial(appContext)
+                        deviceIdentity = Kernel.deviceIdentity(appContext)
+                        hasIdentityArea = Kernel.hasDeviceIdentityArea(appContext)
+                        hasIdentityFile = Kernel.hasDeviceIdentityFile(appContext)
                         storageStats = null
                         pendingRestart = false
                         onSettingsChanged()
@@ -2449,6 +2482,77 @@ internal fun SettingsScreen(
                 showDeviceModelDialog = false
             },
             onDismiss = { showDeviceModelDialog = false },
+        )
+    }
+
+    if (showSerialDialog) {
+        SerialNumberDialog(
+            systemName = activeDevice.system,
+            currentCustom = customSerial,
+            defaultSerial = defaultSerial,
+            onSave = { next ->
+                try {
+                    Kernel.setSerial(appContext, next)
+                    customSerial = Kernel.serial(appContext)
+                    defaultSerial = Kernel.defaultSerial(appContext)
+                    deviceIdentity = Kernel.deviceIdentity(appContext)
+                    hasIdentityArea = Kernel.hasDeviceIdentityArea(appContext)
+                    hasIdentityFile = Kernel.hasDeviceIdentityFile(appContext)
+                    markRestartNeeded()
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.settings_serial_saved, activeDevice.system),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    showSerialDialog = false
+                } catch (e: IOException) {
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.settings_serial_failed, e.message ?: "error"),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                } catch (e: IllegalArgumentException) {
+                    Toast.makeText(context, R.string.settings_serial_invalid, Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDismiss = { showSerialDialog = false },
+        )
+    }
+
+    if (showDeviceIdentityDialog) {
+        DeviceIdentityDialog(
+            systemName = activeDevice.system,
+            info = deviceIdentity,
+            customSerial = customSerial,
+            canReset = deviceIdentity != null || hasIdentityFile || customSerial != null,
+            onRegenerate = {
+                if (DownloadService.running() || DownloadService.installing()) {
+                    Toast.makeText(context, R.string.settings_identity_busy, Toast.LENGTH_LONG).show()
+                } else {
+                    try {
+                        Kernel.resetDeviceIdentity(appContext)
+                        customSerial = Kernel.serial(appContext)
+                        defaultSerial = Kernel.defaultSerial(appContext)
+                        deviceIdentity = Kernel.deviceIdentity(appContext)
+                        hasIdentityArea = Kernel.hasDeviceIdentityArea(appContext)
+                        hasIdentityFile = Kernel.hasDeviceIdentityFile(appContext)
+                        markRestartNeeded()
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.settings_identity_saved, activeDevice.system),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        showDeviceIdentityDialog = false
+                    } catch (e: IOException) {
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.settings_identity_failed, e.message ?: "error"),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+            },
+            onDismiss = { showDeviceIdentityDialog = false },
         )
     }
 
@@ -2983,6 +3087,173 @@ internal fun DeviceModelPickerDialog(
             }
         },
     )
+}
+
+@Composable
+private fun SerialNumberDialog(
+    systemName: String,
+    currentCustom: String?,
+    defaultSerial: String,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var input by remember(currentCustom) { mutableStateOf(currentCustom ?: "") }
+    var invalid by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.settings_serial)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = stringResource(R.string.settings_serial_detail, systemName, defaultSerial),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = {
+                        input = it
+                        invalid = false
+                    },
+                    singleLine = true,
+                    isError = invalid,
+                    placeholder = { Text(defaultSerial) },
+                    supportingText = if (invalid) {
+                        { Text(stringResource(R.string.settings_serial_invalid)) }
+                    } else null,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedButton(
+                    onClick = {
+                        input = Kernel.randomSerial()
+                        invalid = false
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.settings_serial_random))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val trimmed = input.trim()
+                    if (trimmed.isNotEmpty() && !Kernel.isValidSerial(trimmed)) {
+                        invalid = true
+                    } else {
+                        onSave(trimmed)
+                    }
+                },
+            ) {
+                Text(stringResource(R.string.settings_device_model_apply))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(android.R.string.cancel))
+            }
+        },
+    )
+}
+
+@Composable
+private fun DeviceIdentityDialog(
+    systemName: String,
+    info: DeviceIdentity.Info?,
+    customSerial: String?,
+    canReset: Boolean,
+    onRegenerate: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.settings_identity)) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_identity_detail, systemName),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (info != null) {
+                            val serialValue = if (customSerial != null) {
+                                stringResource(R.string.settings_identity_field_serial_custom, customSerial)
+                            } else {
+                                info.serial
+                            }
+                            IdentityFieldRow(stringResource(R.string.settings_identity_field_serial), serialValue)
+                            IdentityFieldRow(stringResource(R.string.settings_identity_field_mlb), info.mlb)
+                            IdentityFieldRow(stringResource(R.string.settings_identity_field_uuid), info.uuid)
+                            IdentityFieldRow(stringResource(R.string.settings_identity_field_ecid), info.ecid)
+                            IdentityFieldRow(stringResource(R.string.settings_identity_field_mac), info.macWifi)
+                        } else {
+                            Text(
+                                text = stringResource(R.string.settings_identity_pending),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (customSerial != null) {
+                                IdentityFieldRow(
+                                    stringResource(R.string.settings_identity_field_serial),
+                                    stringResource(R.string.settings_identity_field_serial_custom, customSerial),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (canReset) {
+                TextButton(
+                    onClick = onRegenerate,
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Text(stringResource(R.string.settings_identity_regenerate))
+                }
+            } else {
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(android.R.string.ok))
+                }
+            }
+        },
+        dismissButton = if (canReset) {
+            {
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            }
+        } else null,
+    )
+}
+
+@Composable
+private fun IdentityFieldRow(label: String, value: String) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        SelectionContainer {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            )
+        }
+    }
 }
 
 private fun turnipModeLabelRes(mode: Int): Int {

@@ -27,6 +27,7 @@ public final class ContainerSettings {
     public static final int GPU_DRIVER_AUTO = 0;
     public static final int GPU_DRIVER_TURNIP = 1;
     public static final int GPU_DRIVER_SYSTEM = 2;
+    public static final int GPU_DRIVER_PANVK = 3;
     public static final int TURNIP_SAFE = 0;
     public static final int TURNIP_UBWC_HINT = 1;
     public static final int TURNIP_UBWC = 2;
@@ -94,18 +95,19 @@ public final class ContainerSettings {
 
     static int getGpuDriverMode(Context c) {
         int mode = prefs(c).getInt(KEY_GPU_DRIVER, GPU_DRIVER_AUTO);
-        if (mode < GPU_DRIVER_AUTO || mode > GPU_DRIVER_SYSTEM) return GPU_DRIVER_AUTO;
+        if (mode < GPU_DRIVER_AUTO || mode > GPU_DRIVER_PANVK) return GPU_DRIVER_AUTO;
         return mode;
     }
 
     static void setGpuDriverMode(Context c, int mode) {
-        int safe = (mode >= GPU_DRIVER_AUTO && mode <= GPU_DRIVER_SYSTEM) ? mode : GPU_DRIVER_AUTO;
+        int safe = (mode >= GPU_DRIVER_AUTO && mode <= GPU_DRIVER_PANVK) ? mode : GPU_DRIVER_AUTO;
         prefs(c).edit().putInt(KEY_GPU_DRIVER, safe).apply();
     }
 
     static String gpuDriverModeName(Context c) {
         int mode = getGpuDriverMode(c);
         if (mode == GPU_DRIVER_TURNIP) return "turnip";
+        if (mode == GPU_DRIVER_PANVK) return "panvk";
         if (mode == GPU_DRIVER_SYSTEM) return "system";
         return "auto";
     }

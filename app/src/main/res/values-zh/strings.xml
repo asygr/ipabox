@@ -529,6 +529,7 @@
     <string name="settings_gpu_driver_detail">选择 Vulkan 驱动策略（重启容器生效）</string>
     <string name="settings_gpu_driver_auto">自动</string>
     <string name="settings_gpu_driver_turnip">Turnip</string>
+    <string name="settings_gpu_driver_panvk">PanVK</string>
     <string name="settings_gpu_driver_system">系统驱动</string>
     <string name="settings_turnip_mode">Turnip GPU 模式</string>
     <string name="settings_turnip_detail">%1$s · 下次启动时生效</string>
@@ -790,4 +791,34 @@
     <string name="settings_cutout_off">关闭</string>
     <string name="settings_cutout_island">灵动岛</string>
     <string name="settings_cutout_notch">刘海</string>
+
+    <string name="bluetooth_permission_off">要在 iOS 中发现蓝牙设备，请在 Android 的 IpaBox 应用权限中允许“附近设备”，然后重新在 iOS 中开启蓝牙。</string>
+
+    <string name="settings_serial">设备序列号</string>
+    <string name="settings_serial_default">%1$s（默认）</string>
+    <string name="settings_serial_detail">上报给 %1$s（设置 › 通用 › 关于本机）。仅限字母和数字；留空则恢复默认（%2$s）。重启 %1$s 后生效。</string>
+    <string name="settings_serial_random">随机生成</string>
+    <string name="settings_serial_invalid">请输入 1–32 位 ASCII 字母或数字。</string>
+    <string name="settings_serial_saved">序列号已保存，重启 %1$s 后生效。</string>
+    <string name="settings_serial_failed">无法保存序列号：%1$s</string>
+    <string name="settings_serial_restart">立即重启 %1$s？</string>
+    <string name="settings_serial_restart_detail">新的序列号将在下次启动时生效。立即重启将会关闭当前运行中的 %1$s 会话。</string>
+    <string name="settings_serial_restart_now">重启</string>
+
+    <string name="settings_identity">设备标识</string>
+    <string name="settings_identity_pending">待下次启动生成新标识</string>
+    <string name="settings_identity_help">每个容器都在其 Data 卷中持久保存独立的序列号、MLB、平台 UUID、ECID 和 MAC 地址。重新生成将在下次启动时创建新标识，不会删除您的文件、应用或钥匙串数据。</string>
+    <string name="settings_identity_detail">重新生成将在下次启动时替换 %1$s 的序列号、MLB、平台 UUID、ECID 与 MAC 地址，并清除自定义序列号覆盖。您的文件、应用与钥匙串数据都会保留。</string>
+    <string name="settings_identity_field_serial">序列号</string>
+    <string name="settings_identity_field_serial_custom">%1$s（自定义覆盖）</string>
+    <string name="settings_identity_field_mlb">主板序列号 (MLB)</string>
+    <string name="settings_identity_field_uuid">平台 UUID</string>
+    <string name="settings_identity_field_ecid">ECID</string>
+    <string name="settings_identity_field_mac">Wi-Fi MAC</string>
+    <string name="settings_identity_regenerate">重新生成</string>
+    <string name="settings_identity_saved">设备标识已重置，重启 %1$s 后生成新标识。</string>
+    <string name="settings_identity_failed">无法重置设备标识：%1$s</string>
+    <string name="settings_identity_busy">请先等待当前固件下载或应用安装完成，再重置设备标识。</string>
+    <string name="settings_identity_restart">立即重启 %1$s？</string>
+    <string name="settings_identity_restart_detail">下次启动将生成新的设备标识。立即重启将会关闭当前运行中的 %1$s 会话。</string>
 </resources>

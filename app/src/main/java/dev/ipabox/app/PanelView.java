@@ -1296,9 +1296,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         if (!DisplayLink.LOADED || Build.VERSION.SDK_INT < 31) return;
         int action = e.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
-            endFling();
+            if (velocity != null) velocity.recycle();
             PowerManager pm = getContext().getSystemService(PowerManager.class);
             saverOn = pm != null && pm.isPowerSaveMode();
+            DisplayLink.press(this, !saverOn && hasWindowFocus() ? requestedHz : 0);
             velocity = VelocityTracker.obtain();
             scroll.down(e.getX(), e.getY(), ViewConfiguration.get(getContext()).getScaledTouchSlop());
         } else if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_DOWN) {

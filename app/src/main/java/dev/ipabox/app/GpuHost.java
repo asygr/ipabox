@@ -35,10 +35,25 @@ final class GpuHost {
     static final String HOST = "libgpuhost.so";
     static final String[] PROGRAMS = {HOST, "libreims_vgpu_compile.so", "libipaboxrelay.so"};
     static final String TURNIP = "libvulkan_freedreno.so";
+    static final String PANVK = "libvulkan_panfrost.so";
     private static final String SHIM = "libidroid_vulkan.so";
     private static final String DRIVER = "gpu-driver";
     private static final String BUNDLE_STAMP = "gpu-bundle.stamp";
     private static volatile Process hostProcess;
+
+    enum Driver {
+        SYSTEM("system", "system driver"),
+        TURNIP("turnip", "Turnip"),
+        PANVK("panvk", "PanVK");
+
+        final String id;
+        final String label;
+
+        Driver(String id, String label) {
+            this.id = id;
+            this.label = label;
+        }
+    }
 
     private GpuHost() { }
 
@@ -52,10 +67,14 @@ final class GpuHost {
     }
 
     static List<String> start(Context c, File home) {
-        return start(c, home, null);
+        return start(c, home, null, null);
     }
 
     static List<String> start(Context c, File home, PhoneDisplay display) {
+        return start(c, home, display, null);
+    }
+
+    static List<String> start(Context c, File home, PhoneDisplay display, Runnable awaitPrep) {
         if (!ContainerSettings.isGpuEnabled(c)) return Collections.emptyList();
         String libs = c.getApplicationInfo().nativeLibraryDir;
         File host = new File(libs, HOST);
@@ -74,6 +93,7 @@ final class GpuHost {
                 if (display != null) {
                     Collections.addAll(cmd, "--mode", display.mode());
                 } else {
+                    if (awaitPrep != null) awaitPrep.run();
                     int[] panel = panel(home);
                     if (panel != null) {
                         Collections.addAll(cmd, "--mode", panel[0] + "x" + panel[1]);
@@ -107,7 +127,7 @@ final class GpuHost {
         return Collections.emptyList();
     }
 
-    enum Probe { YES, APPS, SERVICES, NO_HOST, REFUSED }
+    enum Probe { YES, EXPERIMENTAL, APPS, SERVICES, NO_HOST, REFUSED }
 
     static Probe probe(Context c) {
         File host = new File(c.getApplicationInfo().nativeLibraryDir, HOST);
@@ -140,11 +160,12 @@ final class GpuHost {
     }
 
     static final class Attempt {
-        final boolean turnip, small, adapt;
+        final Driver driver;
+        final boolean small, adapt;
         final Probe probe;
 
-        Attempt(boolean turnip, boolean small, boolean adapt, Probe probe) {
-            this.turnip = turnip;
+        Attempt(Driver driver, boolean small, boolean adapt, Probe probe) {
+            this.driver = driver;
             this.small = small;
             this.adapt = adapt;
             this.probe = probe;
@@ -162,17 +183,17 @@ final class GpuHost {
         List<String> command(Context c, File host) {
             List<String> cmd = new ArrayList<>();
             cmd.add(host.getPath());
-            cmd.addAll(driver(c, turnip));
+            cmd.addAll(driver(c, driver));
             if (adapt) cmd.add("--adapt");
             return cmd;
         }
 
         String name() {
-            return (turnip ? "Turnip" : "system driver") + (adapt ? " through the 1.3 adapter" : "");
+            return driver.label + (adapt ? " through the 1.3 adapter" : "");
         }
 
         String driverId() {
-            return turnip ? "turnip" : "system";
+            return driver.id;
         }
 
         String mode() {
@@ -181,23 +202,44 @@ final class GpuHost {
     }
 
     private static List<Attempt> attempts(Context c, File home) {
+        ContainerDevice device = ContainerDevice.current(c);
         boolean shim = new File(c.getApplicationInfo().nativeLibraryDir, SHIM).isFile();
         boolean appsOnly = new File(home, "gpu-apps-only").exists();
-        List<Boolean> drvs = drivers(c, home);
-        List<Attempt> order = new ArrayList<>();
-        for (boolean turnip : drvs) {
-            order.add(new Attempt(turnip, false, false, appsOnly ? Probe.APPS : Probe.YES));
-        }
-        // Native Vulkan 1.3+ drivers that pass the small floor (e.g. Mali-G57/G68) run full
-        // GPU composition without the adapter; Vulkan 1.1/1.2 drivers fail and fall through to --adapt.
-        order.add(new Attempt(false, true, false, appsOnly ? Probe.APPS : Probe.YES));
-        // Try the system driver with the 1.3 adapter on small floor before falling back to services-only.
-        if (shim) order.add(new Attempt(false, true, true, Probe.APPS));
-        for (boolean turnip : drvs) {
-            if (turnip) order.add(new Attempt(true, true, false, Probe.SERVICES));
-        }
+        List<Attempt> order = attempts(device, drivers(c, home), shim, appsOnly);
         if (home != null) {
             promoteRemembered(order, Kernel.lines(new File(home, DRIVER)), stamp(c));
+        }
+        return order;
+    }
+
+    static List<Attempt> attempts(ContainerDevice device, List<Driver> drvs, boolean shim, boolean appsOnly) {
+        List<Attempt> order = new ArrayList<>();
+        for (Driver drv : drvs) {
+            Probe mode = drv == Driver.PANVK ? Probe.EXPERIMENTAL : Probe.YES;
+            order.add(new Attempt(drv, false, false, appsOnly ? Probe.APPS : mode));
+        }
+        // PanVK's small floor is the full-GPU attempt for a driver lacking only shaderOutputLayer
+        // or 1024-thread compute workgroups (e.g. Mali-G78). Promote it ahead of the system small
+        // floor and adapter fallback only when PanVK precedes System (#3425).
+        boolean panvkBeforeSystem = drvs.indexOf(Driver.PANVK) >= 0
+                && drvs.indexOf(Driver.PANVK) < drvs.indexOf(Driver.SYSTEM);
+        for (Driver drv : drvs) {
+            if (drv == Driver.SYSTEM) {
+                order.add(new Attempt(Driver.SYSTEM, true, false, appsOnly ? Probe.APPS : Probe.YES));
+            } else if (drv == Driver.PANVK && panvkBeforeSystem) {
+                order.add(new Attempt(drv, true, false, appsOnly ? Probe.APPS : Probe.EXPERIMENTAL));
+            }
+        }
+        // Try the system driver with the 1.3 adapter on small floor before falling back to services-only.
+        if (shim) order.add(new Attempt(Driver.SYSTEM, true, true, Probe.APPS));
+        for (Driver drv : drvs) {
+            if (drv == Driver.PANVK) {
+                if (!panvkBeforeSystem) {
+                    order.add(new Attempt(drv, true, false, appsOnly ? Probe.APPS : Probe.EXPERIMENTAL));
+                }
+            } else if (drv == Driver.TURNIP && device.isPhone()) {
+                order.add(new Attempt(drv, true, false, Probe.SERVICES));
+            }
         }
         return order;
     }
@@ -247,9 +289,27 @@ final class GpuHost {
                 ? c.getString(R.string.gpu_detail_missing) : detail.toString());
     }
 
-    static boolean carriesTurnip(Context c) {
+    private static boolean hasDriver(Context c, Driver drv) {
+        if (drv == Driver.SYSTEM) return true;
         File libs = new File(c.getApplicationInfo().nativeLibraryDir);
-        return new File(libs, TURNIP).exists() && new File(libs, SHIM).exists();
+        String lib = drv == Driver.PANVK ? PANVK : TURNIP;
+        return new File(libs, lib).exists() && new File(libs, SHIM).exists();
+    }
+
+    static boolean carriesTurnip(Context c) {
+        return hasDriver(c, Driver.TURNIP);
+    }
+
+    static boolean carriesPanvk(Context c) {
+        return hasDriver(c, Driver.PANVK);
+    }
+
+    static boolean hasMaliKbase() {
+        return new File("/dev/mali0").exists() || new File("/dev/mali").exists();
+    }
+
+    static boolean includePanvk(boolean packaged, boolean maliKbase, int prefMode) {
+        return packaged && (maliKbase || prefMode == ContainerSettings.GPU_DRIVER_PANVK);
     }
 
     private static boolean prefersTurnipSoc() {
@@ -260,11 +320,11 @@ final class GpuHost {
      * Whether RenderBox GPU rendering (RB_DISABLE_GPU=0) is enabled by default for a boot attempt:
      * requires the full Vulkan runtime floor (not small-floor or the 1.3 adapter) on the device's
      * system driver with full compositor acceleration ({@link Probe#YES}). Bundled Mesa fallbacks
-     * (Turnip) and reduced-floor or apps-only modes keep RB_DISABLE_GPU=1.
+     * (Turnip, PanVK) and reduced-floor or apps-only modes keep RB_DISABLE_GPU=1.
      */
     static boolean supportsRenderBoxGpu(Attempt a) {
         return a != null && !a.small && !a.adapt
-                && !a.turnip
+                && a.driver == Driver.SYSTEM
                 && a.probe == Probe.YES;
     }
 
@@ -275,30 +335,64 @@ final class GpuHost {
         return stamped && "turnip".equals(record.get(0));
     }
 
-    private static List<Boolean> drivers(Context c, File home) {
-        if (!carriesTurnip(c)) {
-            return Collections.singletonList(false);
+    static List<Driver> orderDrivers(List<Driver> available, int prefMode, boolean preferTurnip,
+                                     List<String> saved, String currentStamp) {
+        List<Driver> order = new ArrayList<>(available);
+        if (prefMode == ContainerSettings.GPU_DRIVER_SYSTEM) return order;
+        Driver chosen = prefMode == ContainerSettings.GPU_DRIVER_TURNIP ? Driver.TURNIP
+                : prefMode == ContainerSettings.GPU_DRIVER_PANVK ? Driver.PANVK : null;
+        if (chosen != null) {
+            if (order.remove(chosen)) order.add(0, chosen);
+            return order;
         }
-        int mode = ContainerSettings.getGpuDriverMode(c);
-        boolean turnipFirst;
-        if (mode == ContainerSettings.GPU_DRIVER_TURNIP) {
-            turnipFirst = true;
-        } else if (mode == ContainerSettings.GPU_DRIVER_SYSTEM) {
-            turnipFirst = false;
-        } else {
-            turnipFirst = preferTurnip(home, stamp(c), prefersTurnipSoc());
+        if (saved != null && saved.size() >= 2 && currentStamp != null && currentStamp.equals(saved.get(1))) {
+            String rememberedId = saved.get(0);
+            for (Driver d : order) {
+                if (d.id.equals(rememberedId)) {
+                    order.remove(d);
+                    order.add(0, d);
+                    return order;
+                }
+            }
         }
-        return Arrays.asList(turnipFirst, !turnipFirst);
+        if (preferTurnip && order.remove(Driver.TURNIP)) {
+            order.add(0, Driver.TURNIP);
+        }
+        return order;
     }
 
-    private static List<String> driver(Context c, boolean turnip) {
-        List<String> o = new ArrayList<>();
-        if (!turnip) return o;
-        Collections.addAll(o, "--env", "IDROID_VULKAN_DRIVER_NAME=" + TURNIP);
-        for (String env : ContainerSettings.turnipEnvArgs(c)) {
-            Collections.addAll(o, "--env", env);
+    private static List<Driver> drivers(Context c, File home) {
+        List<Driver> available = new ArrayList<>();
+        available.add(Driver.SYSTEM);
+        if (hasDriver(c, Driver.TURNIP)) available.add(Driver.TURNIP);
+        int pref = ContainerSettings.getGpuDriverMode(c);
+        if (includePanvk(hasDriver(c, Driver.PANVK), hasMaliKbase(), pref)) {
+            available.add(Driver.PANVK);
         }
-        Collections.addAll(o, "--driver", c.getApplicationInfo().nativeLibraryDir);
+        String currentStamp = stamp(c);
+        boolean preferTurnip = available.contains(Driver.TURNIP)
+                && preferTurnip(home, currentStamp, prefersTurnipSoc());
+        List<String> saved = home != null ? Kernel.lines(new File(home, DRIVER)) : Collections.emptyList();
+        return orderDrivers(available, pref, preferTurnip, saved, currentStamp);
+    }
+
+    private static List<String> driver(Context c, Driver drv) {
+        List<String> o = new ArrayList<>();
+        if (drv == Driver.SYSTEM) return o;
+        String libs = c.getApplicationInfo().nativeLibraryDir;
+        if (drv == Driver.PANVK) {
+            Collections.addAll(o,
+                    "--env", "IDROID_VULKAN_DRIVER_NAME=" + PANVK,
+                    "--env", "PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1",
+                    "--env", "MESA_VK_ENABLE_SUBMIT_THREAD=1",
+                    "--driver", libs);
+        } else {
+            Collections.addAll(o, "--env", "IDROID_VULKAN_DRIVER_NAME=" + TURNIP);
+            for (String env : ContainerSettings.turnipEnvArgs(c)) {
+                Collections.addAll(o, "--env", env);
+            }
+            Collections.addAll(o, "--driver", libs);
+        }
         return o;
     }
 
@@ -392,7 +486,7 @@ final class GpuHost {
         String rbDisable = supportsRenderBoxGpu(a) ? "RB_DISABLE_GPU=0" : "RB_DISABLE_GPU=1";
         // Clamp vibrancy before blending into the 8-bit framebuffer.
         // Otherwise the press highlight turns a light button and its glyph white together.
-        if (probe == Probe.YES) {
+        if (probe == Probe.YES || probe == Probe.EXPERIMENTAL) {
             Collections.addAll(o, "--system-env", "CA_VIBRANT_CLAMP_LIMIT=1");
         }
         Collections.addAll(o,

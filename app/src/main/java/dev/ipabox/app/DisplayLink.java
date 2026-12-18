@@ -46,6 +46,17 @@ final class DisplayLink {
         if (view == owner) setAlpha(alpha);
     }
 
+    /** Hardware cursor overlay pixels (RGBA8888). */
+    static synchronized void cursorImage(PanelView view, int width, int height, byte[] rgba) {
+        if (LOADED && view == owner) setCursorImage(width, height, rgba);
+    }
+
+    /** Hardware cursor overlay rectangle in panel pixels and whether it shows. */
+    static synchronized void cursorPos(
+            PanelView view, int x, int y, int w, int h, int panelW, int panelH, boolean visible) {
+        if (LOADED && view == owner) setCursorPos(x, y, w, h, panelW, panelH, visible);
+    }
+
     /**
      * Whether a system listens at the panel link's Unix socket at path (Kernel.panelAnswers),
      * found without waiting. Only where the library is loaded.
@@ -90,6 +101,14 @@ final class DisplayLink {
         if (LOADED && view == owner) setFrameRate(hz, force);
     }
 
+    static synchronized void press(PanelView view, int guestHz) {
+        if (!LOADED || view != owner || Build.VERSION.SDK_INT < 31) return;
+        Display d = view.getDisplay();
+        onPress(ScrollPacing.retouchPeriodNanos(guestHz, d == null ? 0 : d.getRefreshRate()));
+    }
+
+    private static native void onPress(long periodNanos);
+
     /** Renewed as the finger moves. Only wait for a commit when guest and display clocks match. */
     static synchronized void drag(PanelView view, int guestHz) {
         if (!LOADED || view != owner || Build.VERSION.SDK_INT < 31) return;
@@ -115,6 +134,9 @@ final class DisplayLink {
     private static native boolean onScreenNative();
     private static native boolean listeningNative(String path);
     private static native void setPanel(int left, int top, int width, int height, int quarterTurns, boolean on);
+    private static native void setCursorImage(int width, int height, byte[] rgba);
+    private static native void setCursorPos(
+            int x, int y, int w, int h, int panelW, int panelH, boolean visible);
     private static native void setDisplayRefreshRate(int displayId, float modeHz, float liveHz, boolean capped);
 
     private DisplayLink() { }

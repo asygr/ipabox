@@ -51,4 +51,50 @@ final class BootStats {
     synchronized void home(long now) {
         if (ready < 0) ready = now;
     }
+
+    static boolean decoderFlag(String option) {
+        return "--avc-decoder".equals(option) || "--hevc-decoder".equals(option)
+                || "--vp9-decoder".equals(option) || "--av1-decoder".equals(option);
+    }
+
+    // Option widths from kernel/main.cpp: the number of argv entries an option and its
+    // values take. The input-device options (--keyboard, --mouse, --gamepad) take six values.
+    static int optionWidth(String arg) {
+        if ("--keyboard".equals(arg) || "--mouse".equals(arg) || "--gamepad".equals(arg)) return 7;
+        return "--no-qos-nice".equals(arg) || "--sileo".equals(arg)
+                || "--tweaks".equals(arg) || decoderFlag(arg) || "--pacga-trap".equals(arg) ? 1 : 2;
+    }
+
+    static java.util.List<String> withoutPhonePackageFlags(java.util.List<String> args) {
+        java.util.List<String> result = new java.util.ArrayList<>(args.size());
+        for (int i = 0; i < args.size(); ) {
+            String option = args.get(i++);
+            if (option == null || !option.startsWith("-")) {
+                result.add(option);
+                while (i < args.size()) result.add(args.get(i++));
+                break;
+            }
+            if ("--sileo".equals(option) || "--tweaks".equals(option)) continue;
+            result.add(option);
+            int width = optionWidth(option);
+            for (int n = 1; n < width && i < args.size(); ++n) result.add(args.get(i++));
+        }
+        return result;
+    }
+
+    // ikernel takes options up to the guest executable (kernel/main.cpp), each taking the
+    // width optionWidth gives.
+    static boolean requestsGpu(java.util.List<String> command) {
+        boolean gpu = false;
+        for (int i = 1; i < command.size(); ) {
+            String option = command.get(i++);
+            if (!option.startsWith("-")) break;
+            int width = optionWidth(option);
+            if (width == 1) continue;
+            if (i + width - 1 > command.size()) break;
+            if (width == 2 && "--gpu".equals(option)) gpu = !command.get(i).isEmpty();
+            i += width - 1;
+        }
+        return gpu;
+    }
 }

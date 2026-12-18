@@ -460,13 +460,19 @@ final class CameraLink implements Closeable {
         JSONObject lenses = new JSONObject();
         CameraManager manager = context.getSystemService(CameraManager.class);
         if (manager != null) {
+            CameraSelection<JSONObject> cameras = new CameraSelection<>(CameraSelection.Request.INVENTORY);
             for (String id : manager.getCameraIdList()) {
-                CameraCharacteristics info = manager.getCameraCharacteristics(id);
+                CameraCharacteristics info;
+                try {
+                    info = manager.getCameraCharacteristics(id);
+                } catch (IllegalArgumentException e) {
+                    continue;
+                }
                 Integer facing = info.get(CameraCharacteristics.LENS_FACING);
                 if (facing == null || (facing != CameraCharacteristics.LENS_FACING_FRONT &&
                         facing != CameraCharacteristics.LENS_FACING_BACK)) continue;
-                String name = facing == CameraCharacteristics.LENS_FACING_FRONT ? "Front Camera" : "Back Camera";
-                if (lenses.has(name)) continue;
+                boolean front = facing == CameraCharacteristics.LENS_FACING_FRONT;
+                if (!cameras.needs(front, false)) continue;
                 Size[] sizes = LegacyYuvCameraSource.yuvSizes(info);
                 if (sizes == null) continue;
                 Size still = LegacyYuvCameraSource.stillSize(context, info, sizes);
@@ -483,8 +489,11 @@ final class CameraLink implements Closeable {
                 if (apertures != null && apertures.length > 0) lens.put("LensFNumber", apertures[0]);
                 Float focus = info.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
                 if (focus != null) lens.put("hasAutoFocus", focus > 0);
-                lenses.put(name, lens);
+                cameras.add(lens, front, false);
+                if (cameras.front != null && cameras.back != null) break;
             }
+            if (cameras.front != null) lenses.put("Front Camera", cameras.front);
+            if (cameras.back != null) lenses.put("Back Camera", cameras.back);
         }
         if (VirtualCameraConfig.isVirtualMode(context)
                 || !lenses.has("Back Camera")

@@ -14,6 +14,10 @@ import java.io.FileReader;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -24,6 +28,11 @@ import java.util.List;
 final class Kernel {
     private static final String TAG = "IpaBox";
     private static final long HOST_EXIT_MS = 3000;
+    static final String DEFAULT_SERIAL = "F2LXJ0NN0D27";
+    private static final String DEFAULT_PAD_SERIAL = "F2LXJ0NN0J31";
+    static final int MAX_SERIAL_LENGTH = 32;
+    private static final String SERIAL_FIRST = "CDFGHJKMNP";
+    private static final String SERIAL_CHARS = "0123456789ACDEFGHJKLMNPQRTUVWXYZ";
     private static volatile File lastPanelSocket;
     private static final String AVC_DECODER = "--avc-decoder";
     private static final String HEVC_DECODER = "--hevc-decoder";
@@ -133,6 +142,7 @@ final class Kernel {
         BootStats boot = new BootStats(android.os.SystemClock.elapsedRealtime(), DisplayLink.frames());
         stats = boot;
         BatteryLink.start(c);
+        TorchLink.start(c);
         ContainerDevice device = ContainerDevice.current(c);
         File home = device.home(c);
         home.mkdirs();
@@ -182,6 +192,12 @@ final class Kernel {
         cmd.add(BatteryLink.socketPath(c).getPath());
         cmd.add("--wifi-socket");
         cmd.add(WifiLink.socketPath(c).getPath());
+        cmd.add("--torch-socket");
+        cmd.add(TorchLink.socketPath(c).getPath());
+        if (device.isPhone() && !safe && BluetoothLink.supported(c)) {
+            cmd.add("--bluetooth-socket");
+            cmd.add(BluetoothLink.path(c).getPath());
+        }
         if (display != null && !extra.contains("--phone-display")) {
             cmd.add("--phone-display");
             cmd.add(display.spec());
@@ -192,13 +208,37 @@ final class Kernel {
             cmd.add("--device-model");
             cmd.add(deviceModel);
         }
-        MicLink.prepare(c, home);
+        String customSerial = safe ? null : serial(c);
+        if (customSerial != null && !extra.contains("--serial")) {
+            cmd.add("--serial");
+            cmd.add(customSerial);
+        }
         File root = new File(home, "root");
-        boolean sileo = !safe && ContainerSettings.isSileoEnabled(c);
-        GuestFiles.install(c, root, !safe, sileo);
-        sileo = sileo && SileoBootstrap.isInstalled(root);
+        boolean sileoSetting = !safe && ContainerSettings.isSileoEnabled(c);
+        String defaultSer = defaultSerial(c);
+        String bootSerial = safe ? defaultSer : resolveBootSerial(defaultSer, customSerial, extra);
+        Runnable guestPrep = () -> {
+            if (!safe) syncAppliedSerial(home, bootSerial);
+            MicLink.prepare(c, home);
+            GuestFiles.install(c, root, !safe, sileoSetting);
+            Locales.apply(c, root);
+        };
+        List<String> gpu;
+        if (safe) {
+            guestPrep.run();
+            gpu = java.util.Collections.emptyList();
+        } else {
+            Thread prepThread = new Thread(guestPrep, "guest-prep");
+            prepThread.start();
+            Runnable awaitPrep = () -> BootWait.joinUninterruptibly(prepThread);
+            try {
+                gpu = GpuHost.start(c, home, display, awaitPrep);
+            } finally {
+                awaitPrep.run();
+            }
+        }
+        boolean sileo = sileoSetting && SileoBootstrap.isInstalled(root);
         boolean tweaks = sileo && ContainerSettings.isTweaksEnabled(c);
-        List<String> gpu = safe ? java.util.Collections.emptyList() : GpuHost.start(c, home, display);
         bootedInSafeMode = safe;
         bootedWithGpu = !gpu.isEmpty();
         cmd.addAll(gpu);
@@ -210,9 +250,17 @@ final class Kernel {
         if (tweaks && !extra.contains("--tweaks")) cmd.add("--tweaks");
         int beforeExtra = cmd.size();
         cmd.addAll(extra);
-        Locales.apply(c, new File(home, "root"));
         List<String> program = safe ? java.util.Collections.emptyList() : lines(new File(home, "ikernel.run"));
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);
+        if (!safe && device.isPhone() && program.isEmpty() && !extra.contains("--panel-socket") && Setup.firstBoot(c)) {
+            try {
+                if (ContainerDatabase.setAsideIfZero(root.toPath())) {
+                    Log.w(TAG, "First boot: saved zero-filled references.sqlite3 as references.sqlite3.zero");
+                }
+            } catch (IOException | SecurityException | UnsupportedOperationException e) {
+                Log.w(TAG, "Cannot check the first boot's container database", e);
+            }
+        }
         video = VideoDecoderLink.forBoot(home, !decoders.isEmpty());
         if (video != null) cmd.addAll(beforeExtra, decoders);
         try {
@@ -229,6 +277,7 @@ final class Kernel {
             }
             ExitReport.watch(c, process);
             Log.i(TAG, "booted: " + ikernel);
+            TorchLink.poke();
             if (ContainerSettings.isKeepAliveEnabled(c)) ContainerKeepAliveService.start(c);
             return State.RUNNING;
         } catch (IOException e) {
@@ -242,23 +291,16 @@ final class Kernel {
         }
     }
 
-    private static int optionWidth(String arg) {
-        return "--no-qos-nice".equals(arg)
-                || "--sileo".equals(arg)
-                || "--tweaks".equals(arg)
-                || "--avc-decoder".equals(arg)
-                || "--hevc-decoder".equals(arg)
-                || "--pacga-trap".equals(arg)
-                ? 1
-                : 2;
-    }
-
     private static List<String> takeDecoderOptions(List<String> args) {
         List<String> requested = new ArrayList<>();
         for (int i = 0; i < args.size() && args.get(i).startsWith("-"); ) {
-            if (AVC_DECODER.equals(args.get(i)) || HEVC_DECODER.equals(args.get(i))) {
-                requested.add(args.remove(i));
-            } else i += optionWidth(args.get(i));
+            if (BootStats.decoderFlag(args.get(i))) {
+                String flag = args.remove(i);
+                if (AVC_DECODER.equals(flag) || HEVC_DECODER.equals(flag)) requested.add(flag);
+            } else {
+                int width = BootStats.optionWidth(args.get(i));
+                i += width;
+            }
         }
         return requested;
     }
@@ -330,6 +372,7 @@ final class Kernel {
         WifiLink.stop();
         VolumeSync.stop();
         AndroidFolder.stop();
+        TorchLink.turnOff();
         ContainerActivity.clearTrackedSessions();
         ExitReport.suppress();
         killAll();
@@ -486,6 +529,200 @@ final class Kernel {
                         break;
                     }
                 }
+            }
+        }
+    }
+
+    /** Whether `value` is a valid non-empty ASCII alphanumeric serial number. */
+    static boolean isValidSerial(String value) {
+        if (value == null || value.isEmpty() || value.length() > MAX_SERIAL_LENGTH) return false;
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            boolean ok = (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    /** Generates a random 12-character Apple-style uppercase alphanumeric serial number. */
+    static String randomSerial() {
+        java.security.SecureRandom rng = new java.security.SecureRandom();
+        StringBuilder sb = new StringBuilder(12);
+        sb.append(SERIAL_FIRST.charAt(rng.nextInt(SERIAL_FIRST.length())));
+        for (int i = 1; i < 12; i++) sb.append(SERIAL_CHARS.charAt(rng.nextInt(SERIAL_CHARS.length())));
+        return sb.toString();
+    }
+
+    private static File serialFile(Context c) {
+        return new File(home(c), "serial");
+    }
+
+    private static File appliedSerialFile(File home) {
+        return new File(home, "serial.applied");
+    }
+
+    /** The user-configured serial number for the current device, or null if using the default. */
+    static String serial(Context c) {
+        List<String> saved = lines(serialFile(c));
+        if (saved.isEmpty()) return null;
+        String s = saved.get(0).trim().toUpperCase(java.util.Locale.US);
+        return isValidSerial(s) ? s : null;
+    }
+
+    /** The persisted per-installation device identity for the current device, or null if absent. */
+    static DeviceIdentity.Info deviceIdentity(Context c) {
+        return DeviceIdentity.read(new File(home(c), "root"));
+    }
+
+    /** True when the current device root has a Data volume that supports persisted device identity. */
+    static boolean hasDeviceIdentityArea(Context c) {
+        return DeviceIdentity.hasDataVolume(new File(home(c), "root"));
+    }
+
+    /** True when the current device root has an on-disk device-identity file (valid or malformed). */
+    static boolean hasDeviceIdentityFile(Context c) {
+        return DeviceIdentity.hasIdentityFile(new File(home(c), "root"));
+    }
+
+    /**
+     * Resets the persisted device identity and any manual serial override for the current device
+     * so ikernel generates fresh identifiers on the next boot, and clears MobileGestalt caches.
+     */
+    static void resetDeviceIdentity(Context c) throws IOException {
+        File home = home(c);
+        DeviceIdentity.reset(home);
+        clearMobileGestaltCache(new File(home, "root"));
+    }
+
+    /** Reads the persisted per-installation serial from the root's Data volume, or null if absent. */
+    static String readDeviceIdentitySerial(File root) {
+        DeviceIdentity.Info info = DeviceIdentity.read(root);
+        return info != null && isValidSerial(info.serial) ? info.serial : null;
+    }
+
+    /** Default serial number for the current installation (persisted in device-identity, or legacy fallback). */
+    static String defaultSerial(Context c) {
+        String persisted = readDeviceIdentitySerial(new File(home(c), "root"));
+        if (persisted != null) return persisted;
+        return ContainerDevice.current(c) == ContainerDevice.PAD ? DEFAULT_PAD_SERIAL : DEFAULT_SERIAL;
+    }
+
+    /** The serial number that the guest OS will see on the next boot. */
+    static String effectiveSerial(Context c) {
+        String s = serial(c);
+        return s != null ? s : defaultSerial(c);
+    }
+
+    /**
+     * Saves (or resets, when blank or equal to the device's default) the current device's serial
+     * number, and clears MobileGestalt's on-disk cache so the new value is picked up on next boot.
+     */
+    static void setSerial(Context c, String value) throws IOException {
+        String trimmed = value == null ? "" : value.trim().toUpperCase(java.util.Locale.US);
+        File home = home(c);
+        File f = new File(home, "serial");
+        if (trimmed.isEmpty() || defaultSerial(c).equals(trimmed)) {
+            if (f.exists() && !f.delete()) throw new IOException("cannot remove " + f.getName());
+        } else {
+            if (!isValidSerial(trimmed)) throw new IllegalArgumentException("invalid serial number");
+            writeLineAtomic(f, trimmed);
+        }
+        clearMobileGestaltCache(new File(home, "root"));
+        appliedSerialFile(home).delete();
+    }
+
+    /**
+     * Resolves the serial number ikernel will actually use for this boot, matching kernel/main.cpp's
+     * option precedence: the saved setting (or device default), overridden by any `--serial` in
+     * ikernel.args (last value wins; an empty value clears the override back to default).
+     */
+    static String resolveBootSerial(String defaultSerial, String savedSerial, List<String> extra) {
+        String effective = savedSerial != null ? savedSerial : defaultSerial;
+        for (int i = 0; i < extra.size(); ) {
+            String arg = extra.get(i++);
+            if (!arg.startsWith("-")) break;
+            int width = BootStats.optionWidth(arg);
+            if (width == 1) continue;
+            if (i + width - 1 > extra.size()) break;
+            if (width == 2 && "--serial".equals(arg)) {
+                String v = extra.get(i);
+                if (v.length() > 63) v = v.substring(0, 63);  // kernel/iokit.cpp g_serial_override[64]
+                effective = v.isEmpty() ? defaultSerial : v;
+            }
+            i += width - 1;
+        }
+        return effective;
+    }
+
+    static void syncAppliedSerial(File home, String want) {
+        File stamp = appliedSerialFile(home);
+        List<String> prev = lines(stamp);
+        if (!prev.isEmpty() && want.equals(prev.get(0))) return;
+        clearMobileGestaltCache(new File(home, "root"));
+        try {
+            writeLineAtomic(stamp, want);
+        } catch (IOException e) {
+            Log.w(TAG, "cannot record applied serial", e);
+        }
+    }
+
+    private static void writeLineAtomic(File dst, String line) throws IOException {
+        File parent = dst.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs())
+            throw new IOException("cannot create " + parent);
+        File fresh = new File(dst.getPath() + ".new");
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(fresh)) {
+            out.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+        }
+        if (!fresh.renameTo(dst)) {
+            fresh.delete();
+            throw new IOException("cannot replace " + dst.getName());
+        }
+    }
+
+    /**
+     * Removes on-disk MobileGestalt caches strictly inside the selected guest root, skipping any
+     * symlinked directory component so a guest-controlled link cannot redirect deletion outside.
+     */
+    static void clearMobileGestaltCache(File root) {
+        Path base = root.toPath();
+        if (!Files.isDirectory(base, LinkOption.NOFOLLOW_LINKS)) return;
+        deleteGuestRegularFile(base, "private", "var", "mobile", "Library", "Caches", "com.apple.MobileGestalt.plist");
+        Path sg = walkRealDirs(base, "private", "var", "containers", "Shared", "SystemGroup");
+        if (sg == null) return;
+        try (DirectoryStream<Path> groups = Files.newDirectoryStream(sg)) {
+            for (Path g : groups) {
+                if (!Files.isDirectory(g, LinkOption.NOFOLLOW_LINKS)) continue;
+                deleteGuestRegularFile(g, "Library", "Caches", "com.apple.MobileGestalt.plist");
+            }
+        } catch (IOException e) {
+            Log.w(TAG, "cannot scan SystemGroup for MobileGestalt cache", e);
+        }
+    }
+
+    private static Path walkRealDirs(Path base, String... dirs) {
+        if (!Files.isDirectory(base, LinkOption.NOFOLLOW_LINKS)) return null;
+        Path cur = base;
+        for (String d : dirs) {
+            cur = cur.resolve(d);
+            if (!Files.isDirectory(cur, LinkOption.NOFOLLOW_LINKS)) return null;
+        }
+        return cur;
+    }
+
+    private static void deleteGuestRegularFile(Path base, String... components) {
+        if (components.length == 0 || !Files.isDirectory(base, LinkOption.NOFOLLOW_LINKS)) return;
+        Path cur = base;
+        for (int i = 0; i < components.length - 1; i++) {
+            cur = cur.resolve(components[i]);
+            if (!Files.isDirectory(cur, LinkOption.NOFOLLOW_LINKS)) return;
+        }
+        Path target = cur.resolve(components[components.length - 1]);
+        if (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+            try {
+                Files.deleteIfExists(target);
+            } catch (IOException e) {
+                Log.w(TAG, "cannot remove MobileGestalt cache " + target, e);
             }
         }
     }

@@ -36,8 +36,8 @@ android {
         applicationId = "dev.ipabox.app"
         minSdk = 26
         targetSdk = 33
-        versionCode = 50
-        versionName = "0.22.0"
+        versionCode = 51
+        versionName = "0.23.0"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -93,7 +93,7 @@ android {
 }
 
 val upstreamApkProp = providers.gradleProperty("ipabox.upstreamApk")
-    .orElse(rootProject.layout.projectDirectory.file("build/upstream/iDroid-2e849b6.apk").asFile.absolutePath)
+    .orElse(rootProject.layout.projectDirectory.file("build/upstream/iDroid-ab9709a.apk").asFile.absolutePath)
 val customNativeDirProp = providers.gradleProperty("ipabox.customNativeDir")
     .orElse(rootProject.layout.projectDirectory.dir("build/custom-native").asFile.absolutePath)
 val customGpuBundleDirProp = providers.gradleProperty("ipabox.customGpuBundleDir")
@@ -167,6 +167,7 @@ val stageRuntimeBinaries = tasks.register("stageRuntimeBinaries") {
             "libreims_vgpu.so",
             "libreims_vgpu_compile.so",
             "libvulkan_freedreno.so",
+            "libvulkan_panfrost.so",
             "libidroid_vulkan.so",
             "libhook_impl.so",
             "libmain_hook.so",
@@ -321,4 +322,5 @@ dependencies {
     implementation("androidx.compose.foundation:foundation:1.13.0")
     implementation("androidx.compose.material3:material3:1.4.0")
     implementation("androidx.compose.material:material-icons-extended:1.7.8")
+    implementation(files("libs/hiddenapibypass-6.2.jar"))
 }

@@ -132,17 +132,24 @@ final class FirmwareDownload {
         return n;
     }
 
+    private static boolean complete(File f, long size) {
+        return f.isFile() && f.length() == size;
+    }
+
     static boolean downloaded(Context c) {
-        for (String m : ContainerDevice.current(c).members) if (!file(c, m).exists()) return false;
+        ContainerDevice d = ContainerDevice.current(c);
+        for (int i = 0; i < d.members.length; i++) {
+            if (!complete(file(c, d.members[i]), d.fileSizes[i])) return false;
+        }
         return true;
     }
 
     static long have(Context c) {
         ContainerDevice d = ContainerDevice.current(c);
         long n = 0;
-        for (String m : d.members) {
-            long size = sizeOf(d, m);
-            n += file(c, m).exists() ? size : bytes(chunksGot(c, m, size));
+        for (int i = 0; i < d.members.length; i++) {
+            String m = d.members[i];
+            n += complete(file(c, m), d.fileSizes[i]) ? d.sizes[i] : bytes(chunksGot(c, m, d.sizes[i]));
         }
         return n;
     }
@@ -203,7 +210,7 @@ final class FirmwareDownload {
                 dir(context).mkdirs();
                 List<Member> plan = plan();
                 for (Member m : plan) {
-                    if (file(context, m.name).exists()) continue;
+                    if (complete(file(context, m.name), m.size)) continue;
                     fetch(m);
                     wait = 2;
                 }
@@ -281,8 +288,22 @@ final class FirmwareDownload {
             cdOffset = r.getLong(48);
         }
         if (cdSize <= 0 || cdSize > (16 << 20)) throw new Failed("central directory of " + cdSize + " bytes", false);
-        ByteBuffer cd = ByteBuffer.wrap(get(cdOffset, (int) cdSize)).order(ByteOrder.LITTLE_ENDIAN);
+        List<Member> plan = members(device, get(cdOffset, (int) cdSize));
+        Collections.sort(plan, (x, y) -> Long.compare(x.compressedSize, y.compressedSize));
+        for (Member m : plan) {
+            ByteBuffer h = ByteBuffer.wrap(get(m.header, 30)).order(ByteOrder.LITTLE_ENDIAN);
+            if (h.getInt(0) != 0x04034b50) throw new Failed("bad local header of " + m.name, false);
+            m.data = m.header + 30 + (h.getShort(26) & 0xffff) + (h.getShort(28) & 0xffff);
+            if (m.data > cdOffset - m.compressedSize) throw new Failed("bad data range of " + m.name, false);
+        }
+        return plan;
+    }
+
+    /** Read each required member once. An entry's variable fields must fit inside the directory. */
+    static List<Member> members(ContainerDevice device, byte[] directory) throws IOException {
+        ByteBuffer cd = ByteBuffer.wrap(directory).order(ByteOrder.LITTLE_ENDIAN);
         List<Member> plan = new ArrayList<>();
+        Set<String> found = new HashSet<>();
         for (int p = 0; p + 46 <= cd.limit() && cd.getInt(p) == 0x02014b50; ) {
             Member m = new Member();
             m.method = cd.getShort(p + 10) & 0xffff;
@@ -292,10 +313,16 @@ final class FirmwareDownload {
             int nameLen = cd.getShort(p + 28) & 0xffff, extraLen = cd.getShort(p + 30) & 0xffff,
                     commentLen = cd.getShort(p + 32) & 0xffff;
             m.header = cd.getInt(p + 42) & 0xffffffffL;
-            m.name = new String(cd.array(), p + 46, nameLen, StandardCharsets.UTF_8);
-            for (int e = p + 46 + nameLen; e + 4 <= p + 46 + nameLen + extraLen; ) {
+            int extra = p + 46 + nameLen, end = extra + extraLen;
+            if (end + commentLen > cd.limit()) throw new Failed("short central directory entry", false);
+            m.name = new String(directory, p + 46, nameLen, StandardCharsets.UTF_8);
+            for (int e = extra; e + 4 <= end; ) {
                 int id = cd.getShort(e) & 0xffff, len = cd.getShort(e + 2) & 0xffff;
+                if (e + 4 + len > end) throw new Failed("bad extra field length", false);
                 if (id == 1) {
+                    int need = (m.size == 0xffffffffL ? 8 : 0) + (m.compressedSize == 0xffffffffL ? 8 : 0)
+                            + (m.header == 0xffffffffL ? 8 : 0);
+                    if (len < need) throw new Failed("short ZIP64 extra field", false);
                     int f = e + 4;
                     if (m.size == 0xffffffffL) { m.size = cd.getLong(f); f += 8; }
                     if (m.compressedSize == 0xffffffffL) { m.compressedSize = cd.getLong(f); f += 8; }
@@ -305,19 +332,15 @@ final class FirmwareDownload {
             }
             for (int i = 0; i < device.members.length; i++)
                 if (device.members[i].equals(m.name)) {
-                    if (m.compressedSize != device.sizes[i] || (m.method != 0 && m.method != 8))
+                    if (!found.add(m.name)) throw new Failed("duplicate " + m.name, false);
+                    if (m.compressedSize != device.sizes[i] || m.size != device.fileSizes[i]
+                            || (m.method == 0 ? m.size != m.compressedSize : m.method != 8))
                         throw new Failed(m.name + " is not as expected", false);
                     plan.add(m);
                 }
-            p += 46 + nameLen + extraLen + commentLen;
+            p = end + commentLen;
         }
         if (plan.size() != device.members.length) throw new Failed("the archive lacks expected members", false);
-        Collections.sort(plan, (x, y) -> Long.compare(x.compressedSize, y.compressedSize));
-        for (Member m : plan) {
-            ByteBuffer h = ByteBuffer.wrap(get(m.header, 30)).order(ByteOrder.LITTLE_ENDIAN);
-            if (h.getInt(0) != 0x04034b50) throw new Failed("bad local header of " + m.name, false);
-            m.data = m.header + 30 + (h.getShort(26) & 0xffff) + (h.getShort(28) & 0xffff);
-        }
         return plan;
     }
 

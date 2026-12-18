@@ -108,10 +108,34 @@ final class PhoneDisplay {
     String spec() { return mode() + "@" + scale; }
 
     PhoneDisplay effective(List<String> args) {
-        int i = args.lastIndexOf("--phone-display");
-        if (i < 0 && args.contains("--panel") && (quality == AUTO || (points == 390 && quality == 3))) return null;
-        if (i < 0) return standard() ? null : this;
-        PhoneDisplay asked = i + 1 < args.size() ? parse(args.get(i + 1)) : null;
+        boolean panel = false;
+        boolean seen = false;
+        String spec = null;
+        for (int i = 0; i < args.size(); ) {
+            String option = args.get(i++);
+            if (option == null || !option.startsWith("-")) break;
+            int width = BootStats.optionWidth(option);
+            if (width == 1) continue;
+            if (i + width - 1 > args.size()) {
+                if ("--phone-display".equals(option)) throw new IllegalArgumentException("Invalid --phone-display");
+                break;
+            }
+            if (width > 2) {
+                i += width - 1;
+                continue;
+            }
+            String value = args.get(i++);
+            if ("--panel".equals(option)) panel = true;
+            else if ("--phone-display".equals(option)) {
+                seen = true;
+                spec = value;
+            }
+        }
+        if (!seen) {
+            if (panel && (quality == AUTO || (points == 390 && quality == 3))) return null;
+            return standard() ? null : this;
+        }
+        PhoneDisplay asked = spec != null ? parse(spec) : null;
         if (asked == null) throw new IllegalArgumentException("Invalid --phone-display");
         return asked;
     }

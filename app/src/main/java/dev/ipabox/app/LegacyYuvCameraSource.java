@@ -50,6 +50,9 @@ final class LegacyYuvCameraSource implements CameraFrameSource {
     private Integer cameraRotation;
     private int copyRotation;
     private int pendingPreviewShots;
+    private int torchMax;
+    private int torchStrength;
+    private TorchLinkState.Preview torchPreview;
 
     LegacyYuvCameraSource(Context appContext, Handler handler) {
         this.appContext = appContext;
@@ -81,18 +84,42 @@ final class LegacyYuvCameraSource implements CameraFrameSource {
             return;
         }
         try {
-            int facing = front ? CameraCharacteristics.LENS_FACING_FRONT : CameraCharacteristics.LENS_FACING_BACK;
+            CameraSelection<String> selection = new CameraSelection<>(
+                    front ? CameraSelection.Request.FRONT : CameraSelection.Request.BACK);
+            CameraCharacteristics chosenInfo = null;
+            Size[] chosenSizes = null;
+            String chosenId = null;
             for (String id : manager.getCameraIdList()) {
-                CameraCharacteristics info = manager.getCameraCharacteristics(id);
-                if (!Integer.valueOf(facing).equals(info.get(CameraCharacteristics.LENS_FACING))) continue;
+                CameraCharacteristics info;
+                try {
+                    info = manager.getCameraCharacteristics(id);
+                } catch (IllegalArgumentException e) {
+                    continue;
+                }
+                Integer facing = info.get(CameraCharacteristics.LENS_FACING);
+                if (facing == null || (facing != CameraCharacteristics.LENS_FACING_FRONT
+                        && facing != CameraCharacteristics.LENS_FACING_BACK)) continue;
+                boolean isFront = facing == CameraCharacteristics.LENS_FACING_FRONT;
+                if (!selection.needs(isFront, false)) continue;
                 Size[] sizes = yuvSizes(info);
                 if (sizes == null || stillSize(appContext, info, sizes) == null) continue;
+                selection.add(id, isFront, false);
+                if (id.equals(selection.selected())) {
+                    chosenId = id;
+                    chosenInfo = info;
+                    chosenSizes = sizes;
+                }
+                if (selection.complete()) break;
+            }
+            if (chosenId != null) {
+                final CameraCharacteristics info = chosenInfo;
+                final Size[] sizes = chosenSizes;
                 Integer mount = info.get(CameraCharacteristics.SENSOR_ORIENTATION);
                 int degrees = mount == null ? 0 : (mount + 270) % 360;
                 Integer rotation = scalerRotation(info, degrees);
                 int softwareRotation = rotation != null && rotation != CaptureRequest.SCALER_ROTATE_AND_CROP_NONE
                         ? 0 : degrees;
-                manager.openCamera(id, new CameraDevice.StateCallback() {
+                manager.openCamera(chosenId, new CameraDevice.StateCallback() {
                     @Override
                     public void onOpened(CameraDevice device) {
                         if (opened != generation || !running) {
@@ -100,6 +127,7 @@ final class LegacyYuvCameraSource implements CameraFrameSource {
                             return;
                         }
                         camera = device;
+                        torchMax = front ? 0 : TorchLink.cameraTorchMax(info);
                         cameraRotation = rotation;
                         copyRotation = softwareRotation;
                         startPreview(opened, sizes, info, lockedPreview, lockedStill);
@@ -166,7 +194,27 @@ final class LegacyYuvCameraSource implements CameraFrameSource {
         releaseCameraOnly();
     }
 
+    private void setPreviewTorch(CameraCaptureSession owner, int strength) {
+        if (session != owner || torchPreview == null || camera == null || reader == null) return;
+        if (strength != torchStrength) {
+            torchStrength = strength;
+            try {
+                CaptureRequest next = request(CameraDevice.TEMPLATE_PREVIEW, reader.getSurface());
+                owner.setRepeatingRequest(next, null, handler);
+            } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
+                Log.w(TAG, "Cannot change preview torch", e);
+                releaseCameraOnly();
+                if (sink != null) sink.onError(true);
+                return;
+            }
+        }
+        TorchLink.previewApplied(torchPreview, torchStrength);
+    }
+
     private void releaseCameraOnly() {
+        if (torchPreview != null) TorchLink.detachPreview(torchPreview);
+        torchPreview = null;
+        torchStrength = 0;
         if (session != null) {
             try { session.close(); } catch (Exception ignored) { }
             session = null;
@@ -240,6 +288,10 @@ final class LegacyYuvCameraSource implements CameraFrameSource {
                             + " still " + still.getWidth() + "x" + still.getHeight()
                             + " copy rotation " + copyRotation);
                     configured.setRepeatingRequest(preview, null, handler);
+                    if (torchMax > 0) {
+                        torchPreview = strength -> handler.post(() -> setPreviewTorch(configured, strength));
+                        TorchLink.attachPreview(torchPreview, torchMax);
+                    }
                 } catch (CameraAccessException | IllegalStateException e) {
                     releaseCameraOnly();
                     sink.onError(true);
@@ -323,6 +375,7 @@ final class LegacyYuvCameraSource implements CameraFrameSource {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && cameraRotation != null) {
             builder.set(CaptureRequest.SCALER_ROTATE_AND_CROP, cameraRotation);
         }
+        TorchLink.applyPreviewTorch(builder, torchStrength, torchMax);
         builder.addTarget(target);
         return builder.build();
     }

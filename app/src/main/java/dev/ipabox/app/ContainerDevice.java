@@ -33,6 +33,7 @@ public enum ContainerDevice {
                     "141-10327-223.dmg.aea",
             },
             new long[]{51588L, 2415919104L, 8388608000L},
+            new long[]{51568L},
             new long[]{14_487_942_246L, 6_388_701_698L, 10_000_000L, 10_000_000L, 300_000_000L},
             50_000_000_000L,
             1170f / 2532f,
@@ -56,6 +57,7 @@ public enum ContainerDevice {
                     "141-10472-224.dmg.aea",
             },
             new long[]{40094L, 2415919104L, 8053063680L},
+            new long[]{40079L},
             new long[]{14_487_942_246L, 6_388_701_698L, 10_000_000L, 10_000_000L, 300_000_000L},
             50_000_000_000L,
             1488f / 2266f,
@@ -74,6 +76,8 @@ public enum ContainerDevice {
     final long ipswSize;
     final String[] members;
     final long[] sizes;
+    /** Expected on-disk lengths after inflating compressed members (fwprep checks uncompressed tree). */
+    final long[] fileSizes;
     final long[] installWeights;
     public final long storageNeeded;
     public final float aspect;
@@ -95,6 +99,7 @@ public enum ContainerDevice {
             long ipswSize,
             String[] members,
             long[] sizes,
+            long[] inflated,
             long[] installWeights,
             long storageNeeded,
             float aspect,
@@ -112,6 +117,8 @@ public enum ContainerDevice {
         this.ipswSize = ipswSize;
         this.members = members;
         this.sizes = sizes;
+        this.fileSizes = sizes.clone();
+        System.arraycopy(inflated, 0, this.fileSizes, 0, inflated.length);
         this.installWeights = installWeights;
         this.storageNeeded = storageNeeded;
         this.aspect = aspect;

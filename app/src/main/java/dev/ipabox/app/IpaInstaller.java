@@ -546,6 +546,25 @@ final class IpaInstaller {
         return -1;
     }
 
+    static boolean quickAction(Context c, byte command) {
+        return signal(new File(ContainerDevice.PHONE.home(c), "quick-actions.fifo"), command);
+    }
+
+    private static boolean signal(File fifo, byte command) {
+        try {
+            FileDescriptor fd = Os.open(fifo.getPath(),
+                    OsConstants.O_WRONLY | OsConstants.O_NONBLOCK | OsConstants.O_NOFOLLOW, 0);
+            try {
+                return OsConstants.S_ISFIFO(Os.fstat(fd).st_mode) && Os.write(fd, new byte[] {command}, 0, 1) == 1;
+            } finally {
+                Os.close(fd);
+            }
+        } catch (ErrnoException | IOException e) {
+            Log.i(TAG, "Guest FIFO unavailable: " + e.getMessage());
+            return false;
+        }
+    }
+
     private static void wake(File fifo) {
         try {
             FileDescriptor fd = Os.open(fifo.getPath(), OsConstants.O_WRONLY | OsConstants.O_NONBLOCK, 0);

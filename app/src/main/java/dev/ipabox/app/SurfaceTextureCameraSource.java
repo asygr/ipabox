@@ -55,6 +55,9 @@ final class SurfaceTextureCameraSource implements CameraFrameSource {
     private int mirrorMode;
     private int scaleMode;
     private int pendingShots;
+    private int torchMax;
+    private int torchStrength;
+    private TorchLinkState.Preview torchPreview;
     private boolean loggedFirstFrame;
     private final float[] stMatrix = new float[16];
 
@@ -107,6 +110,7 @@ final class SurfaceTextureCameraSource implements CameraFrameSource {
                 return;
             }
             CameraCharacteristics info = manager.getCameraCharacteristics(camId);
+            torchMax = front ? 0 : TorchLink.cameraTorchMax(info);
             StreamConfigurationMap map = info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             Size[] sizes = map != null ? map.getOutputSizes(SurfaceTexture.class) : null;
             if (sizes == null || sizes.length == 0) {
@@ -178,6 +182,7 @@ final class SurfaceTextureCameraSource implements CameraFrameSource {
             CaptureRequest.Builder builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
             builder.addTarget(surface);
             applyCaptureDefaults(builder, info);
+            TorchLink.applyPreviewTorch(builder, torchStrength, torchMax);
             CaptureRequest previewReq = builder.build();
 
             CameraCaptureSession.StateCallback sessionCallback = new CameraCaptureSession.StateCallback() {
@@ -204,6 +209,10 @@ final class SurfaceTextureCameraSource implements CameraFrameSource {
                                 + VirtualCameraConfig.UNIFIED_HEIGHT
                                 + " sensorOrientation=" + sensorOrientation);
                         configured.setRepeatingRequest(previewReq, null, handler);
+                        if (torchMax > 0) {
+                            torchPreview = strength -> handler.post(() -> setPreviewTorch(configured, info, strength));
+                            TorchLink.attachPreview(torchPreview, torchMax);
+                        }
                     } catch (CameraAccessException | IllegalStateException e) {
                         Log.w(TAG, "Repeating request failed", e);
                         releaseCameraOnly();
@@ -315,7 +324,30 @@ final class SurfaceTextureCameraSource implements CameraFrameSource {
         }
     }
 
+    private void setPreviewTorch(CameraCaptureSession owner, CameraCharacteristics info, int strength) {
+        if (session != owner || torchPreview == null || camera == null || surface == null) return;
+        if (strength != torchStrength) {
+            torchStrength = strength;
+            try {
+                CaptureRequest.Builder builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                builder.addTarget(surface);
+                applyCaptureDefaults(builder, info);
+                TorchLink.applyPreviewTorch(builder, torchStrength, torchMax);
+                owner.setRepeatingRequest(builder.build(), null, handler);
+            } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
+                Log.w(TAG, "Cannot change preview torch", e);
+                releaseCameraOnly();
+                if (sink != null) sink.onError(true);
+                return;
+            }
+        }
+        TorchLink.previewApplied(torchPreview, torchStrength);
+    }
+
     private void releaseCameraOnly() {
+        if (torchPreview != null) TorchLink.detachPreview(torchPreview);
+        torchPreview = null;
+        torchStrength = 0;
         if (session != null) {
             try { session.close(); } catch (Exception ignored) { }
             session = null;
@@ -333,7 +365,12 @@ final class SurfaceTextureCameraSource implements CameraFrameSource {
                 : CameraCharacteristics.LENS_FACING_BACK;
         String fallbackId = null;
         for (String id : manager.getCameraIdList()) {
-            CameraCharacteristics info = manager.getCameraCharacteristics(id);
+            CameraCharacteristics info;
+            try {
+                info = manager.getCameraCharacteristics(id);
+            } catch (IllegalArgumentException e) {
+                continue;
+            }
             Integer facing = info.get(CameraCharacteristics.LENS_FACING);
             if (facing == null || facing != wantedFacing) continue;
             StreamConfigurationMap map = info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);

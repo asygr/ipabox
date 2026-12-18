@@ -307,10 +307,10 @@ public class ContainerActivity extends Activity {
         return Build.VERSION.SDK_INT >= 29 ? info.taskId : info.id;
     }
 
-    @SuppressWarnings("deprecation")
     private static void syncSessionsFromAppTasks(Context context) {
         if (context == null) return;
-        appContextRef = context.getApplicationContext();
+        final Context appCtx = context.getApplicationContext();
+        appContextRef = appCtx;
         ActivityManager am = context.getSystemService(ActivityManager.class);
         if (am == null) return;
         List<ActivityManager.AppTask> tasks;
@@ -320,6 +320,7 @@ public class ContainerActivity extends Activity {
             return;
         }
         if (tasks == null) return;
+        List<String> needsMeta = null;
         synchronized (SESSION_LOCK) {
             for (int i = 0; i < tasks.size(); i++) {
                 ActivityManager.AppTask task = tasks.get(i);
@@ -340,14 +341,63 @@ public class ContainerActivity extends Activity {
                     }
                     SessionRecord rec = new SessionRecord(bundleId);
                     rec.name = (appName != null && !appName.isEmpty()) ? appName : bundleId;
-                    if (info.taskDescription != null) {
-                        rec.icon = info.taskDescription.getIcon();
-                    }
+                    // Do not call info.taskDescription.getIcon() on tasks returned by getAppTasks():
+                    // once system_server persists a TaskDescription bitmap to disk, getIcon() makes a
+                    // Binder call to getTaskDescriptionIcon(), which requires the privileged
+                    // MANAGE_ACTIVITY_TASKS permission and throws SecurityException.
                     rec.lastUsed = -(long) (i + 1);
                     sessions.put(bundleId, rec);
+                    if (needsMeta == null) needsMeta = new ArrayList<>();
+                    needsMeta.add(bundleId);
                 }
             }
         }
+        if (needsMeta != null && !needsMeta.isEmpty()) {
+            hydrateRestoredSessionMeta(appCtx, needsMeta);
+        }
+    }
+
+    private static void hydrateRestoredSessionMeta(Context appCtx, List<String> bundleIds) {
+        new Thread(() -> {
+            boolean updated = false;
+            for (int i = 0; i < bundleIds.size(); i++) {
+                String bundleId = bundleIds.get(i);
+                synchronized (SESSION_LOCK) {
+                    SessionRecord existing = sessions.get(bundleId);
+                    if (existing == null || existing.activity != null || existing.icon != null) {
+                        continue;
+                    }
+                }
+                AppRegistry.AppInfo matched = AppRegistry.findApp(appCtx, bundleId);
+                if (matched == null) continue;
+                Bitmap icon = matched.icon != null
+                        ? matched.icon
+                        : HomeShortcuts.buildBadgedAdaptiveBitmap(matched);
+                synchronized (SESSION_LOCK) {
+                    SessionRecord rec = sessions.get(bundleId);
+                    if (rec != null) {
+                        if (rec.icon == null && icon != null) {
+                            rec.icon = icon;
+                            updated = true;
+                        }
+                        if ((rec.name == null || rec.name.isEmpty() || rec.name.equals(bundleId))
+                                && matched.displayName != null && !matched.displayName.isEmpty()) {
+                            rec.name = matched.displayName;
+                            updated = true;
+                        }
+                    }
+                }
+            }
+            if (updated) {
+                new Handler(Looper.getMainLooper()).post(() -> {
+                    ContainerActivity act = activeSession;
+                    if (act != null && !act.isFinishing() && !act.isDestroyed()
+                            && act.controlPill != null && act.controlPill.getVisibility() == View.VISIBLE) {
+                        act.refreshFloatingSwitcher();
+                    }
+                });
+            }
+        }, "session-icons").start();
     }
 
     static Intent launchIntent(Context context, String bundleId, String appName) {
@@ -546,6 +596,7 @@ public class ContainerActivity extends Activity {
     }
     private Thread bootWatch;
     private PanelView panel;
+    private final BluetoothPower bluetooth = new BluetoothPower(this);
     private HomeReady homeReady;
     private String pendingBundleId;
     private String pendingRevealBundleId;
@@ -641,6 +692,7 @@ public class ContainerActivity extends Activity {
             return;
         }
         BatteryLink.start(this);
+        TorchLink.start(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (Build.VERSION.SDK_INT >= 28) configureDisplayCutout();
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
@@ -665,6 +717,7 @@ public class ContainerActivity extends Activity {
         LocationLink.ask(this);
         homeReady = new HomeReady(this, panel, () -> {
             if (orientationLock != null) orientationLock.onHomeReady();
+            runOnUiThread(bluetooth::reconcile);
             dispatchPendingLaunch();
         });
         FrameLayout root = new FrameLayout(this);
@@ -1046,6 +1099,7 @@ public class ContainerActivity extends Activity {
         super.onResume();
         resumed = true;
         refreshPowerState();
+        bluetooth.focus(hasWindowFocus() && !isInPictureInPictureMode());
         syncDisplayRefreshRate();
         if (sessionBundleId != null) {
             String resumeLabel = (sessionAppName != null && !sessionAppName.isEmpty())
@@ -1075,6 +1129,7 @@ public class ContainerActivity extends Activity {
         fpsHandler.removeCallbacks(sampleDiag);
         if (mic != null) mic.focus(false);
         resumed = false;
+        bluetooth.focus(false);
         returnKey.cancel();
         volumeKeys.cancel();
         View decor = getWindow().peekDecorView();
@@ -1083,9 +1138,16 @@ public class ContainerActivity extends Activity {
     }
 
     @Override
+    public void onUserInteraction() {
+        super.onUserInteraction();
+        bluetooth.input();
+    }
+
+    @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (mic != null) mic.focus(resumed && hasFocus);
+        bluetooth.focus(resumed && hasFocus && !isInPictureInPictureMode());
         if (hasFocus) {
             applyImmersiveMode();
         } else {
@@ -1358,6 +1420,13 @@ public class ContainerActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == BluetoothPower.ENABLE) {
+            bluetooth.enableResult(resultCode == RESULT_OK);
+            return;
+        } else if (requestCode == BluetoothPairing.DISCOVERABLE) {
+            bluetooth.pairing.result(resultCode);
+            return;
+        }
         if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
         if (requestCode != REQUEST_PICK_VIRTUAL_IMAGE && requestCode != REQUEST_PICK_VIRTUAL_VIDEO) return;
         final boolean isVideo = requestCode == REQUEST_PICK_VIRTUAL_VIDEO;
@@ -1392,6 +1461,11 @@ public class ContainerActivity extends Activity {
             sharedCamera.permissionResult(results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
         } else if (request == LocationLink.REQUEST) {
             LocationLink.start(this);
+        } else if (request == BluetoothPower.PERMISSION) {
+            bluetooth.permissionResult(results.length > 0);
+        } else if (request == BluetoothPairing.PERMISSION) {
+            bluetooth.pairing.permissionResult(results.length > 0
+                    && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
         }
     }
 
@@ -1498,6 +1572,7 @@ public class ContainerActivity extends Activity {
             mic.focus(false);
             mic = null;
         }
+        bluetooth.stop();
         if (link != null) link.stop();
         if (homeReady != null) homeReady.stop();
         hasSyncedRefresh = false;
@@ -1512,6 +1587,7 @@ public class ContainerActivity extends Activity {
 
     @Override
     protected void onStop() {
+        bluetooth.stop();
         if (activeSession == this) {
             detachSession();
         }

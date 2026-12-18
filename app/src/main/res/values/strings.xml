@@ -529,6 +529,7 @@
     <string name="settings_gpu_driver_detail">Choose Vulkan driver preference (restart container to apply)</string>
     <string name="settings_gpu_driver_auto">Auto</string>
     <string name="settings_gpu_driver_turnip">Turnip</string>
+    <string name="settings_gpu_driver_panvk">PanVK</string>
     <string name="settings_gpu_driver_system">System</string>
     <string name="settings_turnip_mode">Turnip GPU Mode</string>
     <string name="settings_turnip_detail">%1$s · Next boot</string>
@@ -790,4 +791,34 @@
     <string name="settings_cutout_off">Off</string>
     <string name="settings_cutout_island">Dynamic Island</string>
     <string name="settings_cutout_notch">Notch</string>
+
+    <string name="bluetooth_permission_off">To discover Bluetooth devices in iOS, allow Nearby devices in Android’s app permissions for IpaBox, then turn Bluetooth back on in iOS.</string>
+
+    <string name="settings_serial">Serial number</string>
+    <string name="settings_serial_default">%1$s (default)</string>
+    <string name="settings_serial_detail">Reported to %1$s (Settings › General › About). Letters and digits only; leave blank for the default (%2$s). Takes effect after restarting %1$s.</string>
+    <string name="settings_serial_random">Random</string>
+    <string name="settings_serial_invalid">Use 1–32 ASCII letters or digits.</string>
+    <string name="settings_serial_saved">Serial number saved. Restart %1$s to apply.</string>
+    <string name="settings_serial_failed">Could not save the serial number: %1$s</string>
+    <string name="settings_serial_restart">Restart %1$s now?</string>
+    <string name="settings_serial_restart_detail">The new serial number takes effect on the next boot. Restarting %1$s powers off the running session.</string>
+    <string name="settings_serial_restart_now">Restart</string>
+
+    <string name="settings_identity">Device identity</string>
+    <string name="settings_identity_pending">New identity pending (next boot)</string>
+    <string name="settings_identity_help">Each installation uses its own serial number, MLB, platform UUID, ECID, and MAC addresses stored in its Data volume. Regenerating creates fresh identifiers on the next boot without removing your files, apps, or Keychain.</string>
+    <string name="settings_identity_detail">Regenerating replaces the serial number, MLB, platform UUID, ECID, and MAC addresses for %1$s on the next boot, and clears any custom serial number override. Your files, apps, and Keychain are kept.</string>
+    <string name="settings_identity_field_serial">Serial</string>
+    <string name="settings_identity_field_serial_custom">%1$s (custom override)</string>
+    <string name="settings_identity_field_mlb">MLB</string>
+    <string name="settings_identity_field_uuid">Platform UUID</string>
+    <string name="settings_identity_field_ecid">ECID</string>
+    <string name="settings_identity_field_mac">Wi-Fi MAC</string>
+    <string name="settings_identity_regenerate">Regenerate</string>
+    <string name="settings_identity_saved">Device identity reset. Restart %1$s to generate new identifiers.</string>
+    <string name="settings_identity_failed">Could not reset the device identity: %1$s</string>
+    <string name="settings_identity_busy">Finish the active download or installation before regenerating the device identity.</string>
+    <string name="settings_identity_restart">Restart %1$s now?</string>
+    <string name="settings_identity_restart_detail">A new device identity will be generated on the next boot. Restarting %1$s powers off the running session.</string>
 </resources>

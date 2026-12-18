@@ -2,10 +2,13 @@
 -keep class dev.ipabox.app.DisplayLink {
     native <methods>;
     static void onFrameSize();
+    static void onLayerShown();
 }
 -keepclasseswithmembernames,includedescriptorclasses class * {
     native <methods>;
 }
+-keep class org.lsposed.hiddenapibypass.** { *; }
+-dontwarn org.lsposed.hiddenapibypass.**
 
 # Keep Android entry points & Kotlin companion helpers called from Java
 -keep class dev.ipabox.app.LogProvider { *; }
