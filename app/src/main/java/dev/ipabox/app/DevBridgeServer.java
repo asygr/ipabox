@@ -480,6 +480,8 @@ final class DevBridgeServer {
         switch (source.toLowerCase(Locale.ROOT)) {
             case "gpu":
                 return new File(home, "gpu-host.log");
+            case "daemon":
+                return new File(ContainerBridge.controlDir(app), ".daemon.log");
             case "crash": {
                 List<File> crashes = listCrashFiles();
                 return crashes.isEmpty() ? null : crashes.get(0);

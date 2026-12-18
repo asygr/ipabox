@@ -37,6 +37,7 @@ final class LaunchMetrics {
         long overlayGoneAtMs;
         long framesAtActive = -1L;
         long framesAtReveal = -1L;
+        boolean fromHome;
         String outcome = "in_progress";
         private boolean archived;
 
@@ -65,10 +66,11 @@ final class LaunchMetrics {
             }
         }
 
-        synchronized void markActive(long now, long frames) {
+        synchronized void markActive(long now, long frames, boolean fromHomeScreen) {
             if (activeAtMs == 0L) {
                 activeAtMs = now;
                 framesAtActive = frames;
+                fromHome = fromHomeScreen;
             }
         }
 
@@ -94,11 +96,12 @@ final class LaunchMetrics {
 
         private String toLogLine() {
             return String.format(Locale.ROOT,
-                    "%s [%s] warm=%d sw=%d method=%s tap->act=%dms ovl=%dms disp=%dms d2a=%dms ok=%dms actv=%dms rev=%dms gone=%dms total=%dms frames=%s",
+                    "%s [%s] warm=%d sw=%d home=%d method=%s tap->act=%dms ovl=%dms disp=%dms d2a=%dms ok=%dms actv=%dms rev=%dms gone=%dms total=%dms frames=%s",
                     label(),
                     outcome,
                     warmContainer ? 1 : 0,
                     switching ? 1 : 0,
+                    fromHome ? 1 : 0,
                     daemonMethod.isEmpty() ? "-" : daemonMethod,
                     delta(tapAtMs, activityAtMs),
                     delta(activityAtMs, overlayAtMs),

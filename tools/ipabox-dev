@@ -332,7 +332,7 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("bundle_id", help="iOS bundle identifier (e.g. com.example.app)")
 
     p_logs = sub.add_parser("logs", help="Read or tail container/GPU/crash logs")
-    p_logs.add_argument("--source", choices=["ikernel", "gpu", "crash"], default="ikernel")
+    p_logs.add_argument("--source", choices=["ikernel", "gpu", "crash", "daemon"], default="ikernel")
     p_logs.add_argument("--tail", type=int, default=65536)
     p_logs.add_argument("-f", "--follow", action="store_true", help="Continuously follow log output")
 

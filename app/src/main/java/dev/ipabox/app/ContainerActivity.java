@@ -70,6 +70,12 @@ public class ContainerActivity extends Activity {
     private static final long REVEAL_SETTLE_COLD_FAST_MS = 200L;
     private static final long REVEAL_SETTLE_SWITCH_FAST_MS = 120L;
     private static final long REVEAL_MAX_FRAME_WAIT_MS = 800L;
+    // Launch from the iOS Home Screen: SpringBoard reports the app frontmost when its icon zoom
+    // starts, and the Home Screen stays visible around the growing app until the zoom ends.
+    // Keep the cover up for at least this long after ACTIVE, then until the screen is still.
+    private static final long REVEAL_SETTLE_FROM_HOME_MS = 650L;
+    private static final long REVEAL_HOME_QUIET_MS = 150L;
+    private static final long REVEAL_HOME_MAX_MS = 1300L;
     private static final long REVEAL_FRAME_POLL_MS = 32L;
     private static final long REVEAL_LATCH_MS = 16L;
     private static final long BOOT_READY_HINT_DELAY_MS = 15_000L;
@@ -572,6 +578,11 @@ public class ContainerActivity extends Activity {
     private long launchOkAtMs;
     private long revealActiveAtMs;
     private long revealFramesBaseline;
+    private boolean revealFromHome;
+    private long revealLastFrames = -1L;
+    private long revealLastFrameAtMs;
+    // The iOS app left the front (daemon LEAVING): the iOS layer is hidden until it returns.
+    private boolean maskedForLeaving;
     private boolean launchOverlayFading;
     private boolean switchingFromOtherApp;
     private boolean launchOverlayFadeScheduled;
@@ -1702,14 +1713,33 @@ public class ContainerActivity extends Activity {
                     || fg.equals(crashedPrefix) || fg.startsWith(crashedPrefix + " ")) {
                 return;
             }
+            String leavingPrefix = "LEAVING " + target;
+            if (fg.equals(leavingPrefix) || fg.startsWith(leavingPrefix + " ")) {
+                // Back on the Home Screen mid-reveal: wait for ACTIVE ... back or EXITED.
+                fpsHandler.postDelayed(revealSettleTask, REVEAL_FRAME_POLL_MS);
+                return;
+            }
         }
-        long newFrames = DisplayLink.frames() - revealFramesBaseline;
-        long waitedMs = revealActiveAtMs > 0L ? (SystemClock.uptimeMillis() - revealActiveAtMs) : REVEAL_MAX_FRAME_WAIT_MS;
-        if (newFrames <= 0L && waitedMs < REVEAL_MAX_FRAME_WAIT_MS) {
+        long now = SystemClock.uptimeMillis();
+        long frames = DisplayLink.frames();
+        long newFrames = frames - revealFramesBaseline;
+        long waitedMs = revealActiveAtMs > 0L ? (now - revealActiveAtMs) : REVEAL_MAX_FRAME_WAIT_MS;
+        if (revealFromHome) {
+            if (frames != revealLastFrames) {
+                revealLastFrames = frames;
+                revealLastFrameAtMs = now;
+            }
+            boolean quiet = now - revealLastFrameAtMs >= REVEAL_HOME_QUIET_MS;
+            if (waitedMs < REVEAL_HOME_MAX_MS && (newFrames <= 0L || !quiet)) {
+                fpsHandler.postDelayed(revealSettleTask, REVEAL_FRAME_POLL_MS);
+                return;
+            }
+        } else if (newFrames <= 0L && waitedMs < REVEAL_MAX_FRAME_WAIT_MS) {
             fpsHandler.postDelayed(revealSettleTask, REVEAL_FRAME_POLL_MS);
             return;
         }
         lastActiveBundleId = target;
+        maskedForLeaving = false;
         if (launchMetric != null) {
             launchMetric.markReveal(SystemClock.uptimeMillis(), DisplayLink.frames());
         }
@@ -1781,12 +1811,13 @@ public class ContainerActivity extends Activity {
                 long sinceOkMs = SystemClock.uptimeMillis() - launchOkAtMs;
                 String fg = ContainerBridge.readForegroundState(app);
                 if (fg != null && (fg.equals("ACTIVE " + launchTarget) || fg.startsWith("ACTIVE " + launchTarget + " "))) {
-                    revealLaunchedApp(launchTarget);
+                    revealLaunchedApp(launchTarget, fg.endsWith(" fg_home"));
                     fpsHandler.postDelayed(pollControlFallback, 500L);
                     return;
                 }
                 if (fg == null && sinceOkMs >= 1500L) {
-                    revealLaunchedApp(launchTarget);
+                    // No foreground monitor in the guest: assume the Home Screen zoom.
+                    revealLaunchedApp(launchTarget, true);
                     fpsHandler.postDelayed(pollControlFallback, 500L);
                     return;
                 }
@@ -1834,8 +1865,23 @@ public class ContainerActivity extends Activity {
                 String activePrefix = "ACTIVE " + fgTarget;
                 String exitedPrefix = "EXITED " + fgTarget;
                 String crashedPrefix = "CRASHED " + fgTarget;
+                String leavingPrefix = "LEAVING " + fgTarget;
                 if (state.equals(activePrefix) || state.startsWith(activePrefix + " ")) {
-                    revealLaunchedApp(fgTarget);
+                    if (maskedForLeaving
+                            && (!overlayVisible || launchOverlayFading)
+                            && panel != null) {
+                        maskedForLeaving = false;
+                        panel.setAppRevealAllowed(true);
+                    }
+                    revealLaunchedApp(fgTarget, state.endsWith(" fg_home"));
+                } else if (state.equals(leavingPrefix) || state.startsWith(leavingPrefix + " ")) {
+                    // SpringBoard is taking the screen back (the app exited or went home):
+                    // hide the iOS layer now instead of after EXITED, so its zoom back to the
+                    // icons never shows.
+                    if (!maskedForLeaving && panel != null) {
+                        maskedForLeaving = true;
+                        panel.setAppRevealAllowed(false);
+                    }
                 } else if (state.equals(exitedPrefix) || state.startsWith(exitedPrefix + " ")) {
                     long elapsedMs = parseElapsedMs(state, exitedPrefix);
                     String label = (sessionAppName != null && !sessionAppName.isEmpty()) ? sessionAppName : fgTarget;
@@ -2000,6 +2046,10 @@ public class ContainerActivity extends Activity {
         pendingRevealBundleId = null;
         revealActiveAtMs = 0L;
         revealFramesBaseline = 0L;
+        revealFromHome = false;
+        revealLastFrames = -1L;
+        revealLastFrameAtMs = 0L;
+        maskedForLeaving = false;
         activeLaunchBundleId = bundleId;
         activeLaunchAppName = appName;
         launchOverlayShownAtMs = SystemClock.uptimeMillis();
@@ -2028,20 +2078,25 @@ public class ContainerActivity extends Activity {
         fpsHandler.postDelayed(pollBootReady, 1000L);
     }
 
-    private void revealLaunchedApp(String target) {
+    private void revealLaunchedApp(String target, boolean fromHome) {
         if (launchOverlay == null || launchOverlay.getVisibility() != View.VISIBLE
                 || launchOverlayFading || launchOverlayFadeScheduled) {
             return;
         }
         if (launchMetric != null) {
-            launchMetric.markActive(SystemClock.uptimeMillis(), DisplayLink.frames());
+            launchMetric.markActive(SystemClock.uptimeMillis(), DisplayLink.frames(), fromHome);
         }
         revealActiveAtMs = SystemClock.uptimeMillis();
         revealFramesBaseline = DisplayLink.frames();
+        revealFromHome = fromHome;
+        revealLastFrames = revealFramesBaseline;
+        revealLastFrameAtMs = revealActiveAtMs;
         pendingRevealBundleId = target;
         launchOverlayFadeScheduled = true;
         boolean fast = ContainerSettings.isFastAppSwitchEnabled(this);
-        long settleMs = switchingFromOtherApp
+        long settleMs = fromHome
+                ? REVEAL_SETTLE_FROM_HOME_MS
+                : switchingFromOtherApp
                 ? (fast ? REVEAL_SETTLE_SWITCH_FAST_MS : REVEAL_SETTLE_SWITCH_MS)
                 : (fast ? REVEAL_SETTLE_COLD_FAST_MS : REVEAL_SETTLE_COLD_MS);
         switchingFromOtherApp = false;

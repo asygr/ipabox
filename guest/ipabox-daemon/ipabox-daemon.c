@@ -148,8 +148,13 @@ struct uninstall_req {
 
 struct watch_ctx {
   uint32_t gen;
+  int from_home;  // 1: the Home Screen was frontmost when the open was issued (zoom transition)
   char bundle[256];
 };
+
+// Bumped by the FBSDisplayLayoutMonitor transition handler; logged with layout snapshots so
+// launch transitions can be timed from the daemon log.
+static volatile int g_layout_transitions = 0;
 
 static void log_msg(const char* fmt, ...) {
   char buf[1024];
@@ -439,6 +444,7 @@ static void (^const kLayoutTransition)(void*, void*, void*) =
       (void)monitor;
       (void)layout;
       (void)transition;
+      __sync_add_and_fetch(&g_layout_transitions, 1);
       void* s = g_layout_sem;
       if (s) dispatch_semaphore_signal(s);
     };
@@ -515,9 +521,49 @@ static int query_frontmost_bundle(char* out, size_t cap) {
   return -1;
 }
 
+// Appends a compact description of the current display layout (one token per element:
+// identifier|bundle|app-flag|level) to `out`. Diagnostics only: lets the daemon log show how
+// SpringBoard publishes a launch transition (when the Home Screen element leaves the layout).
+static void describe_layout(char* out, size_t cap) {
+  if (cap == 0) return;
+  out[0] = '\0';
+  if (!g_fbs_monitor) return;
+  void* layout = msg0(g_fbs_monitor, "currentLayout");
+  if (!layout) {
+    snprintf(out, cap, "<no layout>");
+    return;
+  }
+  size_t used = 0;
+  if (msg_bool1(layout, "respondsToSelector:", sel("transitionReason"))) {
+    const char* why = ns_utf8(msg0(msg0(layout, "transitionReason"), "description"));
+    int n = snprintf(out, cap, "reason=%s", why ? why : "-");
+    if (n > 0) used = (size_t)n < cap ? (size_t)n : cap - 1;
+  }
+  void* elements = msg0(layout, "elements");
+  uintptr_t count = msg_uint0(elements, "count");
+  for (uintptr_t i = 0; i < count && used + 1 < cap; ++i) {
+    void* el = msg_at(elements, i);
+    if (!el) continue;
+    const char* ident = msg_bool1(el, "respondsToSelector:", sel("identifier"))
+                            ? ns_utf8(msg0(el, "identifier")) : NULL;
+    const char* bid = msg_bool1(el, "respondsToSelector:", sel("bundleIdentifier"))
+                          ? ns_utf8(msg0(el, "bundleIdentifier")) : NULL;
+    int is_app = msg_bool1(el, "respondsToSelector:", sel("isUIApplicationElement")) &&
+                 msg_bool0(el, "isUIApplicationElement");
+    long level = msg_bool1(el, "respondsToSelector:", sel("level"))
+                     ? (long)msg_uint0(el, "level") : -1L;
+    int n = snprintf(out + used, cap - used, " [%s|%s|%d|%ld]", ident ? ident : "-",
+                     bid ? bid : "-", is_app, level);
+    if (n <= 0) break;
+    used += (size_t)n;
+    if (used >= cap) used = cap - 1;
+  }
+}
+
 static void foreground_watch_work(void* ctx) {
   struct watch_ctx* w = (struct watch_ctx*)ctx;
   uint32_t my_gen = w ? w->gen : 0;
+  int from_home = w ? w->from_home : 0;
   char target[256];
   if (w) {
     snprintf(target, sizeof target, "%s", w->bundle);
@@ -526,6 +572,13 @@ static void foreground_watch_work(void* ctx) {
     target[0] = '\0';
   }
   if (!target[0]) return;
+  // Layout snapshots logged while the launch transition plays out (bounded).
+  char diag_last[768];
+  char diag_now[768];
+  diag_last[0] = '\0';
+  int diag_lines = 0;
+  // Set once LEAVING was reported for the foreground app, cleared when it comes back.
+  int leaving = 0;
 
   int64_t started_ms = monotonic_ms();
   int64_t last_sb_ms = 0;
@@ -552,12 +605,30 @@ static void foreground_watch_work(void* ctx) {
     int64_t now_ms = monotonic_ms();
     elapsed_ms = (long)(now_ms - started_ms);
 
+    if (diag_lines < 24 && (elapsed_ms < 12000 || leaving)) {
+      void* dpool = objc_autoreleasePoolPush();
+      describe_layout(diag_now, sizeof diag_now);
+      objc_autoreleasePoolPop(dpool);
+      if (strcmp(diag_now, diag_last) != 0) {
+        memcpy(diag_last, diag_now, sizeof diag_last);
+        ++diag_lines;
+        log_msg("layout +%ld ms tx=%d rc=%d %s", elapsed_ms,
+                __sync_fetch_and_add(&g_layout_transitions, 0), rc, diag_now);
+      }
+    }
+
     if (rc == 1 && strcmp(front, target) == 0) {
       if (!seen_fg) {
         seen_fg = 1;
-        write_foreground("ACTIVE", target, "fg");
-        log_msg("app foreground: %s (%ld ms)", target, elapsed_ms);
+        // fg_home: SpringBoard is zooming the app out of the Home Screen; the host keeps its
+        // cover up until that animation has finished so the Home Screen never shows.
+        write_foreground("ACTIVE", target, from_home ? "fg_home" : "fg");
+        log_msg("app foreground: %s (%ld ms, from_home=%d)", target, elapsed_ms, from_home);
+      } else if (leaving) {
+        write_foreground("ACTIVE", target, "back");
+        log_msg("app back in front: %s (%ld ms)", target, elapsed_ms);
       }
+      leaving = 0;
       sb_streak = 0;
       last_sb_ms = 0;
       switch_streak = 0;
@@ -568,6 +639,7 @@ static void foreground_watch_work(void* ctx) {
       sb_streak = 0;
       last_sb_ms = 0;
       unknown_streak = 0;
+      leaving = 0;
       if (strcmp(switch_bundle, front) != 0) {
         snprintf(switch_bundle, sizeof switch_bundle, "%s", front);
         switch_streak = 1;
@@ -595,6 +667,15 @@ static void foreground_watch_work(void* ctx) {
         last_sb_ms = now_ms;
       }
       unknown_streak = 0;
+      if (seen_fg && !leaving) {
+        // First sight of the Home Screen after the app was in front: tell the host at once so
+        // it hides the iOS layer while SpringBoard zooms back to the icons. EXITED follows once
+        // this is confirmed; ACTIVE ... back if the app returns.
+        char ms_buf[32];
+        snprintf(ms_buf, sizeof ms_buf, "%ld", elapsed_ms);
+        write_foreground("LEAVING", target, ms_buf);
+        leaving = 1;
+      }
       if (seen_fg && sb_streak >= 2) {
         char ms_buf[32];
         snprintf(ms_buf, sizeof ms_buf, "%ld", elapsed_ms);
@@ -640,11 +721,12 @@ static void foreground_watch_work(void* ctx) {
   }
 }
 
-static void start_foreground_watch(const char* bundle_id) {
+static void start_foreground_watch(const char* bundle_id, int from_home) {
   uint32_t gen = ++g_watch_gen;
   struct watch_ctx* w = (struct watch_ctx*)malloc(sizeof *w);
   if (!w) return;
   w->gen = gen;
+  w->from_home = from_home;
   snprintf(w->bundle, sizeof w->bundle, "%s", bundle_id);
   write_foreground("LAUNCHING", bundle_id, "0");
   void* q = dispatch_get_global_queue(DARWIN_QOS_CLASS_USER_INITIATED, 0);
@@ -775,9 +857,18 @@ static void launch_bundle_id_inner(const char* bundle_id) {
     }
   }
 
+  // Sample what is in front before the open is issued: from the Home Screen SpringBoard plays
+  // its icon zoom (the Home Screen stays visible around the app for the whole animation), from
+  // another app it does not.
+  char pre_front[256];
+  int pre_rc = query_frontmost_bundle(pre_front, sizeof pre_front);
+  int from_home = (pre_rc == 0) ? 1 : 0;
+  log_msg("launch %s: frontmost before open rc=%d %s", bundle_id, pre_rc,
+          pre_rc == 1 ? pre_front : (pre_rc == 0 ? "(home)" : "(unknown)"));
+
   // Start layout watch before synchronous open calls so ACTIVE reports as soon as
   // the app reaches frontmost without waiting for lsd/FBS completion replies.
-  start_foreground_watch(bundle_id);
+  start_foreground_watch(bundle_id, from_home);
 
   wait_for_ls_rebuild_idle(bundle_id, 15000);
 
