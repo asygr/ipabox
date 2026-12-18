@@ -40,16 +40,6 @@ import java.util.zip.Inflater;
 final class FirmwareDownload {
     private static final String TAG = "IpaBox";
 
-    static final String VERSION = "27.2.1", BUILD = "24B156", DEVICE = "iPhone14,7", DEVICE_NAME = "iPhone 14";
-    static final String URL_IPSW = "https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/"
-            + "iPhone14,7_27.2.1_24B156_Restore.ipsw";
-    private static final long IPSW_SIZE = 11435790353L;
-    static final String SYSTEM = "141-10327-223.dmg.aea", CRYPTEX = "141-09773-235.dmg.aea",
-            DEVICE_TREE = "Firmware/all_flash/DeviceTree.d27ap.im4p";
-    private static final String[] MEMBERS = {DEVICE_TREE, CRYPTEX, SYSTEM};
-    private static final long[] SIZES = {51588L, 2415919104L, 8388608000L};
-    static final long TOTAL = SIZES[0] + SIZES[1] + SIZES[2];
-
     enum Phase { IDLE, CONNECTING, DOWNLOADING, WAITING, VERIFYING, PAUSED, DONE, FAILED }
 
     static final class Status {
@@ -67,12 +57,18 @@ final class FirmwareDownload {
     private static final long CHUNK = 32L << 20;
 
     private final Context context;
+    private final ContainerDevice device;
     private volatile boolean stopped;
     private final Set<HttpURLConnection> connections = Collections.synchronizedSet(new HashSet<>());
     private String etag;
 
     FirmwareDownload(Context c) {
         context = c.getApplicationContext();
+        device = ContainerDevice.current(context);
+    }
+
+    static long total(Context c) {
+        return ContainerDevice.current(c).downloadTotal();
     }
 
     static File dir(Context c) {
@@ -137,21 +133,22 @@ final class FirmwareDownload {
     }
 
     static boolean downloaded(Context c) {
-        for (String m : MEMBERS) if (!file(c, m).exists()) return false;
+        for (String m : ContainerDevice.current(c).members) if (!file(c, m).exists()) return false;
         return true;
     }
 
     static long have(Context c) {
+        ContainerDevice d = ContainerDevice.current(c);
         long n = 0;
-        for (String m : MEMBERS) {
-            long size = sizeOf(m);
+        for (String m : d.members) {
+            long size = sizeOf(d, m);
             n += file(c, m).exists() ? size : bytes(chunksGot(c, m, size));
         }
         return n;
     }
 
     static void delete(Context c) {
-        for (String m : MEMBERS) {
+        for (String m : ContainerDevice.current(c).members) {
             file(c, m).delete();
             part(c, m).delete();
             chunks(c, m).delete();
@@ -160,8 +157,8 @@ final class FirmwareDownload {
         status.done = 0;
     }
 
-    private static long sizeOf(String member) {
-        for (int i = 0; i < MEMBERS.length; i++) if (MEMBERS[i].equals(member)) return SIZES[i];
+    private static long sizeOf(ContainerDevice d, String member) {
+        for (int i = 0; i < d.members.length; i++) if (d.members[i].equals(member)) return d.sizes[i];
         throw new IllegalArgumentException(member);
     }
 
@@ -265,8 +262,8 @@ final class FirmwareDownload {
 
     private List<Member> plan() throws IOException {
         etag = null;
-        long tailFrom = FirmwareRange.tailStart(IPSW_SIZE, 65536);
-        byte[] tail = get(tailFrom, (int) (IPSW_SIZE - tailFrom));
+        long tailFrom = FirmwareRange.tailStart(device.ipswSize, 65536);
+        byte[] tail = get(tailFrom, (int) (device.ipswSize - tailFrom));
         ByteBuffer b = ByteBuffer.wrap(tail).order(ByteOrder.LITTLE_ENDIAN);
         int eocd = -1;
         for (int i = tail.length - 22; i >= 0; i--)
@@ -306,15 +303,15 @@ final class FirmwareDownload {
                 }
                 e += 4 + len;
             }
-            for (int i = 0; i < MEMBERS.length; i++)
-                if (MEMBERS[i].equals(m.name)) {
-                    if (m.compressedSize != SIZES[i] || (m.method != 0 && m.method != 8))
+            for (int i = 0; i < device.members.length; i++)
+                if (device.members[i].equals(m.name)) {
+                    if (m.compressedSize != device.sizes[i] || (m.method != 0 && m.method != 8))
                         throw new Failed(m.name + " is not as expected", false);
                     plan.add(m);
                 }
             p += 46 + nameLen + extraLen + commentLen;
         }
-        if (plan.size() != MEMBERS.length) throw new Failed("the archive lacks expected members", false);
+        if (plan.size() != device.members.length) throw new Failed("the archive lacks expected members", false);
         Collections.sort(plan, (x, y) -> Long.compare(x.compressedSize, y.compressedSize));
         for (Member m : plan) {
             ByteBuffer h = ByteBuffer.wrap(get(m.header, 30)).order(ByteOrder.LITTLE_ENDIAN);
@@ -528,7 +525,7 @@ final class FirmwareDownload {
     }
 
     private byte[] get(long from, int count) throws IOException {
-        if (from < 0 || count <= 0 || from > IPSW_SIZE - count)
+        if (from < 0 || count <= 0 || from > device.ipswSize - count)
             throw new Failed("bad archive range", false);
         HttpURLConnection c = open(from, from + count - 1);
         try (InputStream in = c.getInputStream()) { return FirmwareRange.metadata(in, count); }
@@ -540,10 +537,10 @@ final class FirmwareDownload {
 
     private HttpURLConnection open(long from, long to) throws IOException {
         if (stopped) throw new Stopped();
-        if (from < 0 || to < from || to >= IPSW_SIZE)
+        if (from < 0 || to < from || to >= device.ipswSize)
             throw new Failed("bad archive range", false);
         String rangeHeader = FirmwareRange.requestHeader(from, to);
-        HttpURLConnection c = (HttpURLConnection) new URL(URL_IPSW).openConnection();
+        HttpURLConnection c = (HttpURLConnection) new URL(device.ipswUrl).openConnection();
         connections.add(c);
         if (stopped) {
             connections.remove(c);
@@ -560,14 +557,14 @@ final class FirmwareDownload {
             if (code == 200) throw new Failed("firmware changed on server", false);
             if (code == 404 || code == 410) throw new Failed("firmware unavailable (" + code + ")", false);
             if (code == 416 && !FirmwareRange.unsatisfiedSameArchive(
-                    FirmwareRange.singleContentRange(c.getHeaderFields()), IPSW_SIZE))
+                    FirmwareRange.singleContentRange(c.getHeaderFields()), device.ipswSize))
                 throw new Failed("unexpected firmware size", false);
             if (code == 501)
                 throw new Failed("HTTP 501: server does not support this request", false);
             if (code != 206) throw new IOException("HTTP " + code);
             Map<String, List<String>> headers = c.getHeaderFields();
             if (!FirmwareRange.sameArchive(FirmwareRange.singleContentRange(headers),
-                    IPSW_SIZE, from, to))
+                    device.ipswSize, from, to))
                 throw new Failed("unexpected firmware size", false);
             if (etag == null) etag = FirmwareRange.strongETag(headers);
             return c;

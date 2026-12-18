@@ -18,6 +18,7 @@ import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -26,6 +27,7 @@ import java.util.zip.ZipFile;
  */
 final class ContainerBridge {
     private static final String TAG = "IpaBox";
+    private static final AtomicInteger CMD_SEQ = new AtomicInteger();
     private static Boolean cachedHasDaemon;
 
     private ContainerBridge() { }
@@ -47,8 +49,87 @@ final class ContainerBridge {
         return queued;
     }
 
+    static boolean requestTerminate(Context c, String bundleId) {
+        if (bundleId == null || bundleId.isEmpty()
+                || bundleId.indexOf('\n') >= 0
+                || bundleId.indexOf('\r') >= 0
+                || bundleId.indexOf(' ') >= 0) {
+            return false;
+        }
+        boolean queued = sendCommand(c, "terminate " + bundleId + "\n");
+        if (queued) Log.i(TAG, "queued terminate " + bundleId);
+        return queued;
+    }
+
     static boolean requestUninstall(Context c, String bundleId) {
+        clearUninstallResult(c);
         return sendCommand(c, "uninstall " + bundleId + "\n");
+    }
+
+    static boolean requestLaunchServicesRebuild(Context c, String reason) {
+        clearUninstallResult(c);
+        String tag = (reason == null || reason.trim().isEmpty()) ? "rebuild" : reason.trim();
+        return sendCommand(c, "rebuild_ls " + tag + "\n");
+    }
+
+    static void clearUninstallResult(Context c) {
+        File dir = controlDir(c);
+        File f = new File(dir, ".uninstall-result");
+        if (f.exists()) f.delete();
+        File part = new File(dir, ".uninstall-result.part");
+        if (part.exists()) part.delete();
+    }
+
+    static String readUninstallResult(Context c) {
+        return readSmallFile(new File(controlDir(c), ".uninstall-result"));
+    }
+
+    static String waitForUninstallResult(Context c, String bundleId, long timeoutMs) {
+        if (bundleId == null || bundleId.isEmpty()) return null;
+        String okPrefix = "OK " + bundleId;
+        String failPrefix = "FAIL " + bundleId;
+        long deadline = System.currentTimeMillis() + Math.max(0L, timeoutMs);
+        while (System.currentTimeMillis() <= deadline) {
+            String res = readUninstallResult(c);
+            if (isMatchingResult(res, okPrefix) || isMatchingResult(res, failPrefix)) {
+                return res;
+            }
+            try {
+                Thread.sleep(150L);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        String res = readUninstallResult(c);
+        return (isMatchingResult(res, okPrefix) || isMatchingResult(res, failPrefix)) ? res : null;
+    }
+
+    static boolean isUninstallOk(String res, String bundleId) {
+        if (bundleId == null || bundleId.isEmpty()) return false;
+        return isMatchingResult(res, "OK " + bundleId);
+    }
+
+    private static boolean isMatchingResult(String res, String prefix) {
+        return res != null && (res.equals(prefix) || res.startsWith(prefix + " "));
+    }
+
+    static synchronized boolean queuePendingUninstall(Context c, String bundleId) {
+        if (bundleId == null || bundleId.isEmpty()) return false;
+        File dir = controlDir(c);
+        if (!dir.isDirectory() && !dir.mkdirs()) return false;
+        File pending = new File(dir, ".pending-uninstalls");
+        try (FileOutputStream out = new FileOutputStream(pending, true)) {
+            out.write((bundleId + "\n").getBytes(StandardCharsets.UTF_8));
+            return true;
+        } catch (IOException e) {
+            Log.w(TAG, "cannot queue pending uninstall for " + bundleId, e);
+            return false;
+        }
+    }
+
+    static boolean queuePendingRebuild(Context c) {
+        return queuePendingUninstall(c, "__REBUILD__");
     }
 
     static boolean sendOrientationLock(Context c, boolean locked) {
@@ -64,13 +145,26 @@ final class ContainerBridge {
         return new File(Kernel.home(c), "root/private/var/mobile/Media/IpaBoxControl");
     }
 
-    static void clearPendingLaunchCommands(Context c) {
+    static void clearAllPendingCommands(Context c) {
         File dir = controlDir(c);
         File[] files = dir.listFiles();
         if (files == null) return;
         for (File f : files) {
             String name = f.getName();
             if (name.endsWith(".cmd") || name.endsWith(".part")) {
+                f.delete();
+            }
+        }
+    }
+
+    static void clearPendingLaunchCommands(Context c) {
+        File dir = controlDir(c);
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            if (!f.getName().endsWith(".cmd")) continue;
+            String text = readSmallFile(f);
+            if (text != null && text.startsWith("launch ")) {
                 f.delete();
             }
         }
@@ -92,6 +186,16 @@ final class ContainerBridge {
 
     static String readForegroundState(Context c) {
         return readSmallFile(new File(controlDir(c), ".foreground"));
+    }
+
+    static void clearForegroundStateIfMatches(Context c, String bundleId) {
+        if (bundleId == null || bundleId.isEmpty()) return;
+        String fg = readForegroundState(c);
+        if (fg == null || fg.isEmpty()) return;
+        String[] parts = fg.split("\\s+");
+        if (parts.length >= 2 && bundleId.equals(parts[1])) {
+            clearForegroundState(c);
+        }
     }
 
     static void clearPhotoImportResult(Context c) {
@@ -138,7 +242,8 @@ final class ContainerBridge {
     private static boolean sendCommand(Context c, String cmd) {
         File dir = controlDir(c);
         if (!dir.isDirectory() && !dir.mkdirs()) return false;
-        String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.ROOT).format(new Date());
+        String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.ROOT).format(new Date())
+                + "-" + String.format(Locale.ROOT, "%06d", CMD_SEQ.getAndIncrement() & 0xFFFFFF);
         File part = new File(dir, stamp + ".part");
         File ready = new File(dir, stamp + ".cmd");
         try {

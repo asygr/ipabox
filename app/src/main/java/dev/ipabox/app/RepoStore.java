@@ -43,10 +43,24 @@ public final class RepoStore {
     private static final String PREFS = "ipabox_repos";
     private static final String KEY_URLS = "repo_urls_json";
     private static final String KEY_INITIALIZED = "repos_initialized";
+    private static final String KEY_SEED_VERSION = "repos_seed_version";
+    private static final int CURRENT_SEED_VERSION = 2;
 
     private static final String[] DEFAULT_REPOS = {
             "https://apps.altstore.io",
             "https://community-apps.sidestore.io/sidecommunity.json",
+    };
+
+    private static final String[] DEFAULT_REPOS_V2 = {
+            "https://raw.githubusercontent.com/bebound/AltGallery/refs/heads/master/all-apps.json",
+            "https://apps.nabzclan.vip/repos/altstore.php",
+            "https://ipa.cypwn.xyz/cypwn.json",
+            "https://raw.githubusercontent.com/Omni-Development/The-Omni-Repository/refs/heads/main/app-repo.json",
+            "https://wuxu1.github.io/wuxu-complete-plus.json",
+            "https://raw.githubusercontent.com/Yakult00/ios-source/main/apps.json",
+            "https://raw.githubusercontent.com/GodKerwin/sidestore-source/main/source.json",
+            "https://raw.githubusercontent.com/Bakaflamemaster/ios-source/main/apps.json",
+            "https://github.com/laincat/AltStore/releases/download/latest/apps.json",
     };
 
     private static final LruCache<String, Bitmap> ICON_CACHE = new LruCache<String, Bitmap>(8 << 20) {
@@ -139,9 +153,13 @@ public final class RepoStore {
         SharedPreferences p = prefs(c);
         if (!p.getBoolean(KEY_INITIALIZED, false)) {
             List<String> seeds = new ArrayList<>();
-            Collections.addAll(seeds, DEFAULT_REPOS);
+            appendMissingUrls(seeds, DEFAULT_REPOS);
+            appendMissingUrls(seeds, DEFAULT_REPOS_V2);
             saveRepoUrlsLocked(p, seeds);
-            p.edit().putBoolean(KEY_INITIALIZED, true).apply();
+            p.edit()
+                    .putBoolean(KEY_INITIALIZED, true)
+                    .putInt(KEY_SEED_VERSION, CURRENT_SEED_VERSION)
+                    .apply();
             return seeds;
         }
         List<String> out = new ArrayList<>();
@@ -152,7 +170,25 @@ public final class RepoStore {
                 if (!u.isEmpty() && !out.contains(u)) out.add(u);
             }
         } catch (JSONException ignored) { }
+        if (p.getInt(KEY_SEED_VERSION, 1) < CURRENT_SEED_VERSION) {
+            if (appendMissingUrls(out, DEFAULT_REPOS_V2)) {
+                saveRepoUrlsLocked(p, out);
+            }
+            p.edit().putInt(KEY_SEED_VERSION, CURRENT_SEED_VERSION).apply();
+        }
         return out;
+    }
+
+    private static boolean appendMissingUrls(List<String> target, String[] urls) {
+        boolean changed = false;
+        for (String raw : urls) {
+            String u = raw != null ? raw.trim() : "";
+            if (!u.isEmpty() && !target.contains(u)) {
+                target.add(u);
+                changed = true;
+            }
+        }
+        return changed;
     }
 
     public static synchronized void addRepoUrl(Context c, String url) {
@@ -190,36 +226,47 @@ public final class RepoStore {
         return dir;
     }
 
+    private static final long CACHE_TTL_MS = 15 * 60 * 1000L;
+
     private static File cacheFileForUrl(Context c, String url) {
         return new File(cacheDir(c), sha256(url) + ".json");
     }
 
-    public static RepoSource fetchRepo(Context c, String url, boolean forceRefresh) {
+    public static boolean isCacheFresh(Context c, String url) {
         File cacheFile = cacheFileForUrl(c, url);
-        if (!forceRefresh && cacheFile.isFile()) {
-            long ageMs = System.currentTimeMillis() - cacheFile.lastModified();
-            if (ageMs >= 0 && ageMs < 15 * 60 * 1000L) {
-                try {
-                    String cached = new String(Files.readAllBytes(cacheFile.toPath()), StandardCharsets.UTF_8);
-                    return parseRepoJson(url, cached, cacheFile.lastModified());
-                } catch (IOException | JSONException ignored) { }
-            }
+        if (!cacheFile.isFile()) return false;
+        long ageMs = System.currentTimeMillis() - cacheFile.lastModified();
+        return ageMs >= 0 && ageMs < CACHE_TTL_MS;
+    }
+
+    public static RepoSource loadCachedRepo(Context c, String url) {
+        File cacheFile = cacheFileForUrl(c, url);
+        if (!cacheFile.isFile()) return null;
+        try {
+            String cached = new String(Files.readAllBytes(cacheFile.toPath()), StandardCharsets.UTF_8);
+            return parseRepoJson(url, cached, cacheFile.lastModified());
+        } catch (IOException | JSONException ignored) {
+            return null;
+        }
+    }
+
+    public static RepoSource fetchRepo(Context c, String url, boolean forceRefresh) {
+        if (!forceRefresh && isCacheFresh(c, url)) {
+            RepoSource cached = loadCachedRepo(c, url);
+            if (cached != null) return cached;
         }
 
+        File cacheFile = cacheFileForUrl(c, url);
         try {
-            String raw = httpGetString(url, 10000, 15000);
+            String raw = httpGetString(url, 10000, 20000);
             RepoSource parsed = parseRepoJson(url, raw, System.currentTimeMillis());
             try (OutputStream out = new FileOutputStream(cacheFile)) {
                 out.write(raw.getBytes(StandardCharsets.UTF_8));
             } catch (IOException ignored) { }
             return parsed;
         } catch (Exception netErr) {
-            if (cacheFile.isFile()) {
-                try {
-                    String cached = new String(Files.readAllBytes(cacheFile.toPath()), StandardCharsets.UTF_8);
-                    return parseRepoJson(url, cached, cacheFile.lastModified());
-                } catch (IOException | JSONException ignored) { }
-            }
+            RepoSource stale = loadCachedRepo(c, url);
+            if (stale != null) return stale;
             return new RepoSource(url, url, "", "", Collections.emptyList(),
                     netErr.getMessage() != null ? netErr.getMessage() : netErr.getClass().getSimpleName(), 0L);
         }

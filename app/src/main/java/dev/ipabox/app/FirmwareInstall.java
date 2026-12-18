@@ -25,13 +25,14 @@ final class FirmwareInstall {
     private static final String TAG = "IpaBox";
 
     private static final String[] STEPS = {"system", "cryptex", "cache", "registry", "data"};
-    private static final long[] WEIGHTS = {14_487_942_246L, 7_641_786_443L, 1_500_000_000L, 10_000_000L, 300_000_000L};
-    static final long TOTAL;
-    static long total() { return TOTAL; }
-    static {
+    private static volatile long[] weights = ContainerDevice.PHONE.installWeights;
+    static long total() {
         long t = 0;
-        for (long w : WEIGHTS) t += w;
-        TOTAL = t;
+        for (long w : weights) t += w;
+        return t;
+    }
+    static long total(Context c) {
+        return ContainerDevice.current(c).installTotal();
     }
 
     enum Phase { IDLE, RUNNING, DONE, FAILED }
@@ -76,12 +77,14 @@ final class FirmwareInstall {
     }
 
     boolean run() {
+        final ContainerDevice device = ContainerDevice.current(context);
+        final long[] WEIGHTS = weights = device.installWeights;
         status.phase = Phase.RUNNING;
         status.step = -1;
         status.done = 0;
         status.rate = 0;
         status.error = null;
-        File home = Kernel.home(context), root = new File(home, "root"), staging = staging(context);
+        File home = device.home(context), root = new File(home, "root"), staging = staging(context);
         String libs = context.getApplicationInfo().nativeLibraryDir;
         String lastError = null;
         File socketPath = local == null ? null : new File(home, "ipsw-" + UUID.randomUUID().toString().substring(0, 12) + ".sock");
@@ -90,7 +93,8 @@ final class FirmwareInstall {
             ProcessBuilder b = new ProcessBuilder(libs + "/libfwprep.so", "install",
                     "-firmware", FirmwareDownload.dir(context).getPath(),
                     "-root", staging.getPath(),
-                    "-ikernel", libs + "/libikernel.so")
+                    "-ikernel", libs + "/libikernel.so",
+                    "-device", device.model)
                     .directory(home)
                     .redirectError(new File(home, "fwprep.log"));
             if (fd != null) {
@@ -156,7 +160,7 @@ final class FirmwareInstall {
             process = null;
             if (socketPath != null) socketPath.delete();
             if (local != null) {
-                new File(FirmwareDownload.dir(context), "DeviceTree.d27ap.im4p.local").delete();
+                new File(FirmwareDownload.dir(context), device.deviceTreeName() + ".local").delete();
                 if (status.phase != Phase.DONE) deleteTree(staging);
             }
         }

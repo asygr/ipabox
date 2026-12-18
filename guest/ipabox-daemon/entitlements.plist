@@ -11,6 +11,9 @@
   <key>com.apple.frontboard.launchapplications</key><true/>
   <key>com.apple.springboard.launchapplications</key><true/>
   <key>com.apple.backboardd.launchapplications</key><true/>
+  <key>com.apple.multitasking.termination</key><true/>
+  <key>com.apple.runningboard.terminatemanagedprocesses</key><true/>
+  <key>com.apple.runningboard.process-state</key><true/>
   <key>com.apple.accessibility.physicalinteraction.client</key><true/>
   <key>com.apple.photos.bourgeoisie</key><true/>
   <key>com.apple.private.assets.accessible-cache</key><true/>

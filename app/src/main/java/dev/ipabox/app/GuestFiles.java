@@ -119,13 +119,22 @@ final class GuestFiles {
     }
 
     private static void camera(Context c, File root) {
-        File staging = new File(c.getFilesDir(), "camera-provider");
+        File staging = new File(Kernel.home(c), "camera-provider");
         if (copy(c, "assets/camera/", staging) == 0) return;
         File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
         if (!fwprep.exists()) return;
         try {
-            org.json.JSONObject lenses = CameraLink.capabilities(c);
-            File inventory = new File(c.getFilesDir(), "camera-capabilities.json");
+            org.json.JSONObject lenses;
+            try {
+                lenses = CameraLink.capabilities(c);
+            } catch (android.hardware.camera2.CameraAccessException | SecurityException e) {
+                Log.w(TAG, "Falling back to virtual camera capabilities", e);
+                lenses = CameraLink.defaultVirtualCapabilities();
+            }
+            if (lenses.length() == 0) {
+                lenses = CameraLink.defaultVirtualCapabilities();
+            }
+            File inventory = new File(Kernel.home(c), "camera-capabilities.json");
             android.util.AtomicFile file = new android.util.AtomicFile(inventory);
             FileOutputStream out = file.startWrite();
             try {
@@ -135,16 +144,15 @@ final class GuestFiles {
                 file.failWrite(out);
                 throw e;
             }
-            if (lenses.length() == 0) return;
             Process p = new ProcessBuilder(fwprep.getPath(), "camera", root.getPath(),
                     new File(staging, "ISP.mediacapture").getPath(), inventory.getPath())
                     .redirectErrorStream(true)
-                    .redirectOutput(new File(c.getFilesDir(), "fwprep-camera.log")).start();
+                    .redirectOutput(new File(Kernel.home(c), "fwprep-camera.log")).start();
             if (!BootWait.exited(p, 30)) {
                 p.destroyForcibly();
                 Log.w(TAG, "Camera preparation timed out");
             } else if (p.exitValue() != 0) Log.w(TAG, "Camera preparation failed (files/fwprep-camera.log)");
-        } catch (IOException | android.hardware.camera2.CameraAccessException | org.json.JSONException | SecurityException e) {
+        } catch (IOException | org.json.JSONException e) {
             Log.w(TAG, "Cannot prepare camera", e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -164,7 +172,21 @@ final class GuestFiles {
         }
         if (ContainerBridge.hasDirectLaunchDaemon(c)) {
             byte[] bytes = readApkAsset(c, "assets/daemon/ipabox-daemon");
-            if (bytes != null) writeExecutable(new File(libexec, "ipabox-daemon"), bytes);
+            if (bytes != null) {
+                File target = new File(libexec, "ipabox-daemon");
+                boolean hadPrevious = target.isFile();
+                boolean changed = !hadPrevious || target.length() != bytes.length;
+                if (!changed) {
+                    try {
+                        changed = !Arrays.equals(bytes, readAll(target));
+                    } catch (IOException e) {
+                        changed = true;
+                    }
+                }
+                if (writeExecutable(target, bytes) && hadPrevious && changed) {
+                    ContainerBridge.queuePendingRebuild(c);
+                }
+            }
         }
     }
 
@@ -234,7 +256,7 @@ final class GuestFiles {
     private static void registry(Context c, File root) {
         File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
         if (!fwprep.exists()) return;
-        File tree = new File(FirmwareDownload.dir(c), "DeviceTree.d27ap.im4p");
+        File tree = new File(FirmwareDownload.dir(c), ContainerDevice.current(c).deviceTreeName());
         java.util.List<String> cmd = new java.util.ArrayList<>(
                 Arrays.asList(fwprep.getPath(), "registry", "-root", root.getPath()));
         if (tree.exists()) cmd.add(tree.getPath());

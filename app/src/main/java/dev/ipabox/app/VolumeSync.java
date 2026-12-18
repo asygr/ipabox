@@ -140,7 +140,7 @@ final class VolumeSync {
         guestAt = 0L;
         muteReplay = false;
         linkDecided = false;
-        link = new VolumeLink(new File(app.getFilesDir(), "volume.sock").getPath(),
+        link = new VolumeLink(new File(Kernel.home(app), "volume.sock").getPath(),
                 VolumeSync::onGuestVolume, VolumeSync::onConnected);
         link.start();
         IntentFilter filter = new IntentFilter(VOLUME_CHANGED);

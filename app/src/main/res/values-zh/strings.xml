@@ -128,7 +128,7 @@
     <string name="vendor_hint">vivo、小米、OPPO、华为等机型建议在系统应用设置里同时开启自启动与允许后台高耗电。</string>
 
     <string name="firmware_title">基础系统运行时</string>
-    <string name="firmware_body">适用于 %3$s 的 iOS %1$s（%2$s），从 Apple 服务器仅拉取容器必要文件（约 %4$s）。</string>
+    <string name="firmware_body">适用于 %3$s 的 %1$s（%2$s），从 Apple 服务器仅拉取容器必要文件（约 %4$s）。</string>
     <string name="firmware_installed">基础运行时已安装。</string>
     <string name="firmware_metered">当前为计费网络，下载大小 %1$s。</string>
     <string name="firmware_download">下载</string>
@@ -229,6 +229,31 @@
     <string name="settings_bg_audio_on">开启后：切到安卓或锁屏时容器音频继续播放；安卓铃声/静音切换在后台继续同步到容器；系统音效改动立即作用于当前播放。</string>
     <string name="settings_bg_audio_off">关闭后：离开容器画面时音频立即停止。</string>
     <string name="camera_permission_off">请在 Android 的 IpaBox 应用设置中允许使用相机。</string>
+    <string name="settings_camera_source">相机来源与虚拟相机</string>
+    <string name="settings_camera_source_detail">%1$s · 实时生效</string>
+    <string name="settings_camera_mode_gpu">真机相机（GPU 兼容）</string>
+    <string name="settings_camera_mode_gpu_desc">SurfaceTexture + GPU 管线，兼容性最佳（推荐）</string>
+    <string name="settings_camera_mode_legacy">真机相机（旧版 YUV）</string>
+    <string name="settings_camera_mode_legacy_desc">Camera2 YUV 直出回退模式</string>
+    <string name="settings_camera_mode_image">虚拟相机（图片）</string>
+    <string name="settings_camera_mode_image_desc">使用本地图片或二维码替代相机画面，无需相机权限</string>
+    <string name="settings_camera_mode_video">虚拟相机（视频）</string>
+    <string name="settings_camera_mode_video_desc">循环播放本地视频替代相机画面，无需相机权限</string>
+    <string name="settings_camera_media_pick">选择文件</string>
+    <string name="settings_camera_media_replace">更换文件</string>
+    <string name="settings_camera_media_clear">清除</string>
+    <string name="settings_camera_media_none">未选择文件（当前显示占位画面）</string>
+    <string name="settings_camera_media_importing">正在导入媒体文件…</string>
+    <string name="settings_camera_media_imported">已加载：%1$s</string>
+    <string name="settings_camera_media_failed">读取所选文件失败</string>
+    <string name="settings_camera_rotation">画面旋转纠偏</string>
+    <string name="settings_camera_mirror">水平镜像</string>
+    <string name="settings_camera_mirror_auto">自动</string>
+    <string name="settings_camera_mirror_on">开启</string>
+    <string name="settings_camera_mirror_off">关闭</string>
+    <string name="settings_camera_scale">画面比例适配</string>
+    <string name="settings_camera_scale_crop">填充裁切</string>
+    <string name="settings_camera_scale_fit">完整显示</string>
     <string name="settings_logs">分享诊断日志</string>
     <string name="settings_logs_detail">打包容器、GPU Host 与启动日志为 ZIP 文件</string>
     <string name="logs_collecting">正在收集日志…</string>
@@ -287,6 +312,12 @@
     <string name="settings_floating_bar">容器内悬浮控制条</string>
     <string name="settings_floating_bar_detail">在运行 iOS 应用时右侧显示可拖动拉手，支持实时 FPS、一键切换已打开应用与快速退出</string>
     <string name="overlay_home">主页</string>
+    <string name="overlay_camera">相机</string>
+    <string name="overlay_camera_dialog_title">相机画面来源</string>
+    <string name="overlay_camera_pick_image">选择虚拟图片…</string>
+    <string name="overlay_camera_pick_video">选择虚拟视频…</string>
+    <string name="overlay_camera_rotate_90">旋转 +90°（当前 %1$d°）</string>
+    <string name="overlay_camera_mirror_toggle">镜像：%1$s</string>
     <string name="overlay_stop">停止</string>
     <string name="overlay_closed_app">已关闭 %1$s</string>
 
@@ -640,7 +671,7 @@
     <string name="settings_summary_tweaks_mgr">已启用 %1$d / %2$d 个插件</string>
     <string name="settings_summary_tweaks_mgr_empty">可视化启停插件、调整注入应用范围或导入插件</string>
     <string name="btn_open_repo_store">从软件源获取</string>
-    <string name="install_repo_desc">浏览并一键下载安装 AltStore / SideStore 源应用</string>
+    <string name="install_repo_desc">浏览并一键下载安装软件源应用</string>
 
     <string name="mock_loc_title">虚拟定位</string>
     <string name="mock_loc_default_label">北京</string>
@@ -712,7 +743,7 @@
     <string name="repo_changelog_title">更新说明</string>
     <string name="repo_download_install">下载并安装 v%1$s</string>
     <string name="repo_manage_title">管理软件源</string>
-    <string name="repo_add_url_hint">AltStore / SideStore / 轻松签 / 全能签源地址</string>
+    <string name="repo_add_url_hint">软件源地址</string>
     <string name="repo_add_btn">添加源</string>
     <string name="repo_bad_url">地址必须以 http:// 或 https:// 开头</string>
     <string name="repo_added">已添加软件源</string>
@@ -739,4 +770,24 @@
     <string name="install_phase_extracting">安装中 %1$d%%</string>
     <string name="install_phase_installing">正在安装…</string>
     <string name="install_busy_toast">%1$s 正在安装中…</string>
+
+    <string name="setup_device_select_title">选择容器系统</string>
+    <string name="setup_device_phone_title">iPhone 14 · iOS 27.2.1</string>
+    <string name="setup_device_phone_desc">适合手机，竖屏比例，支持自定义屏幕宽度与缩放</string>
+    <string name="setup_device_pad_title">iPad mini 6 · iPadOS 27.2.1</string>
+    <string name="setup_device_pad_desc">适合安卓平板，原生大屏布局（1488×2266）与手写笔支持</string>
+    <string name="setup_device_recommended">推荐</string>
+    <string name="setup_device_installed">已安装</string>
+    <string name="setup_device_not_installed">未安装</string>
+    <string name="setup_device_current">当前使用</string>
+    <string name="settings_container_device">容器系统类型</string>
+    <string name="settings_container_device_switch_title">切换容器系统</string>
+    <string name="settings_container_device_switch_desc">iPhone 与 iPad 系统各自独立存放，切换时会停止当前运行中的容器；目标系统未安装时将进入初始化向导。</string>
+    <string name="settings_container_device_switch_busy">固件下载或安装进行中，请稍后再切换系统</string>
+    <string name="settings_container_device_switched">已切换至 %1$s</string>
+    <string name="settings_cutout_style">屏幕挖孔遮罩</string>
+    <string name="settings_cutout_style_detail">在 iPhone 画面顶部叠加模拟灵动岛或刘海遮罩（对准前置摄像头，即时生效）</string>
+    <string name="settings_cutout_off">关闭</string>
+    <string name="settings_cutout_island">灵动岛</string>
+    <string name="settings_cutout_notch">刘海</string>
 </resources>

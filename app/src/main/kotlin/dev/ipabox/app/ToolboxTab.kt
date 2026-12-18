@@ -80,6 +80,7 @@ internal fun ToolboxTab(
     onOpenSetup: () -> Unit,
     onOpenSettingsPage: (SettingsActivity.Page) -> Unit,
     onRestartContainer: () -> Unit,
+    isActiveTab: Boolean = true,
 ) {
     val context = LocalContext.current
     val activity = context as ComponentActivity
@@ -116,6 +117,12 @@ internal fun ToolboxTab(
 
     LaunchedEffect(Unit) {
         refreshToolboxState()
+    }
+
+    LaunchedEffect(isActiveTab) {
+        if (isActiveTab) {
+            refreshToolboxState()
+        }
     }
 
     DisposableEffect(lifecycleOwner) {

@@ -75,6 +75,7 @@ public final class ContainerKeepAliveService extends Service {
                         stopForeground(STOP_FOREGROUND_REMOVE);
                         stopSelf();
                     } else {
+                        ContainerActivity.reconcileRemovedRecentsTasks(appCtx, "keepalive_reconcile");
                         handler.postDelayed(healthCheck, HEALTH_CHECK_INTERVAL_MS);
                     }
                 });
@@ -229,6 +230,18 @@ public final class ContainerKeepAliveService extends Service {
             VolumeSync.stop();
         }
         super.onDestroy();
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        super.onTaskRemoved(rootIntent);
+        final Context appCtx = getApplicationContext();
+        String bundleId = ContainerActivity.extractContainerTaskBundleId(rootIntent);
+        if (bundleId != null) {
+            ContainerActivity.onRecentsTaskRemoved(appCtx, bundleId, "service_task_removed");
+        }
+        handler.postDelayed(() ->
+                ContainerActivity.reconcileRemovedRecentsTasks(appCtx, "service_task_removed_reconcile"), 300L);
     }
 
     @Override

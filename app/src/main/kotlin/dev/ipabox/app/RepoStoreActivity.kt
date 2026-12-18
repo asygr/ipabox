@@ -11,6 +11,7 @@ import androidx.activity.ComponentActivity;
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -139,14 +140,18 @@ private data class ActiveDownload(
 internal fun RepoStoreScreen(
     onBack: (() -> Unit)? = null,
     embedded: Boolean = false,
+    isActiveTab: Boolean = true,
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
     val scope = rememberCoroutineScope()
 
     var sources by remember { mutableStateOf<List<RepoStore.RepoSource>>(emptyList()) }
+    var subscribedUrls by remember { mutableStateOf<List<String>>(emptyList()) }
     var installedVersions by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var loading by remember { mutableStateOf(true) }
+    var loadingDone by remember { mutableIntStateOf(0) }
+    var loadingTotal by remember { mutableIntStateOf(0) }
     var forceNextRefresh by remember { mutableStateOf(false) }
     var refreshTick by remember { mutableIntStateOf(0) }
 
@@ -159,33 +164,92 @@ internal fun RepoStoreScreen(
     var showManageRepos by remember { mutableStateOf(false) }
     var activeDownload by remember { mutableStateOf<ActiveDownload?>(null) }
 
-    BackHandler(enabled = searchActive) {
+    BackHandler(enabled = isActiveTab && searchActive) {
         searchActive = false
         searchQuery = ""
+    }
+
+    LaunchedEffect(isActiveTab) {
+        if (isActiveTab && !loading && sources.isNotEmpty()) {
+            val versions = withContext(Dispatchers.IO) {
+                val userApps = AppRegistry.scanUserApps(appContext)
+                buildMap {
+                    for (a in userApps) {
+                        if (a.bundleId.isNotEmpty() && a.version.isNotEmpty()) {
+                            put(a.bundleId, a.version)
+                        }
+                    }
+                }
+            }
+            installedVersions = versions
+        }
     }
 
     LaunchedEffect(refreshTick) {
         loading = true
         val force = forceNextRefresh
         forceNextRefresh = false
-        val loaded = withContext(Dispatchers.IO) {
-            val urls = RepoStore.getRepoUrls(appContext)
-            val fetched = coroutineScope {
-                urls.map { url -> async(Dispatchers.IO) { RepoStore.fetchRepo(appContext, url, force) } }
-                    .awaitAll()
-            }
+        val (urls, versions) = withContext(Dispatchers.IO) {
+            val repoUrls = RepoStore.getRepoUrls(appContext)
             val userApps = AppRegistry.scanUserApps(appContext)
-            val versions = buildMap {
+            val verMap = buildMap {
                 for (a in userApps) {
                     if (a.bundleId.isNotEmpty() && a.version.isNotEmpty()) {
                         put(a.bundleId, a.version)
                     }
                 }
             }
-            fetched to versions
+            repoUrls to verMap
         }
-        sources = loaded.first
-        installedVersions = loaded.second
+        subscribedUrls = urls
+        installedVersions = versions
+        loadingTotal = urls.size
+        loadingDone = 0
+        val urlSet = urls.toHashSet()
+        sources = sources.filter { it.url in urlSet }
+        if (urls.isEmpty()) {
+            loading = false
+            return@LaunchedEffect
+        }
+
+        val cacheResults = withContext(Dispatchers.IO) {
+            coroutineScope {
+                urls.map { url ->
+                    async {
+                        val cached = RepoStore.loadCachedRepo(appContext, url)
+                        val fresh = cached != null && RepoStore.isCacheFresh(appContext, url)
+                        Triple(url, cached, fresh)
+                    }
+                }.awaitAll()
+            }
+        }
+
+        var curSources = sources
+        val urlsToFetch = ArrayList<String>()
+        for ((url, cached, fresh) in cacheResults) {
+            if (cached != null) {
+                curSources = upsertSource(curSources, cached)
+            }
+            if (force || cached == null || !fresh) {
+                urlsToFetch.add(url)
+            }
+        }
+        sources = curSources
+        loadingDone = urls.size - urlsToFetch.size
+
+        if (urlsToFetch.isNotEmpty()) {
+            coroutineScope {
+                urlsToFetch.forEach { url ->
+                    launch {
+                        val fetched = withContext(Dispatchers.IO) {
+                            RepoStore.fetchRepo(appContext, url, force)
+                        }
+                        sources = upsertSource(sources, fetched)
+                        loadingDone++
+                    }
+                }
+            }
+        }
         loading = false
     }
 
@@ -384,7 +448,7 @@ internal fun RepoStoreScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            if (loading && sources.isEmpty()) {
+            if (loading && allApps.isEmpty()) {
                 val shimmerBrush = rememberSkeletonShimmerBrush()
                 LazyRow(
                     userScrollEnabled = false,
@@ -413,6 +477,9 @@ internal fun RepoStoreScreen(
                     }
                 }
             } else {
+                val visibleSources = remember(sources, selectedRepoUrl) {
+                    sources.filter { it.apps.isNotEmpty() || it.url == selectedRepoUrl }
+                }
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -439,7 +506,7 @@ internal fun RepoStoreScreen(
                             )
                         }
                     }
-                    items(sources, key = { "chip_${it.url}" }) { src ->
+                    items(visibleSources, key = { "chip_${it.url}" }) { src ->
                         FilterChip(
                             selected = filterTab == FilterTab.REPO && selectedRepoUrl == src.url,
                             onClick = {
@@ -455,6 +522,21 @@ internal fun RepoStoreScreen(
                             },
                         )
                     }
+                }
+                if (loading) {
+                    val targetProgress = if (loadingTotal > 0) {
+                        (loadingDone.toFloat() / loadingTotal.toFloat()).coerceIn(0.08f, 1f)
+                    } else {
+                        0.1f
+                    }
+                    val animatedProgress by animateFloatAsState(
+                        targetValue = targetProgress,
+                        label = "repoLoadProgress",
+                    )
+                    LinearProgressIndicator(
+                        progress = { animatedProgress },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
 
                 if (filteredApps.isEmpty()) {
@@ -476,7 +558,7 @@ internal fun RepoStoreScreen(
                             )
                             Text(
                                 text = stringResource(
-                                    if (sources.isEmpty()) R.string.repo_empty_repos
+                                    if (subscribedUrls.isEmpty()) R.string.repo_empty_repos
                                     else R.string.repo_empty_apps,
                                 ),
                                 style = MaterialTheme.typography.titleMedium,
@@ -492,11 +574,6 @@ internal fun RepoStoreScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        if (loading) {
-                            item(key = "top_refreshing") {
-                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            }
-                        }
                         itemsIndexed(
                             filteredApps,
                             key = { idx, it -> "${it.repoUrl}|${it.bundleId}|${it.name}|${it.latest().downloadUrl}|$idx" },
@@ -538,8 +615,14 @@ internal fun RepoStoreScreen(
     }
 
     if (showManageRepos) {
+        val sourceByUrl = remember(sources) { sources.associateBy { it.url } }
+        val manageSources = remember(subscribedUrls, sourceByUrl) {
+            subscribedUrls.map { url ->
+                sourceByUrl[url] ?: RepoStore.RepoSource(url, url, "", "", emptyList(), null, 0L)
+            }
+        }
         ManageReposDialog(
-            sources = sources,
+            sources = manageSources,
             onDismiss = { showManageRepos = false },
             onAddRepo = { url, onResult ->
                 scope.launch {
@@ -550,21 +633,36 @@ internal fun RepoStoreScreen(
                         onResult(fetched.error ?: context.getString(R.string.repo_add_no_apps))
                     } else {
                         RepoStore.addRepoUrl(appContext, url)
+                        if (url !in subscribedUrls) {
+                            subscribedUrls = subscribedUrls + url
+                        }
+                        sources = upsertSource(sources, fetched)
                         onResult(null)
-                        refreshTick++
                     }
                 }
             },
             onRemoveRepo = { url ->
                 RepoStore.removeRepoUrl(appContext, url)
+                subscribedUrls = subscribedUrls.filterNot { it == url }
+                sources = sources.filterNot { it.url == url }
                 if (selectedRepoUrl == url) {
                     filterTab = FilterTab.ALL
                     selectedRepoUrl = null
                 }
-                refreshTick++
             },
         )
     }
+}
+
+private fun upsertSource(
+    list: List<RepoStore.RepoSource>,
+    item: RepoStore.RepoSource,
+): List<RepoStore.RepoSource> {
+    val idx = list.indexOfFirst { it.url == item.url }
+    if (idx < 0) return list + item
+    val old = list[idx]
+    val merged = if (item.error != null && item.apps.isEmpty() && old.apps.isNotEmpty()) old else item
+    return list.toMutableList().apply { set(idx, merged) }
 }
 
 private fun runOnUiThreadCompat(context: Context, block: () -> Unit) {

@@ -43,10 +43,15 @@ public final class ContainerSettings {
     private static final String KEY_HZ = "high_refresh_enabled";
     private static final String KEY_REFRESH_MODE = "refresh_mode";
     private static final String KEY_DEVICE_MODEL = "device_model";
+    private static final String KEY_DEVICE_MODEL_PAD = "device_model_pad";
     private static final String KEY_DISPLAY_POINTS = "display_points";
     private static final String KEY_DISPLAY_SCALE = "display_scale";
     private static final String KEY_DISPLAY_BOOT_SCALE = "display_boot_scale";
     private static final String KEY_PIXEL_PERFECT = "pixel_perfect";
+    static final String KEY_CUTOUT_STYLE = "cutout_style";
+    static final int CUTOUT_OFF = 0;
+    static final int CUTOUT_ISLAND = 1;
+    static final int CUTOUT_NOTCH = 2;
     private static final String KEY_DISABLE_BACKDROP = "disable_backdrop_compute";
     private static final String KEY_HW_VIDEO_DECODE = "hw_video_decode_enabled";
     private static final String KEY_CAMERA = "iphone_camera_enabled";
@@ -75,7 +80,7 @@ public final class ContainerSettings {
 
     private ContainerSettings() { }
 
-    private static SharedPreferences prefs(Context c) {
+    static SharedPreferences prefs(Context c) {
         return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
@@ -215,6 +220,17 @@ public final class ContainerSettings {
 
     static void setPixelPerfectEnabled(Context c, boolean enabled) {
         prefs(c).edit().putBoolean(KEY_PIXEL_PERFECT, enabled).apply();
+    }
+
+    static int getCutoutStyle(Context c) {
+        int style = prefs(c).getInt(KEY_CUTOUT_STYLE, CUTOUT_ISLAND);
+        if (style == CUTOUT_OFF || style == CUTOUT_ISLAND || style == CUTOUT_NOTCH) return style;
+        return CUTOUT_ISLAND;
+    }
+
+    static void setCutoutStyle(Context c, int style) {
+        int valid = (style == CUTOUT_OFF || style == CUTOUT_NOTCH) ? style : CUTOUT_ISLAND;
+        prefs(c).edit().putInt(KEY_CUTOUT_STYLE, valid).apply();
     }
 
     static boolean isDisableBackdropCompute(Context c) {
@@ -513,14 +529,24 @@ public final class ContainerSettings {
         return prefix + major + "," + minor;
     }
 
+    public static String defaultDeviceModel(Context c) {
+        return ContainerDevice.current(c).model;
+    }
+
+    private static String deviceModelKey(Context c) {
+        return ContainerDevice.current(c).isPad() ? KEY_DEVICE_MODEL_PAD : KEY_DEVICE_MODEL;
+    }
+
     public static String getDeviceModel(Context c) {
-        String norm = normalizeDeviceModel(prefs(c).getString(KEY_DEVICE_MODEL, DEVICE_MODEL_DEFAULT));
-        return norm != null ? norm : DEVICE_MODEL_DEFAULT;
+        String def = defaultDeviceModel(c);
+        String norm = normalizeDeviceModel(prefs(c).getString(deviceModelKey(c), def));
+        return norm != null ? norm : def;
     }
 
     public static void setDeviceModel(Context c, String model) {
+        String def = defaultDeviceModel(c);
         String norm = normalizeDeviceModel(model);
-        prefs(c).edit().putString(KEY_DEVICE_MODEL, norm != null ? norm : DEVICE_MODEL_DEFAULT).apply();
+        prefs(c).edit().putString(deviceModelKey(c), norm != null ? norm : def).apply();
     }
 
     public static String deviceModelDisplayName(String model) {

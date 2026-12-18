@@ -128,7 +128,7 @@
     <string name="vendor_hint">On vivo, Xiaomi, OPPO, Huawei, etc., also allow auto-start and background activity for IpaBox in system settings.</string>
 
     <string name="firmware_title">Base Runtime Firmware</string>
-    <string name="firmware_body">iOS %1$s (%2$s) for %3$s from Apple\'s servers (%4$s download, stripped to core runtime files).</string>
+    <string name="firmware_body">%1$s (%2$s) for %3$s from Apple\'s servers (%4$s download, stripped to core runtime files).</string>
     <string name="firmware_installed">Base runtime is installed.</string>
     <string name="firmware_metered">Metered connection: download is %1$s.</string>
     <string name="firmware_download">Download</string>
@@ -229,6 +229,31 @@
     <string name="settings_bg_audio_on">On: container audio keeps playing when you switch to Android or lock the screen; the phone\'s ring/silent switch stays synced in the background, and audio-effect changes apply immediately.</string>
     <string name="settings_bg_audio_off">Off: container audio stops when leaving the screen.</string>
     <string name="camera_permission_off">Allow camera access in IpaBox’s Android app settings.</string>
+    <string name="settings_camera_source">Camera source &amp; virtual camera</string>
+    <string name="settings_camera_source_detail">%1$s · Applies immediately</string>
+    <string name="settings_camera_mode_gpu">Device camera (GPU compat)</string>
+    <string name="settings_camera_mode_gpu_desc">SurfaceTexture + GPU NV12 pipeline, best compatibility</string>
+    <string name="settings_camera_mode_legacy">Device camera (Legacy YUV)</string>
+    <string name="settings_camera_mode_legacy_desc">Direct Camera2 YUV_420_888 fallback</string>
+    <string name="settings_camera_mode_image">Virtual camera (Image)</string>
+    <string name="settings_camera_mode_image_desc">Feed a local photo or QR image, no camera permission needed</string>
+    <string name="settings_camera_mode_video">Virtual camera (Video)</string>
+    <string name="settings_camera_mode_video_desc">Loop a local video via MediaCodec, no camera permission needed</string>
+    <string name="settings_camera_media_pick">Select file</string>
+    <string name="settings_camera_media_replace">Replace</string>
+    <string name="settings_camera_media_clear">Clear</string>
+    <string name="settings_camera_media_none">No file selected (using placeholder)</string>
+    <string name="settings_camera_media_importing">Importing media…</string>
+    <string name="settings_camera_media_imported">Loaded: %1$s</string>
+    <string name="settings_camera_media_failed">Failed to read selected file</string>
+    <string name="settings_camera_rotation">Extra rotation</string>
+    <string name="settings_camera_mirror">Horizontal mirror</string>
+    <string name="settings_camera_mirror_auto">Auto</string>
+    <string name="settings_camera_mirror_on">On</string>
+    <string name="settings_camera_mirror_off">Off</string>
+    <string name="settings_camera_scale">Aspect &amp; framing</string>
+    <string name="settings_camera_scale_crop">Fill (crop)</string>
+    <string name="settings_camera_scale_fit">Fit (full)</string>
     <string name="settings_logs">Share logs</string>
     <string name="settings_logs_detail">Container, GPU host and setup logs in a ZIP archive</string>
     <string name="logs_collecting">Collecting logs…</string>
@@ -287,6 +312,12 @@
     <string name="settings_floating_bar">In-app floating control bar</string>
     <string name="settings_floating_bar_detail">Show a draggable right-edge handle inside iOS apps with live FPS, quick exit, and open-app switching</string>
     <string name="overlay_home">Home</string>
+    <string name="overlay_camera">Camera</string>
+    <string name="overlay_camera_dialog_title">Camera Source</string>
+    <string name="overlay_camera_pick_image">Choose virtual image…</string>
+    <string name="overlay_camera_pick_video">Choose virtual video…</string>
+    <string name="overlay_camera_rotate_90">Rotate +90° (now %1$d°)</string>
+    <string name="overlay_camera_mirror_toggle">Mirror: %1$s</string>
     <string name="overlay_stop">Stop</string>
     <string name="overlay_closed_app">Closed %1$s</string>
 
@@ -640,7 +671,7 @@
     <string name="settings_summary_tweaks_mgr">%1$d / %2$d enabled</string>
     <string name="settings_summary_tweaks_mgr_empty">Toggle dylibs, edit target apps, or import tweaks</string>
     <string name="btn_open_repo_store">IPA Repo Store</string>
-    <string name="install_repo_desc">Browse and install IPAs from AltStore / SideStore feeds</string>
+    <string name="install_repo_desc">Browse and install IPAs from subscribed repositories</string>
 
     <string name="mock_loc_title">Virtual Location</string>
     <string name="mock_loc_default_label">Beijing</string>
@@ -712,7 +743,7 @@
     <string name="repo_changelog_title">Release Notes</string>
     <string name="repo_download_install">Download &amp; Install v%1$s</string>
     <string name="repo_manage_title">Manage IPA Repos</string>
-    <string name="repo_add_url_hint">AltStore / SideStore / ESign Repo JSON URL</string>
+    <string name="repo_add_url_hint">Repository URL</string>
     <string name="repo_add_btn">Add Repo</string>
     <string name="repo_bad_url">URL must start with http:// or https://</string>
     <string name="repo_added">Repository added</string>
@@ -739,4 +770,24 @@
     <string name="install_phase_extracting">Installing %1$d%%</string>
     <string name="install_phase_installing">Installing…</string>
     <string name="install_busy_toast">%1$s is installing…</string>
+
+    <string name="setup_device_select_title">Choose container system</string>
+    <string name="setup_device_phone_title">iPhone 14 · iOS 27.2.1</string>
+    <string name="setup_device_phone_desc">Best for phones; portrait layout with customizable width &amp; scale</string>
+    <string name="setup_device_pad_title">iPad mini 6 · iPadOS 27.2.1</string>
+    <string name="setup_device_pad_desc">Best for tablets; native iPadOS layout (1488×2266) &amp; stylus support</string>
+    <string name="setup_device_recommended">Recommended</string>
+    <string name="setup_device_installed">Installed</string>
+    <string name="setup_device_not_installed">Not installed</string>
+    <string name="setup_device_current">Active</string>
+    <string name="settings_container_device">Container system</string>
+    <string name="settings_container_device_switch_title">Switch container system</string>
+    <string name="settings_container_device_switch_desc">iPhone and iPad systems are stored separately. Switching stops the running container and opens Setup if the target system is not installed yet.</string>
+    <string name="settings_container_device_switch_busy">Finish or pause firmware download/install before switching systems</string>
+    <string name="settings_container_device_switched">Switched to %1$s</string>
+    <string name="settings_cutout_style">Screen cutout overlay</string>
+    <string name="settings_cutout_style_detail">Draw a cosmetic Dynamic Island pill or notch over the iPhone display (applies immediately)</string>
+    <string name="settings_cutout_off">Off</string>
+    <string name="settings_cutout_island">Dynamic Island</string>
+    <string name="settings_cutout_notch">Notch</string>
 </resources>

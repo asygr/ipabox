@@ -30,14 +30,19 @@ import java.io.File;
 import java.io.FileDescriptor;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.HashMap;
 
-/** One hardware AVC or HEVC session at a time on an app-private socket. */
+/** Hardware AVC or HEVC sessions on an app-private socket. */
 final class VideoDecoderLink implements Closeable {
     private static final String TAG = "iDroidVideo";
     private static final int EOS = MediaCodec.BUFFER_FLAG_END_OF_STREAM;
     private static final int PAUSE_MS = 5 * 60 * 1000;
     private final File path;
-    private LocalSocket bound, current; // guarded by this
+    private LocalSocket bound;
+    // Guarded by this. A null value reserves a slot during configuration
+    // or when a component cannot report its concurrency limit.
+    private final HashMap<LocalSocket, AvcProtocol.Player> current = new HashMap<>();
+    private int available;
     private volatile boolean closed;
 
     VideoDecoderLink(File path) { this.path = path; }
@@ -82,6 +87,7 @@ final class VideoDecoderLink implements Closeable {
     synchronized void start() throws IOException {
         if (Build.VERSION.SDK_INT < 29) throw new IOException("Hardware codec identification requires API 29");
         if (closed || bound != null) throw new IllegalStateException("Link already used");
+        available = capabilities();
         // An app process killed without close() can leave its socket name behind.
         try {
             StructStat old = Os.lstat(path.getPath());
@@ -114,7 +120,7 @@ final class VideoDecoderLink implements Closeable {
     @Override public synchronized void close() {
         if (closed) return;
         closed = true;
-        if (current != null) shutdown(current);
+        for (LocalSocket peer : current.keySet()) shutdown(peer);
         if (bound != null) {
             shutdown(bound); // wake accept(); the listener thread owns the descriptors
             path.delete();
@@ -126,12 +132,15 @@ final class VideoDecoderLink implements Closeable {
             while (!closed) {
                 LocalSocket peer = listener.accept();
                 synchronized (this) {
-                    if (closed || current != null) { // reject a second session without queuing behind a paused one
+                    // An iOS player may also open a new stream before closing
+                    // the previous one. Never block behind a paused player.
+                    int offer = AvcProtocol.offer(available, current.values(), SystemClock.elapsedRealtime());
+                    if (closed || offer == 0) {
                         peer.close();
                         continue;
                     }
-                    current = peer;
-                    new Thread(() -> servePeer(peer), "video-decoder").start();
+                    current.put(peer, null);
+                    new Thread(() -> servePeer(peer, offer), "video-decoder").start();
                 }
             }
         } catch (IOException e) {
@@ -144,10 +153,24 @@ final class VideoDecoderLink implements Closeable {
     }
 
     private synchronized void finished(LocalSocket peer) {
-        if (current == peer) current = null;
+        current.remove(peer);
     }
 
-    private void servePeer(LocalSocket socket) {
+    private AvcProtocol.Player allowOverlap(LocalSocket socket, MediaCodec codec, String mime, int type) {
+        int count;
+        try {
+            count = codec.getCodecInfo().getCapabilitiesForType(mime).getMaxSupportedInstances();
+        } catch (RuntimeException ignored) {
+            return null; // Keep one player if the component cannot report a limit.
+        }
+        AvcProtocol.Player player = new AvcProtocol.Player(type, count);
+        synchronized (this) {
+            current.put(socket, player);
+        }
+        return player;
+    }
+
+    private void servePeer(LocalSocket socket, int offer) {
         try {
             if (socket.getPeerCredentials().getUid() != android.os.Process.myUid()) return;
             socket.setSoTimeout(5000); // LocalSocket sets both SO_RCVTIMEO and SO_SNDTIMEO
@@ -157,10 +180,9 @@ final class VideoDecoderLink implements Closeable {
             } catch (IOException ignored) {}
             // connect() alone cannot distinguish a busy listener. Only an admitted
             // client should take over from the guest's existing decoder factory.
-            int mask = capabilities();
-            socket.getOutputStream().write(mask);
-            if (mask == 0x80) return;
-            new Session().run(socket);
+            socket.getOutputStream().write(offer);
+            if (offer == 0x80) return;
+            new Session().run(socket, offer);
         } catch (EOFException ignored) {
             // The guest can abandon a session without draining it, e.g. on a seek.
         } catch (IOException | ErrnoException | RuntimeException e) {
@@ -256,22 +278,26 @@ final class VideoDecoderLink implements Closeable {
     }
 
     static boolean startDecoder(MediaCodec codec, MediaFormat format) {
+        return startDecoder(codec, format, false);
+    }
+
+    private static boolean startDecoder(MediaCodec codec, MediaFormat format, boolean iosHevc) {
         try {
-            return startWithFormat(codec, format);
+            return startWithFormat(codec, format, iosHevc);
         } catch (IllegalArgumentException | IllegalStateException e) {
             if (!isSemiPlanar(format) || reclaimed(e)) throw e;
             Log.w(TAG, "Retrying decoder with flexible YUV output", e);
             codec.reset();
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT, CodecCapabilities.COLOR_FormatYUV420Flexible);
-            return startWithFormat(codec, format);
+            return startWithFormat(codec, format, iosHevc);
         }
     }
 
     // The guest knows the presentation times. A player can wait for each
     // picture before it submits the next sample, even with B frames.
-    private static boolean startWithFormat(MediaCodec codec, MediaFormat format) {
+    private static boolean startWithFormat(MediaCodec codec, MediaFormat format, boolean iosHevc) {
         if (Build.VERSION.SDK_INT >= 31
-                && MediaFormat.MIMETYPE_VIDEO_AVC.equals(format.getString(MediaFormat.KEY_MIME))) {
+                && (iosHevc || MediaFormat.MIMETYPE_VIDEO_AVC.equals(format.getString(MediaFormat.KEY_MIME)))) {
             String param = null;
             int value = 0;
             try {
@@ -296,7 +322,7 @@ final class VideoDecoderLink implements Closeable {
                     return true;
                 } catch (IllegalArgumentException | IllegalStateException e) {
                     if (isSemiPlanar(format) || reclaimed(e)) throw e;
-                    Log.w(TAG, "AVC decode order unavailable, retrying the default configuration", e);
+                    Log.w(TAG, "Decode order unavailable, retrying the default configuration", e);
                     codec.reset();
                 }
             }
@@ -316,8 +342,10 @@ final class VideoDecoderLink implements Closeable {
         private long delivered;
         private boolean outputEos, fullRange, semiPlanar;
 
-        void run(LocalSocket socket) throws IOException, ErrnoException {
+        void run(LocalSocket socket, int offer) throws IOException, ErrnoException {
             stream = new AvcProtocol(new DataInputStream(socket.getInputStream()));
+            int type = stream.hevc ? AvcProtocol.HEVC : AvcProtocol.AVC;
+            if ((offer & type) == 0) throw new IOException("Unsupported video codec");
             DataOutputStream out = new DataOutputStream(socket.getOutputStream());
             StructPollfd input = new StructPollfd();
             input.fd = socket.getFileDescriptor();
@@ -337,7 +365,12 @@ final class VideoDecoderLink implements Closeable {
             if (closed) return;
             codec = decoder(format, mime, stream.tenBit);
             try {
-                decodeOrder = startDecoder(codec, format);
+                // Some iOS players wait for the first picture before submitting
+                // a second packet. Let the guest match pictures to presentation
+                // times, as for AVC. Keep Main 10 untouched.
+                boolean iosHevc = stream.hevc && !stream.tenBit;
+                decodeOrder = startDecoder(codec, format, iosHevc);
+                AvcProtocol.Player player = allowOverlap(socket, codec, mime, type);
                 semiPlanar = !stream.tenBit && isSemiPlanar(format);
                 if (!stream.tenBit) packer = new CameraYuv(stream.width, stream.height, 0);
                 pixels = new byte[stream.width * stream.height * 3 / (stream.tenBit ? 1 : 2)];
@@ -345,7 +378,13 @@ final class VideoDecoderLink implements Closeable {
                 out.writeInt(stream.tenBit ? 10 : 0);
                 while (!closed) {
                     // 暂停时只延长两次请求间的等待，读半包或写回受阻仍按 5 秒超时。
-                    if (Os.poll(poll, PAUSE_MS) == 0 || closed) return;
+                    // Preloading can stop here before the first access unit.
+                    if (player != null) player.waitingSince = SystemClock.elapsedRealtime();
+                    try {
+                        if (Os.poll(poll, PAUSE_MS) == 0 || closed) return;
+                    } finally {
+                        if (player != null) player.waitingSince = 0;
+                    }
                     int size = stream.readSample();
                     if (closed) return;
                     submit(out, size);
@@ -382,7 +421,7 @@ final class VideoDecoderLink implements Closeable {
             // MediaCodec may allocate its output buffers at the first IDR.
             // In decode order there is no later input to wake a slow first-picture reader.
             // 息屏调度曾让按解码顺序输出的 AVC 超过 250 ms。上限留在客体 4 秒超时之内。
-            long waitMs = decodeOrder ? 1000 : stream.submitted() == 1 ? 250 : 18;
+            long waitMs = stream.outputWaitMs(decodeOrder);
             deadline = SystemClock.elapsedRealtime() + (eos ? 3000 : waitMs);
             long before = delivered;
             while (!closed && !outputEos) {
@@ -393,6 +432,9 @@ final class VideoDecoderLink implements Closeable {
                 if (!receive(out, waitUs) && !eos && !(decodeOrder && waiting)) break;
             }
             if (closed) throw new IOException("Video link closed");
+            // A component may accept the HEVC order key but still buffer
+            // pictures. Preserve pending tags and allow the next input.
+            if (decodeOrder && stream.hevc && !eos && stream.awaitingLatest()) decodeOrder = false;
             stream.checkReply(outputEos, decodeOrder);
         }
 

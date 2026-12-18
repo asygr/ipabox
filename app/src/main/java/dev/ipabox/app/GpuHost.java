@@ -87,11 +87,12 @@ final class GpuHost {
                 Process p = launch(cmd, dir, log, a.small);
                 if (listens(p, log, from, SOCKET)) {
                     hostProcess = p;
-                    Log.i(TAG, "GPU host is up (" + a.name() + ", " + a.probe + ")");
+                    Probe probe = a.effectiveProbe(ContainerDevice.current(c), home, log, from);
+                    Log.i(TAG, "GPU host is up (" + a.name() + ", " + probe + ")");
                     remember(c, home, a, !timedOut);
                     if (a.probe == Probe.SERVICES) return serviceOptions(c, home);
-                    List<String> o = options(c, home, a);
-                    if (a.probe == Probe.APPS) Collections.addAll(o, "--gpu-not", "backboardd");
+                    List<String> o = options(c, home, a, probe);
+                    if (probe == Probe.APPS) Collections.addAll(o, "--gpu-not", "backboardd");
                     return o;
                 }
                 if (p.isAlive()) timedOut = true;
@@ -127,7 +128,7 @@ final class GpuHost {
                 boolean ended = end(p);
                 if (up) {
                     remember(c, home, a, !timedOut);
-                    return a.probe;
+                    return a.effectiveProbe(ContainerDevice.current(c), home, log, from);
                 }
                 if (!ended) break;
             }
@@ -147,6 +148,15 @@ final class GpuHost {
             this.small = small;
             this.adapt = adapt;
             this.probe = probe;
+        }
+
+        // A phone's adapter that bridges ordered attachment access gives the iOS
+        // compositor its blends: backboardd draws with the GPU too.
+        Probe effectiveProbe(ContainerDevice device, File home, File log, long from) {
+            boolean full = probe == Probe.APPS && adapt && device == ContainerDevice.PHONE
+                    && home != null && !new File(home, "gpu-apps-only").exists()
+                    && says(log, from, "ordered attachment access bridged");
+            return full ? Probe.YES : probe;
         }
 
         List<String> command(Context c, File host) {
@@ -330,7 +340,9 @@ final class GpuHost {
                 .redirectErrorStream(true)
                 .redirectOutput(ProcessBuilder.Redirect.appendTo(log));
         b.environment().put("HOME", dir.getPath());
+        b.environment().put("MESA_SHADER_CACHE_MAX_SIZE", "512M");
         b.environment().put("TMPDIR", new File(dir, "tmp").getPath());
+        b.environment().put(ShaderPrecompile.ENV, ShaderPrecompile.dir(dir).getPath());
         if (small) b.environment().put("M2V_SMALL_FLOOR", "1");
         return b.start();
     }
@@ -366,7 +378,7 @@ final class GpuHost {
         return o;
     }
 
-    private static List<String> options(Context c, File home, Attempt a) {
+    private static List<String> options(Context c, File home, Attempt a, Probe probe) {
         boolean small = a.small;
         List<String> o = new ArrayList<>();
         Collections.addAll(o, "--gpu", SOCKET);
@@ -378,6 +390,11 @@ final class GpuHost {
             Collections.addAll(o, "--gpu-not", "cameracaptured");
         }
         String rbDisable = supportsRenderBoxGpu(a) ? "RB_DISABLE_GPU=0" : "RB_DISABLE_GPU=1";
+        // Clamp vibrancy before blending into the 8-bit framebuffer.
+        // Otherwise the press highlight turns a light button and its glyph white together.
+        if (probe == Probe.YES) {
+            Collections.addAll(o, "--system-env", "CA_VIBRANT_CLAMP_LIMIT=1");
+        }
         Collections.addAll(o,
                 "--system-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
                 "--system-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1",
@@ -465,6 +482,7 @@ final class GpuHost {
             // A failed cleanup must never leave a reusable key for a later rollback.
             Files.deleteIfExists(marker.toPath());
             resetCaches(dir);
+            ShaderPrecompile.start(ShaderPrecompile.dir(dir));
             if (key == null) return;
         }
         try (FileOutputStream out = new FileOutputStream(marker)) {

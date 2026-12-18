@@ -43,7 +43,7 @@ final class Kernel {
     }
 
     static File home(Context c) {
-        return c.getFilesDir();
+        return ContainerDevice.current(c).home(c);
     }
 
     static boolean hasFirmware(Context c) {
@@ -92,10 +92,12 @@ final class Kernel {
     }
 
     static PhoneDisplay phoneDisplay(Context c) {
+        if (!ContainerDevice.current(c).isPhone()) return null;
         return phoneDisplay(c, lines(new File(home(c), "ikernel.args")));
     }
 
     private static PhoneDisplay phoneDisplay(Context c, List<String> extra) {
+        if (!ContainerDevice.current(c).isPhone()) return null;
         return PhoneDisplay.configured(c).effective(extra);
     }
 
@@ -131,7 +133,9 @@ final class Kernel {
         BootStats boot = new BootStats(android.os.SystemClock.elapsedRealtime(), DisplayLink.frames());
         stats = boot;
         BatteryLink.start(c);
-        File home = home(c);
+        ContainerDevice device = ContainerDevice.current(c);
+        File home = device.home(c);
+        home.mkdirs();
         List<String> extra = safe ? java.util.Collections.emptyList() : lines(new File(home, "ikernel.args"));
         List<String> decoders = takeDecoderOptions(extra);
         if (!safe && ContainerSettings.isHwVideoDecodeEnabled(c)) {
@@ -139,24 +143,26 @@ final class Kernel {
             if (!decoders.contains(HEVC_DECODER)) decoders.add(HEVC_DECODER);
         }
         PhoneDisplay display = null;
-        try {
-            display = phoneDisplay(c, extra);
-        } catch (IllegalArgumentException e) {
-            Log.w(TAG, "invalid --phone-display", e);
-        }
-        int scale = display == null ? 3 : display.scale;
-        int previous = ContainerSettings.getDisplayBootScale(c);
-        if (previous != scale) {
-            if (PhoneDisplay.refreshScale(new File(home, "root"), previous, scale)) {
-                ContainerSettings.setDisplayBootScale(c, scale);
-            } else {
-                Log.w(TAG, "could not refresh MobileGestalt scale");
+        if (device.isPhone()) {
+            try {
+                display = phoneDisplay(c, extra);
+            } catch (IllegalArgumentException e) {
+                Log.w(TAG, "invalid --phone-display", e);
+            }
+            int scale = display == null ? 3 : display.scale;
+            int previous = ContainerSettings.getDisplayBootScale(c);
+            if (previous != scale) {
+                if (PhoneDisplay.refreshScale(new File(home, "root"), previous, scale)) {
+                    ContainerSettings.setDisplayBootScale(c, scale);
+                } else {
+                    Log.w(TAG, "could not refresh MobileGestalt scale");
+                }
             }
         }
         SafeModeNotice.forget(c);
         HomeReady.forget(c);
         OrientationLockSync.forget(c);
-        ContainerBridge.clearPendingLaunchCommands(c);
+        ContainerBridge.clearAllPendingCommands(c);
         ContainerBridge.clearLastLaunchResult(c);
         ContainerBridge.clearForegroundState(c);
         String ikernel = c.getApplicationInfo().nativeLibraryDir + "/libikernel.so";
@@ -181,7 +187,7 @@ final class Kernel {
             cmd.add(display.spec());
         }
         String deviceModel = ContainerSettings.getDeviceModel(c);
-        if (!safe && !ContainerSettings.DEVICE_MODEL_DEFAULT.equals(deviceModel)
+        if (!safe && !device.model.equals(deviceModel)
                 && !extra.contains("--device-model")) {
             cmd.add("--device-model");
             cmd.add(deviceModel);
@@ -324,7 +330,7 @@ final class Kernel {
         WifiLink.stop();
         VolumeSync.stop();
         AndroidFolder.stop();
-        ContainerActivity.clearLastActiveBundle();
+        ContainerActivity.clearTrackedSessions();
         ExitReport.suppress();
         killAll();
         process = null;
@@ -337,7 +343,7 @@ final class Kernel {
         SafeModeNotice.forget(c);
         HomeReady.forget(c);
         OrientationLockSync.forget(c);
-        ContainerBridge.clearPendingLaunchCommands(c);
+        ContainerBridge.clearAllPendingCommands(c);
         ContainerBridge.clearLastLaunchResult(c);
         ContainerBridge.clearForegroundState(c);
     }
@@ -348,6 +354,15 @@ final class Kernel {
         shutdown(c);
         boot(c);
         return true;
+    }
+
+    /** Switches the active guest device profile, stopping any running container first. */
+    static synchronized void switchDevice(Context c, ContainerDevice target) {
+        if (target == null || target == ContainerDevice.current(c)) return;
+        shutdown(c);
+        ContainerActivity.finishAllTasks();
+        ContainerDevice.select(c, target);
+        generation++;
     }
 
     /** Staging directory for deferred/retried deletion of a removed iOS system root. */

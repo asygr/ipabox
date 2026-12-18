@@ -179,6 +179,7 @@ class SettingsActivity : ComponentActivity() {
                 .append(", LiteMode: ").append(if (ContainerSettings.isLiteModeEnabled(c)) "on" else "off")
                 .append(", Sileo: ").append(if (ContainerSettings.isSileoEnabled(c)) "on" else "off")
                 .append(", Tweaks: ").append(if (ContainerSettings.isTweaksEnabled(c)) "on" else "off")
+                .append(", CameraMode: ").append(VirtualCameraConfig.modeName(c))
                 .append(", Mic: ").append(if (MicLink.enabled(c)) "on" else "off").append('\n')
             s.append("- Setup: ").append(if (Setup.needed(c)) "not done" else "done")
                 .append(", runtime ").append(if (Kernel.hasFirmware(c)) "installed" else "not installed").append('\n')
@@ -252,6 +253,7 @@ internal fun SettingsScreen(
     onNavigate: (SettingsActivity.Page, String?) -> Unit,
     onExit: () -> Unit,
     embedded: Boolean = false,
+    isActiveTab: Boolean = true,
     onSettingsChanged: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -288,11 +290,20 @@ internal fun SettingsScreen(
     var turnipMode by remember { mutableStateOf(ContainerSettings.getTurnipMode(context)) }
     var showTurnipDialog by remember { mutableStateOf(false) }
     var refreshMode by remember { mutableStateOf(ContainerSettings.getRefreshMode(context)) }
+    var activeDevice by remember { mutableStateOf(ContainerDevice.current(appContext)) }
+    var showDeviceSwitchDialog by remember { mutableStateOf(false) }
     var deviceModel by remember { mutableStateOf(ContainerSettings.getDeviceModel(context)) }
     var showDeviceModelDialog by remember { mutableStateOf(false) }
     var disableBackdrop by remember { mutableStateOf(ContainerSettings.isDisableBackdropCompute(context)) }
     var hwVideoDecode by remember { mutableStateOf(ContainerSettings.isHwVideoDecodeEnabled(context)) }
     var cameraEnabled by remember { mutableStateOf(ContainerSettings.isCameraEnabled(context)) }
+    var cameraMode by remember { mutableIntStateOf(VirtualCameraConfig.getMode(appContext)) }
+    var virtualImageName by remember { mutableStateOf(VirtualCameraConfig.getImageName(appContext)) }
+    var virtualVideoName by remember { mutableStateOf(VirtualCameraConfig.getVideoName(appContext)) }
+    var cameraRotation by remember { mutableIntStateOf(VirtualCameraConfig.getExtraRotation(appContext)) }
+    var cameraMirror by remember { mutableIntStateOf(VirtualCameraConfig.getMirror(appContext)) }
+    var cameraScaleMode by remember { mutableIntStateOf(VirtualCameraConfig.getScaleMode(appContext)) }
+    var showCameraConfigDialog by remember { mutableStateOf(false) }
     var micOptedIn by remember { mutableStateOf(MicLink.optedIn(context)) }
     var micEnabled by remember { mutableStateOf(MicLink.enabled(context)) }
     var showMicDeniedDialog by remember { mutableStateOf(false) }
@@ -302,6 +313,7 @@ internal fun SettingsScreen(
     var displayPoints by remember { mutableStateOf(ContainerSettings.getDisplayPoints(context)) }
     var showDisplayZoomDialog by remember { mutableStateOf(false) }
     var displayScale by remember { mutableStateOf(ContainerSettings.getDisplayScale(context)) }
+    var cutoutStyle by remember { mutableIntStateOf(ContainerSettings.getCutoutStyle(context)) }
     var pixelPerfect by remember { mutableStateOf(ContainerSettings.isPixelPerfectEnabled(context)) }
     var showShutdownConfirm by remember { mutableStateOf(false) }
     var shuttingDown by remember { mutableStateOf(false) }
@@ -365,6 +377,60 @@ internal fun SettingsScreen(
         }
     }
 
+    val virtualImagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        Toast.makeText(context, R.string.settings_camera_media_importing, Toast.LENGTH_SHORT).show()
+        scope.launch(Dispatchers.IO) {
+            val name = VirtualCameraConfig.importMedia(appContext, uri, false)
+            if (name != null) {
+                VirtualCameraConfig.setMode(appContext, VirtualCameraConfig.MODE_VIRTUAL_IMAGE)
+            }
+            withContext(Dispatchers.Main) {
+                if (name != null) {
+                    virtualImageName = name
+                    cameraMode = VirtualCameraConfig.MODE_VIRTUAL_IMAGE
+                    ContainerActivity.reloadCameraSource()
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.settings_camera_media_imported, name),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                } else {
+                    Toast.makeText(context, R.string.settings_camera_media_failed, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    val virtualVideoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        Toast.makeText(context, R.string.settings_camera_media_importing, Toast.LENGTH_SHORT).show()
+        scope.launch(Dispatchers.IO) {
+            val name = VirtualCameraConfig.importMedia(appContext, uri, true)
+            if (name != null) {
+                VirtualCameraConfig.setMode(appContext, VirtualCameraConfig.MODE_VIRTUAL_VIDEO)
+            }
+            withContext(Dispatchers.Main) {
+                if (name != null) {
+                    virtualVideoName = name
+                    cameraMode = VirtualCameraConfig.MODE_VIRTUAL_VIDEO
+                    ContainerActivity.reloadCameraSource()
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.settings_camera_media_imported, name),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                } else {
+                    Toast.makeText(context, R.string.settings_camera_media_failed, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
     val folderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
     ) { uri ->
@@ -392,9 +458,16 @@ internal fun SettingsScreen(
                 devEndpoint = DevBridgeService.bindSummary(context)
                 micOptedIn = MicLink.optedIn(context)
                 micEnabled = MicLink.enabled(context)
+                cameraMode = VirtualCameraConfig.getMode(appContext)
+                virtualImageName = VirtualCameraConfig.getImageName(appContext)
+                virtualVideoName = VirtualCameraConfig.getVideoName(appContext)
+                cameraRotation = VirtualCameraConfig.getExtraRotation(appContext)
+                cameraMirror = VirtualCameraConfig.getMirror(appContext)
+                cameraScaleMode = VirtualCameraConfig.getScaleMode(appContext)
                 mockLocEnabled = MockLocationStore.isEnabled(appContext)
                 mockLocLabel = MockLocationStore.getLabel(appContext)
                 repoCount = RepoStore.getRepoUrls(appContext).size
+                cutoutStyle = ContainerSettings.getCutoutStyle(context)
                 hasSharedFolder = AndroidFolder.savedUri(appContext) != null
                 scope.launch(Dispatchers.IO) {
                     val label = AndroidFolder.queryLabel(appContext)
@@ -439,6 +512,19 @@ internal fun SettingsScreen(
         }
     }
 
+    LaunchedEffect(isActiveTab) {
+        if (isActiveTab) {
+            val dev = ContainerDevice.current(appContext)
+            if (activeDevice != dev) {
+                activeDevice = dev
+                storageStats = null
+            }
+            deviceModel = ContainerSettings.getDeviceModel(appContext)
+            devRunning = DevBridgeService.isRunning()
+            devEndpoint = DevBridgeService.bindSummary(context)
+        }
+    }
+
     val handleBack = {
         when (page) {
             SettingsActivity.Page.MAIN -> onExit()
@@ -448,7 +534,7 @@ internal fun SettingsScreen(
         }
     }
 
-    BackHandler(enabled = page != SettingsActivity.Page.MAIN) {
+    BackHandler(enabled = isActiveTab && page != SettingsActivity.Page.MAIN) {
         handleBack()
     }
 
@@ -591,6 +677,7 @@ internal fun SettingsScreen(
             }
         },
     ) { innerPadding ->
+        val mainScroll = rememberScrollState()
         AnimatedContent(
             targetState = page to textAsset,
             transitionSpec = {
@@ -609,7 +696,7 @@ internal fun SettingsScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) { (activePage, activeAsset) ->
-            val pageScroll = rememberScrollState()
+            val pageScroll = if (activePage == SettingsActivity.Page.MAIN) mainScroll else rememberScrollState()
             Column(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier
@@ -631,6 +718,7 @@ internal fun SettingsScreen(
                         }.joinToString(" · ")
 
                         val containerSummary = buildList {
+                            add("${activeDevice.kind} (${activeDevice.system})")
                             add(stringResource(if (keepAlive) R.string.settings_summary_keepalive_on else R.string.settings_summary_keepalive_off))
                             add(stringResource(if (autoPrewarm) R.string.settings_summary_prewarm_on else R.string.settings_summary_prewarm_off))
                             if (liteMode) add(stringResource(R.string.settings_summary_lite_on))
@@ -1056,68 +1144,115 @@ internal fun SettingsScreen(
                                     ContainerSettings.setFloatingBarEnabled(context, it)
                                 },
                             )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                            val previewDisplay = remember(displayPoints, displayScale) {
-                                PhoneDisplay.preview(context, displayPoints, displayScale)
-                            }
-                            val pointsLabelBase = stringResource(R.string.phone_points, displayPoints)
-                            val pointsDetail = if (PhoneDisplay.preview(context, displayPoints, 3).nativeFit()) {
-                                "$pointsLabelBase · ${stringResource(R.string.phone_points_native)}"
-                            } else {
-                                pointsLabelBase
-                            }
-                            SettingsClickRow(
-                                title = stringResource(R.string.phone_zoom),
-                                detail = "$pointsDetail · ${stringResource(R.string.phone_next_boot)}",
-                                onClick = { showDisplayZoomDialog = true },
-                            )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.phone_quality),
-                                    style = MaterialTheme.typography.bodyLarge,
+                            if (activeDevice.isPhone()) {
+                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                val previewDisplay = remember(displayPoints, displayScale) {
+                                    PhoneDisplay.preview(context, displayPoints, displayScale)
+                                }
+                                val pointsLabelBase = stringResource(R.string.phone_points, displayPoints)
+                                val pointsDetail = if (PhoneDisplay.preview(context, displayPoints, 3).nativeFit()) {
+                                    "$pointsLabelBase · ${stringResource(R.string.phone_points_native)}"
+                                } else {
+                                    pointsLabelBase
+                                }
+                                SettingsClickRow(
+                                    title = stringResource(R.string.phone_zoom),
+                                    detail = "$pointsDetail · ${stringResource(R.string.phone_next_boot)}",
+                                    onClick = { showDisplayZoomDialog = true },
                                 )
-                                Text(
-                                    text = stringResource(
-                                        R.string.phone_quality_detail,
-                                        previewDisplay.width,
-                                        previewDisplay.height,
-                                        previewDisplay.scale,
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                val qualityOptions = listOf(
-                                    2 to R.string.phone_quality_2x,
-                                    3 to R.string.phone_quality_3x,
-                                    PhoneDisplay.AUTO to R.string.phone_quality_auto,
-                                )
-                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                    qualityOptions.forEachIndexed { index, (scaleOpt, labelRes) ->
-                                        SegmentedButton(
-                                            selected = displayScale == scaleOpt,
-                                            onClick = {
-                                                if (displayScale != scaleOpt) {
-                                                    displayScale = scaleOpt
-                                                    ContainerSettings.setDisplayScale(context, scaleOpt)
-                                                    markRestartNeeded()
-                                                }
-                                            },
-                                            shape = SegmentedButtonDefaults.itemShape(
-                                                index = index,
-                                                count = qualityOptions.size,
-                                            ),
-                                        ) {
-                                            Text(
-                                                text = stringResource(labelRes),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
+                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.phone_quality),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                    )
+                                    Text(
+                                        text = stringResource(
+                                            R.string.phone_quality_detail,
+                                            previewDisplay.width,
+                                            previewDisplay.height,
+                                            previewDisplay.scale,
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    val qualityOptions = listOf(
+                                        2 to R.string.phone_quality_2x,
+                                        3 to R.string.phone_quality_3x,
+                                        PhoneDisplay.AUTO to R.string.phone_quality_auto,
+                                    )
+                                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                        qualityOptions.forEachIndexed { index, (scaleOpt, labelRes) ->
+                                            SegmentedButton(
+                                                selected = displayScale == scaleOpt,
+                                                onClick = {
+                                                    if (displayScale != scaleOpt) {
+                                                        displayScale = scaleOpt
+                                                        ContainerSettings.setDisplayScale(context, scaleOpt)
+                                                        markRestartNeeded()
+                                                    }
+                                                },
+                                                shape = SegmentedButtonDefaults.itemShape(
+                                                    index = index,
+                                                    count = qualityOptions.size,
+                                                ),
+                                            ) {
+                                                Text(
+                                                    text = stringResource(labelRes),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.settings_cutout_style),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.settings_cutout_style_detail),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    val cutoutOptions = listOf(
+                                        ContainerSettings.CUTOUT_OFF to R.string.settings_cutout_off,
+                                        ContainerSettings.CUTOUT_ISLAND to R.string.settings_cutout_island,
+                                        ContainerSettings.CUTOUT_NOTCH to R.string.settings_cutout_notch,
+                                    )
+                                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                        cutoutOptions.forEachIndexed { index, (styleOpt, labelRes) ->
+                                            SegmentedButton(
+                                                selected = cutoutStyle == styleOpt,
+                                                onClick = {
+                                                    if (cutoutStyle != styleOpt) {
+                                                        cutoutStyle = styleOpt
+                                                        ContainerSettings.setCutoutStyle(context, styleOpt)
+                                                    }
+                                                },
+                                                shape = SegmentedButtonDefaults.itemShape(
+                                                    index = index,
+                                                    count = cutoutOptions.size,
+                                                ),
+                                            ) {
+                                                Text(
+                                                    text = stringResource(labelRes),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1138,6 +1273,12 @@ internal fun SettingsScreen(
                     SettingsActivity.Page.CONTAINER -> {
                         SettingsSectionLabel(stringResource(R.string.settings_runtime_group))
                         SettingsGroupCard {
+                            SettingsClickRow(
+                                title = stringResource(R.string.settings_container_device),
+                                detail = "${activeDevice.name} · ${activeDevice.system} ${activeDevice.version}",
+                                onClick = { showDeviceSwitchDialog = true },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
                             SettingsSwitchRow(
                                 title = stringResource(R.string.settings_keep_alive),
                                 detail = stringResource(R.string.settings_keep_alive_detail),
@@ -1474,6 +1615,26 @@ internal fun SettingsScreen(
                                     markRestartNeeded()
                                 },
                             )
+                            if (cameraEnabled) {
+                                val modeSummary = when (cameraMode) {
+                                    VirtualCameraConfig.MODE_LEGACY_YUV -> stringResource(R.string.settings_camera_mode_legacy)
+                                    VirtualCameraConfig.MODE_VIRTUAL_IMAGE -> {
+                                        val base = stringResource(R.string.settings_camera_mode_image)
+                                        if (virtualImageName.isNotEmpty()) "$base ($virtualImageName)" else base
+                                    }
+                                    VirtualCameraConfig.MODE_VIRTUAL_VIDEO -> {
+                                        val base = stringResource(R.string.settings_camera_mode_video)
+                                        if (virtualVideoName.isNotEmpty()) "$base ($virtualVideoName)" else base
+                                    }
+                                    else -> stringResource(R.string.settings_camera_mode_gpu)
+                                }
+                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                SettingsClickRow(
+                                    title = stringResource(R.string.settings_camera_source),
+                                    detail = stringResource(R.string.settings_camera_source_detail, modeSummary),
+                                    onClick = { showCameraConfigDialog = true },
+                                )
+                            }
                             HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
                             SettingsSwitchRow(
                                 title = stringResource(R.string.settings_mic),
@@ -2091,6 +2252,58 @@ internal fun SettingsScreen(
         )
     }
 
+    if (showCameraConfigDialog) {
+        VirtualCameraConfigDialog(
+            mode = cameraMode,
+            imageName = virtualImageName,
+            videoName = virtualVideoName,
+            rotation = cameraRotation,
+            mirror = cameraMirror,
+            scaleMode = cameraScaleMode,
+            onModeChange = { next ->
+                if (cameraMode != next) {
+                    cameraMode = next
+                    VirtualCameraConfig.setMode(appContext, next)
+                    ContainerActivity.reloadCameraSource()
+                }
+            },
+            onPickImage = { virtualImagePickerLauncher.launch(arrayOf("image/*")) },
+            onClearImage = {
+                VirtualCameraConfig.clearMedia(appContext, false)
+                virtualImageName = ""
+                ContainerActivity.reloadCameraSource()
+            },
+            onPickVideo = { virtualVideoPickerLauncher.launch(arrayOf("video/*")) },
+            onClearVideo = {
+                VirtualCameraConfig.clearMedia(appContext, true)
+                virtualVideoName = ""
+                ContainerActivity.reloadCameraSource()
+            },
+            onRotationChange = { rot ->
+                if (cameraRotation != rot) {
+                    cameraRotation = rot
+                    VirtualCameraConfig.setExtraRotation(appContext, rot)
+                    ContainerActivity.reloadCameraSource()
+                }
+            },
+            onMirrorChange = { m ->
+                if (cameraMirror != m) {
+                    cameraMirror = m
+                    VirtualCameraConfig.setMirror(appContext, m)
+                    ContainerActivity.reloadCameraSource()
+                }
+            },
+            onScaleChange = { s ->
+                if (cameraScaleMode != s) {
+                    cameraScaleMode = s
+                    VirtualCameraConfig.setScaleMode(appContext, s)
+                    ContainerActivity.reloadCameraSource()
+                }
+            },
+            onDismiss = { showCameraConfigDialog = false },
+        )
+    }
+
     if (showTurnipDialog) {
         val turnipModes = listOf(
             ContainerSettings.TURNIP_SAFE,
@@ -2178,6 +2391,49 @@ internal fun SettingsScreen(
                     Text(stringResource(android.R.string.cancel))
                 }
             },
+        )
+    }
+
+    if (showDeviceSwitchDialog) {
+        ContainerDeviceSwitchDialog(
+            currentDevice = activeDevice,
+            context = appContext,
+            onSelect = { target ->
+                showDeviceSwitchDialog = false
+                if (target == activeDevice) return@ContainerDeviceSwitchDialog
+                if (DownloadService.running() || DownloadService.installing()) {
+                    Toast.makeText(
+                        context,
+                        R.string.settings_container_device_switch_busy,
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    return@ContainerDeviceSwitchDialog
+                }
+                scope.launch(Dispatchers.IO) {
+                    Kernel.switchDevice(appContext, target)
+                    val needSetup = Setup.needed(appContext)
+                    val nextModel = ContainerSettings.getDeviceModel(appContext)
+                    withContext(Dispatchers.Main) {
+                        activeDevice = target
+                        deviceModel = nextModel
+                        storageStats = null
+                        pendingRestart = false
+                        onSettingsChanged()
+                        Toast.makeText(
+                            context,
+                            context.getString(
+                                R.string.settings_container_device_switched,
+                                "${target.kind} (${target.system})",
+                            ),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        if (needSetup) {
+                            context.startActivity(Intent(context, SetupActivity::class.java))
+                        }
+                    }
+                }
+            },
+            onDismiss = { showDeviceSwitchDialog = false },
         )
     }
 
@@ -2565,6 +2821,67 @@ internal fun SettingsScreen(
 }
 
 @Composable
+internal fun ContainerDeviceSwitchDialog(
+    currentDevice: ContainerDevice,
+    context: Context,
+    onSelect: (ContainerDevice) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val activeTag = stringResource(R.string.setup_device_current)
+    val installedTag = stringResource(R.string.setup_device_installed)
+    val notInstalledTag = stringResource(R.string.setup_device_not_installed)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.settings_container_device_switch_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = stringResource(R.string.settings_container_device_switch_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                listOf(ContainerDevice.PHONE, ContainerDevice.PAD).forEach { dev ->
+                    val isCurrent = currentDevice == dev
+                    val isInstalled = remember(dev, currentDevice) { dev.isInstalled(context) }
+                    val stateLabel = when {
+                        isCurrent -> activeTag
+                        isInstalled -> installedTag
+                        else -> notInstalledTag
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(dev) }
+                            .padding(vertical = 8.dp),
+                    ) {
+                        RadioButton(selected = isCurrent, onClick = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${dev.name} · ${dev.system} ${dev.version}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = "${dev.model} · $stateLabel",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(android.R.string.cancel))
+            }
+        },
+    )
+}
+
+@Composable
 internal fun DeviceModelPickerDialog(
     currentModel: String,
     onSelect: (String) -> Unit,
@@ -2579,11 +2896,14 @@ internal fun DeviceModelPickerDialog(
         "iPhone17,1" to "A18 Pro · 120Hz",
         "iPhone17,2" to "A18 Pro · 120Hz",
         "iPhone18,2" to "A19 Pro · 120Hz",
+        "iPad14,1" to "A15",
         "iPad14,6" to "M2 · 120Hz",
         "iPad16,1" to "A17 Pro",
         "iPad16,3" to "M4 · 120Hz",
         "iPad16,6" to "M4 · 120Hz",
     )
+    val context = LocalContext.current
+    val defaultModel = remember(context) { ContainerSettings.defaultDeviceModel(context) }
     var customInput by remember(currentModel) { mutableStateOf(currentModel) }
     var customError by remember(currentModel) { mutableStateOf(false) }
     val defaultTag = stringResource(R.string.settings_device_model_default_tag)
@@ -2602,7 +2922,7 @@ internal fun DeviceModelPickerDialog(
                     val label = buildString {
                         append(ContainerSettings.deviceModelDisplayName(id))
                         append(" (").append(id).append(" · ").append(chip)
-                        if (id == ContainerSettings.DEVICE_MODEL_DEFAULT) {
+                        if (id == defaultModel) {
                             append(" · ").append(defaultTag)
                         }
                         append(')')
@@ -2889,4 +3209,156 @@ private fun openQqGroup(context: Context) {
 
 private fun openUrl(context: Context, url: String) {
     context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+}
+
+@Composable
+private fun VirtualCameraConfigDialog(
+    mode: Int,
+    imageName: String,
+    videoName: String,
+    rotation: Int,
+    mirror: Int,
+    scaleMode: Int,
+    onModeChange: (Int) -> Unit,
+    onPickImage: () -> Unit,
+    onClearImage: () -> Unit,
+    onPickVideo: () -> Unit,
+    onClearVideo: () -> Unit,
+    onRotationChange: (Int) -> Unit,
+    onMirrorChange: (Int) -> Unit,
+    onScaleChange: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val modeItems = listOf(
+        Triple(VirtualCameraConfig.MODE_GPU_COMPAT, R.string.settings_camera_mode_gpu, R.string.settings_camera_mode_gpu_desc),
+        Triple(VirtualCameraConfig.MODE_LEGACY_YUV, R.string.settings_camera_mode_legacy, R.string.settings_camera_mode_legacy_desc),
+        Triple(VirtualCameraConfig.MODE_VIRTUAL_IMAGE, R.string.settings_camera_mode_image, R.string.settings_camera_mode_image_desc),
+        Triple(VirtualCameraConfig.MODE_VIRTUAL_VIDEO, R.string.settings_camera_mode_video, R.string.settings_camera_mode_video_desc),
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.settings_camera_source)) },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                modeItems.forEach { (itemMode, titleRes, descRes) ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onModeChange(itemMode) }
+                            .padding(vertical = 6.dp),
+                    ) {
+                        RadioButton(selected = mode == itemMode, onClick = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(text = stringResource(titleRes), style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                text = stringResource(descRes),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                if (mode == VirtualCameraConfig.MODE_VIRTUAL_IMAGE || mode == VirtualCameraConfig.MODE_VIRTUAL_VIDEO) {
+                    val isVideo = mode == VirtualCameraConfig.MODE_VIRTUAL_VIDEO
+                    val activeName = if (isVideo) videoName else imageName
+                    Spacer(modifier = Modifier.height(8.dp))
+                    HorizontalDivider()
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = if (activeName.isNotEmpty()) activeName else stringResource(R.string.settings_camera_media_none),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(onClick = if (isVideo) onPickVideo else onPickImage) {
+                            Text(
+                                stringResource(
+                                    if (activeName.isNotEmpty()) R.string.settings_camera_media_replace
+                                    else R.string.settings_camera_media_pick,
+                                ),
+                            )
+                        }
+                        if (activeName.isNotEmpty()) {
+                            OutlinedButton(onClick = if (isVideo) onClearVideo else onClearImage) {
+                                Text(stringResource(R.string.settings_camera_media_clear))
+                            }
+                        }
+                    }
+                }
+                if (mode != VirtualCameraConfig.MODE_LEGACY_YUV) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider()
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = stringResource(R.string.settings_camera_rotation),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    val rotOptions = listOf(0, 90, 180, 270)
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        rotOptions.forEachIndexed { idx, deg ->
+                            SegmentedButton(
+                                selected = rotation == deg,
+                                onClick = { onRotationChange(deg) },
+                                shape = SegmentedButtonDefaults.itemShape(index = idx, count = rotOptions.size),
+                            ) {
+                                Text(text = "${deg}°", maxLines = 1)
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = stringResource(R.string.settings_camera_mirror),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    val mirrorOptions = listOf(
+                        VirtualCameraConfig.MIRROR_AUTO to R.string.settings_camera_mirror_auto,
+                        VirtualCameraConfig.MIRROR_ON to R.string.settings_camera_mirror_on,
+                        VirtualCameraConfig.MIRROR_OFF to R.string.settings_camera_mirror_off,
+                    )
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        mirrorOptions.forEachIndexed { idx, (m, labelRes) ->
+                            SegmentedButton(
+                                selected = mirror == m,
+                                onClick = { onMirrorChange(m) },
+                                shape = SegmentedButtonDefaults.itemShape(index = idx, count = mirrorOptions.size),
+                            ) {
+                                Text(text = stringResource(labelRes), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = stringResource(R.string.settings_camera_scale),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    val scaleOptions = listOf(
+                        VirtualCameraConfig.SCALE_CENTER_CROP to R.string.settings_camera_scale_crop,
+                        VirtualCameraConfig.SCALE_FIT_CENTER to R.string.settings_camera_scale_fit,
+                    )
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        scaleOptions.forEachIndexed { idx, (s, labelRes) ->
+                            SegmentedButton(
+                                selected = scaleMode == s,
+                                onClick = { onScaleChange(s) },
+                                shape = SegmentedButtonDefaults.itemShape(index = idx, count = scaleOptions.size),
+                            ) {
+                                Text(text = stringResource(labelRes), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(android.R.string.ok))
+            }
+        },
+    )
 }

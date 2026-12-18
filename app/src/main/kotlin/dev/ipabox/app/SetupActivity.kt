@@ -22,6 +22,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -51,6 +53,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -286,7 +289,16 @@ private fun SetupScreen(
     var copiedAdb by remember { mutableStateOf(false) }
     var backgroundUi by remember { mutableStateOf(snapshotBackground(appContext)) }
     var firmwareUi by remember { mutableStateOf(snapshotFirmware(appContext)) }
+    var selectedDevice by remember { mutableStateOf(ContainerDevice.current(appContext)) }
     var firstBootInitState by remember { mutableStateOf(FirstBootInitState.IDLE) }
+
+    LaunchedEffect(Unit) {
+        if (!ContainerDevice.hasExplicitSelection(appContext)) {
+            val rec = ContainerDevice.recommended(appContext)
+            ContainerDevice.select(appContext, rec)
+            selectedDevice = rec
+        }
+    }
     var firstBootElapsedSec by remember { mutableIntStateOf(0) }
     var firstBootIconReady by remember { mutableStateOf(false) }
     var firstBootNeeded by remember { mutableStateOf(true) }
@@ -404,7 +416,7 @@ private fun SetupScreen(
         }
     }
 
-    val deviceChecksOk = remember(resumeTick, manualRefreshTick, step) {
+    val deviceChecksOk = remember(resumeTick, manualRefreshTick, step, selectedDevice) {
         if (step != SetupActivity.Step.DEVICE) true
         else {
             val cpu = Setup.checkCpu()
@@ -531,10 +543,108 @@ private fun SetupScreen(
         ) {
             when (step) {
                 SetupActivity.Step.WELCOME -> {
+                    val dlTotal = FirmwareDownload.total(appContext)
                     Text(
-                        text = stringResource(R.string.welcome_body, Setup.bytes(FirmwareDownload.TOTAL)),
+                        text = stringResource(R.string.welcome_body, Setup.bytes(dlTotal)),
                         style = MaterialTheme.typography.bodyLarge,
                     )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = stringResource(R.string.setup_device_select_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    val recommended = remember { ContainerDevice.recommended(appContext) }
+                    val busySwitch = DownloadService.running() || DownloadService.installing()
+                    listOf(ContainerDevice.PHONE, ContainerDevice.PAD).forEach { dev ->
+                        val selected = selectedDevice == dev
+                        val installed = remember(dev, resumeTick, manualRefreshTick) { dev.isInstalled(appContext) }
+                        val titleRes = if (dev == ContainerDevice.PAD) {
+                            R.string.setup_device_pad_title
+                        } else {
+                            R.string.setup_device_phone_title
+                        }
+                        val descRes = if (dev == ContainerDevice.PAD) {
+                            R.string.setup_device_pad_desc
+                        } else {
+                            R.string.setup_device_phone_desc
+                        }
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (selected) {
+                                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerLow
+                                },
+                            ),
+                            border = if (selected) {
+                                BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                            } else {
+                                null
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !busySwitch) {
+                                    if (selectedDevice != dev) {
+                                        ContainerDevice.select(appContext, dev)
+                                        selectedDevice = dev
+                                        firmwareUi = snapshotFirmware(appContext)
+                                        manualRefreshTick++
+                                    }
+                                },
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(14.dp),
+                            ) {
+                                RadioButton(selected = selected, onClick = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(titleRes),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        if (dev == recommended) {
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.primaryContainer,
+                                                shape = RoundedCornerShape(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = stringResource(R.string.setup_device_recommended),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                        if (installed) {
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                                                shape = RoundedCornerShape(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = stringResource(R.string.setup_device_installed),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = stringResource(descRes),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 SetupActivity.Step.DEVICE -> {
@@ -722,7 +832,7 @@ private fun DeviceStepContent(onRetry: () -> Unit) {
     val kernelDetail = when {
         kernelOk -> stringResource(R.string.device_kernel_ok, shortRelease)
         cpu.pauth == true -> stringResource(R.string.device_kernel_bad_pac)
-        else -> stringResource(R.string.device_kernel_bad, shortRelease, "5.${Setup.kernelMinor(cpu.pauth)}")
+        else -> stringResource(R.string.device_kernel_bad, shortRelease, Setup.kernelMinVersion(cpu.pauth))
     }
     StatusCheckRow(
         label = stringResource(R.string.device_kernel),
@@ -746,8 +856,8 @@ private fun DeviceStepContent(onRetry: () -> Unit) {
     val storageDetail = when {
         Kernel.hasFirmware(context) -> stringResource(R.string.device_storage_installed, free)
         storage -> stringResource(R.string.device_storage_ok, free)
-        storageLocal -> stringResource(R.string.device_storage_local, free, Setup.bytes(Setup.STORAGE_NEEDED))
-        else -> stringResource(R.string.device_storage_low, free, Setup.bytes(Setup.STORAGE_NEEDED_LOCAL))
+        storageLocal -> stringResource(R.string.device_storage_local, free, Setup.bytes(Setup.storageNeededTotal(context)))
+        else -> stringResource(R.string.device_storage_low, free, Setup.bytes(Setup.storageNeededLocal(context)))
     }
     val storageTone = when {
         storage -> CheckTone.OK
@@ -978,13 +1088,15 @@ private fun FirmwareStepContent(
         return
     }
 
-    val totalStr = Setup.bytes(FirmwareDownload.TOTAL)
+    val activeDevice = remember(ui) { ContainerDevice.current(context) }
+    val dlTotal = activeDevice.downloadTotal()
+    val totalStr = Setup.bytes(dlTotal)
     Text(
         text = stringResource(
             R.string.firmware_body,
-            FirmwareDownload.VERSION,
-            FirmwareDownload.BUILD,
-            FirmwareDownload.DEVICE_NAME,
+            "${activeDevice.system} ${activeDevice.version}",
+            activeDevice.build,
+            activeDevice.name,
             totalStr,
         ),
         style = MaterialTheme.typography.bodyLarge,
@@ -1062,7 +1174,7 @@ private fun FirmwareStepContent(
     }
 
     val doneBytes = if (running) ui.dlDone else haveBytes
-    val fraction = (doneBytes.toFloat() / FirmwareDownload.TOTAL.toFloat()).coerceIn(0f, 1f)
+    val fraction = (doneBytes.toFloat() / dlTotal.toFloat()).coerceIn(0f, 1f)
     if (running && (ui.dlPhase == FirmwareDownload.Phase.CONNECTING || ui.dlPhase == FirmwareDownload.Phase.VERIFYING)) {
         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
     } else {
@@ -1082,7 +1194,7 @@ private fun FirmwareStepContent(
                 stringResource(
                     R.string.firmware_speed,
                     Setup.bytes(ui.dlSpeed.toLong()),
-                    Setup.duration(context, ((FirmwareDownload.TOTAL - doneBytes) / ui.dlSpeed).toLong()),
+                    Setup.duration(context, ((dlTotal - doneBytes) / ui.dlSpeed).toLong()),
                 )
             } else ""
             s to MaterialTheme.colorScheme.onSurfaceVariant
@@ -1117,7 +1229,7 @@ private fun FirmwareStepContent(
             text = stringResource(
                 R.string.device_storage_low,
                 Setup.bytes(ui.freeBytes),
-                Setup.bytes(Setup.STORAGE_NEEDED),
+                Setup.bytes(Setup.storageNeededTotal(context)),
             ),
             color = IpaBoxThemeTokens.status.error,
             style = MaterialTheme.typography.bodyMedium,
@@ -1136,7 +1248,8 @@ private fun FirmwareStepContent(
 private fun InstallProgressBlock(ui: FirmwareUiState) {
     val context = LocalContext.current
     val active = ui.installing
-    val total = FirmwareInstall.total().toFloat().coerceAtLeast(1f)
+    val instTotal = FirmwareInstall.total(context)
+    val total = instTotal.toFloat().coerceAtLeast(1f)
     val fraction = if (active) (ui.instDone.toFloat() / total).coerceIn(0f, 1f) else 0f
     val pct = (fraction * 100f).toInt()
 
@@ -1149,7 +1262,7 @@ private fun InstallProgressBlock(ui: FirmwareUiState) {
         val detail = if (ui.instRate > 0.0) {
             stringResource(
                 R.string.time_left,
-                Setup.duration(context, ((FirmwareInstall.total() - ui.instDone) / ui.instRate).toLong()),
+                Setup.duration(context, ((instTotal - ui.instDone) / ui.instRate).toLong()),
             )
         } else {
             stringResource(R.string.install_keep_open)

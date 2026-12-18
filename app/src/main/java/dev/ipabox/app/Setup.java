@@ -28,11 +28,9 @@ final class Setup {
     private static final String PREFS = "setup";
     private static final String DONE = "done", PHANTOM_ADB = "phantom-adb", SAVED_STEP = "saved_step";
 
-    static final long STORAGE_NEEDED = 50_000_000_000L;
-    static final long STORAGE_NEEDED_LOCAL = STORAGE_NEEDED - FirmwareDownload.TOTAL;
     static final long MEMORY_RECOMMENDED = 7L << 30;
     private static final String[] CPU_REQUIRED = {"atomics"};
-    private static final String[] CPU_EMULATED = {"lrcpc", "jscvt", "paca", "pacg"};
+    private static final String[] CPU_EMULATED = {"lrcpc", "jscvt", "paca", "pacg", "sha3"};
 
     private Setup() { }
 
@@ -40,30 +38,38 @@ final class Setup {
         return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
+    private static String doneKey(Context c) {
+        return DONE + ContainerDevice.current(c).prefsSuffix();
+    }
+
+    private static String stepKey(Context c) {
+        return SAVED_STEP + ContainerDevice.current(c).prefsSuffix();
+    }
+
     static boolean needed(Context c) {
         if (!Kernel.hasFirmware(c)) return true;
         if (new File(Kernel.home(c), "setup-by-script").exists()) return false;
-        return !prefs(c).getBoolean(DONE, false) || phantom(c) == Phantom.ON;
+        return !prefs(c).getBoolean(doneKey(c), false) || phantom(c) == Phantom.ON;
     }
 
     static void markDone(Context c) {
-        prefs(c).edit().putBoolean(DONE, true).remove(SAVED_STEP).apply();
+        prefs(c).edit().putBoolean(doneKey(c), true).remove(stepKey(c)).apply();
     }
 
     static String savedStep(Context c) {
-        return prefs(c).getString(SAVED_STEP, null);
+        return prefs(c).getString(stepKey(c), null);
     }
 
     static void saveStep(Context c, String step) {
-        prefs(c).edit().putString(SAVED_STEP, step).apply();
+        prefs(c).edit().putString(stepKey(c), step).apply();
     }
 
     static void clearSavedStep(Context c) {
-        prefs(c).edit().remove(SAVED_STEP).apply();
+        prefs(c).edit().remove(stepKey(c)).apply();
     }
 
     static void clearDone(Context c) {
-        prefs(c).edit().remove(DONE).remove(SAVED_STEP).apply();
+        prefs(c).edit().remove(doneKey(c)).remove(stepKey(c)).apply();
     }
 
     static boolean firstBoot(Context c) {
@@ -112,25 +118,32 @@ final class Setup {
         return Os.uname().release;
     }
 
-    static int kernelMinor(Boolean pauth) {
-        return Boolean.FALSE.equals(pauth) ? 10 : 13;
+    /**
+     * Without PAuth, 4.19 has MAP_FIXED_NOREPLACE and ikernel can run without pidfds.
+     * Otherwise the kernel needs PAC key control. When CPU features are unknown, use
+     * the upstream version as the fallback if the probe fails.
+     */
+    static String kernelMinVersion(Boolean pauth) {
+        return Boolean.FALSE.equals(pauth) ? "4.19" : "5.13";
     }
 
     static boolean kernelOk(Boolean pauth) {
-        if (Boolean.FALSE.equals(pauth)) return kernelVersionOk(kernelMinor(false));
+        if (Boolean.FALSE.equals(pauth)) return kernelVersionOk(kernelRelease(), 4, 19);
+        // 5.13+, or a kernel with the prctl backported (Android 5.10 GKI). No key is
+        // selected, so this process's key state does not change.
         try {
             Os.prctl(60 /* PR_PAC_SET_ENABLED_KEYS */, 0, 0, 0, 0);
             return true;
         } catch (ErrnoException e) {
-            return pauth == null && kernelVersionOk(kernelMinor(true));
+            return pauth == null && kernelVersionOk(kernelRelease(), 5, 13);
         }
     }
 
-    private static boolean kernelVersionOk(int minor) {
-        String[] v = kernelRelease().split("[.-]");
+    static boolean kernelVersionOk(String release, int minMajor, int minMinor) {
+        String[] v = release.split("[.-]");
         try {
-            int major = Integer.parseInt(v[0]), vminor = Integer.parseInt(v[1]);
-            return major > 5 || (major == 5 && vminor >= minor);
+            int major = Integer.parseInt(v[0]), minor = Integer.parseInt(v[1]);
+            return major > minMajor || (major == minMajor && minor >= minMinor);
         } catch (RuntimeException e) {
             return true;
         }
@@ -146,9 +159,18 @@ final class Setup {
         return new StatFs(Kernel.home(c).getPath()).getAvailableBytes();
     }
 
+    static long storageNeededTotal(Context c) {
+        return ContainerDevice.current(c).storageNeeded;
+    }
+
+    static long storageNeededLocal(Context c) {
+        return ContainerDevice.current(c).storageNeededLocal();
+    }
+
     static long storageNeeded(Context c) {
-        long have = Math.max(0L, Math.min(FirmwareDownload.have(c), FirmwareDownload.TOTAL));
-        return STORAGE_NEEDED - have;
+        long total = FirmwareDownload.total(c);
+        long have = Math.max(0L, Math.min(FirmwareDownload.have(c), total));
+        return storageNeededTotal(c) - have;
     }
 
     static boolean storageOk(Context c) {
@@ -156,7 +178,7 @@ final class Setup {
     }
 
     static boolean storageOkLocal(Context c) {
-        return storageOk(c, STORAGE_NEEDED_LOCAL);
+        return storageOk(c, storageNeededLocal(c));
     }
 
     private static boolean storageOk(Context c, long needed) {

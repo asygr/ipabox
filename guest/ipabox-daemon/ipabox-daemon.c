@@ -108,6 +108,10 @@ static const char kForegroundPath[] = "/private/var/mobile/Media/IpaBoxControl/.
 static const char kForegroundPart[] = "/private/var/mobile/Media/IpaBoxControl/.foreground.part";
 static const char kPhotoResultPath[] = "/private/var/mobile/Media/IpaBoxControl/.photo-import";
 static const char kPhotoResultPart[] = "/private/var/mobile/Media/IpaBoxControl/.photo-import.part";
+static const char kUninstallResultPath[] = "/private/var/mobile/Media/IpaBoxControl/.uninstall-result";
+static const char kUninstallResultPart[] = "/private/var/mobile/Media/IpaBoxControl/.uninstall-result.part";
+static const char kPendingUninstallsPath[] = "/private/var/mobile/Media/IpaBoxControl/.pending-uninstalls";
+static const char kPendingUninstallsWork[] = "/private/var/mobile/Media/IpaBoxControl/.pending-uninstalls.work";
 static const char kHomeReady[] = "/private/var/idroid/home-ready";
 static const char kDaemonLogPath[] = "/private/var/mobile/Media/IpaBoxControl/.daemon.log";
 static const char kSelf[] = "/usr/libexec/ipabox-daemon";
@@ -128,6 +132,19 @@ static void* g_fbs_monitor = NULL;
 static void* g_photo_queue = NULL;
 static void* g_photo_pending_url = NULL;
 static int g_photo_pending_is_video = 0;
+static void* g_uninstall_queue = NULL;
+static volatile int g_launch_in_flight = 0;
+static volatile int g_launch_completed = 0;
+static volatile int g_ls_rebuilding = 0;
+static void* g_mcm_sem = NULL;
+static volatile int g_mcm_done = 0;
+static volatile int g_mcm_ok = 0;
+static char g_mcm_err[160];
+
+struct uninstall_req {
+  int is_rebuild;
+  char bid[256];
+};
 
 struct watch_ctx {
   uint32_t gen;
@@ -212,6 +229,28 @@ static void* load_fbs_framework(void) {
   static int tried = 0;
   if (!tried) {
     handle = dlopen("/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices",
+                    DARWIN_RTLD_NOW);
+    tried = 1;
+  }
+  return handle;
+}
+
+static void* load_rbs_framework(void) {
+  static void* handle = NULL;
+  static int tried = 0;
+  if (!tried) {
+    handle = dlopen("/System/Library/PrivateFrameworks/RunningBoardServices.framework/RunningBoardServices",
+                    DARWIN_RTLD_NOW);
+    tried = 1;
+  }
+  return handle;
+}
+
+static void* load_bks_framework(void) {
+  static void* handle = NULL;
+  static int tried = 0;
+  if (!tried) {
+    handle = dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices",
                     DARWIN_RTLD_NOW);
     tried = 1;
   }
@@ -688,7 +727,42 @@ static bool try_open_with_sbs(const char* bundle_id) {
   return rc == 0;
 }
 
-static void launch_bundle_id(const char* bundle_id) {
+static bool is_apple_bundle_id(const char* bundle_id) {
+  return bundle_id && strncmp(bundle_id, "com.apple.", 10) == 0;
+}
+
+static void wait_for_launch_idle(int max_ms) {
+  for (int waited = 0; waited < max_ms && __sync_fetch_and_add(&g_launch_in_flight, 0) > 0;
+       waited += 200) {
+    usleep(200000);
+  }
+}
+
+static void wait_for_ls_rebuild_idle(const char* bundle_id, int max_ms) {
+  if (__sync_fetch_and_add(&g_ls_rebuilding, 0) <= 0) return;
+  log_msg("waiting for LaunchServices rebuild before launching %s", bundle_id ? bundle_id : "");
+  for (int waited = 0; waited < max_ms && __sync_fetch_and_add(&g_ls_rebuilding, 0) > 0;
+       waited += 250) {
+    usleep(250000);
+  }
+}
+
+static void wait_boot_launch_grace_window(void) {
+  int settle_ms = -1;
+  for (int waited = 0; waited < 15000; waited += 200) {
+    if (__sync_fetch_and_add(&g_launch_in_flight, 0) > 0) {
+      settle_ms = 0;
+    } else if (__sync_fetch_and_add(&g_launch_completed, 0) > 0) {
+      if (settle_ms < 0) settle_ms = 0;
+      settle_ms += 200;
+      if (settle_ms >= 2000) break;
+    }
+    usleep(200000);
+  }
+  wait_for_launch_idle(20000);
+}
+
+static void launch_bundle_id_inner(const char* bundle_id) {
   for (int i = 0; i < 600 && access(kHomeReady, DARWIN_F_OK) != 0; ++i) {
     usleep(100000);
   }
@@ -705,8 +779,16 @@ static void launch_bundle_id(const char* bundle_id) {
   // the app reaches frontmost without waiting for lsd/FBS completion replies.
   start_foreground_watch(bundle_id);
 
+  wait_for_ls_rebuild_idle(bundle_id, 15000);
+
   for (int attempt = 0; attempt < 2; ++attempt) {
-    if (attempt > 0) usleep(200000);
+    if (attempt > 0) {
+      if (__sync_fetch_and_add(&g_ls_rebuilding, 0) > 0) {
+        wait_for_ls_rebuild_idle(bundle_id, 10000);
+      } else {
+        usleep(200000);
+      }
+    }
     if (try_open_with_ls(bundle_id)) {
       write_last_launch("OK", bundle_id, "ls");
       return;
@@ -731,23 +813,443 @@ static void launch_bundle_id(const char* bundle_id) {
   write_last_launch("FAIL", bundle_id, "open_failed");
 }
 
-static void uninstall_bundle_id(const char* bundle_id) {
-  void* cls = cls_named("MCMAppContainer");
-  if (!cls) return;
+static void launch_bundle_id(const char* bundle_id) {
+  __sync_add_and_fetch(&g_launch_in_flight, 1);
+  launch_bundle_id_inner(bundle_id);
+  __sync_sub_and_fetch(&g_launch_in_flight, 1);
+  __sync_add_and_fetch(&g_launch_completed, 1);
+}
+
+static int rbs_process_is_running(const char* bundle_id) {
+  if (!bundle_id || !bundle_id[0]) return 0;
+  load_rbs_framework();
+  void* pred_cls = cls_named("RBSProcessPredicate");
+  void* handle_cls = cls_named("RBSProcessHandle");
+  if (!pred_cls || !handle_cls) return -1;
+  void* s_pred = sel("predicateMatchingBundleIdentifier:");
+  void* s_handle = sel("handleForPredicate:error:");
+  if (!msg_bool1(pred_cls, "respondsToSelector:", s_pred) ||
+      !msg_bool1(handle_cls, "respondsToSelector:", s_handle)) {
+    return -1;
+  }
+  void* pred = msg1(pred_cls, "predicateMatchingBundleIdentifier:", ns_str(bundle_id));
+  if (!pred) return 0;
+  void* err = NULL;
+  void* proc = ((void* (*)(void*, void*, void*, void**))objc_msgSend)(
+      handle_cls, s_handle, pred, &err);
+  if (!proc) return 0;
+  if (msg_bool1(proc, "respondsToSelector:", sel("isValid"))) {
+    return msg_bool0(proc, "isValid") ? 1 : 0;
+  }
+  return 1;
+}
+
+static bool try_terminate_with_fbs(const char* bundle_id) {
+  load_fbs_framework();
+  void* cls = cls_named("FBSSystemService");
+  if (!cls || !msg_bool1(cls, "respondsToSelector:", sel("sharedService"))) return false;
+  void* svc = msg0(cls, "sharedService");
+  void* s = sel("terminateApplication:forReason:andReport:withDescription:");
+  if (!svc || !msg_bool1(svc, "respondsToSelector:", s)) return false;
+  ((void (*)(void*, void*, void*, int64_t, unsigned char, void*))objc_msgSend)(
+      svc, s, ns_str(bundle_id), 1LL, 0, ns_str("ipabox-recents-removed"));
+  log_msg("FBSSystemService terminateApplication(%s) dispatched", bundle_id);
+  return true;
+}
+
+static bool try_terminate_with_bks(const char* bundle_id) {
+  typedef void (*bks_terminate_fn)(const void* bundle_id_cf, int reason, unsigned char report,
+                                   const void* desc_cf);
+  static bks_terminate_fn fn = NULL;
+  static int tried = 0;
+  if (!tried) {
+    void* h = load_bks_framework();
+    if (h) fn = (bks_terminate_fn)dlsym(h, "BKSTerminateApplicationForReasonAndReportWithDescription");
+    tried = 1;
+  }
+  if (!fn) return false;
+  const void* cf_bid = CFStringCreateWithCString(NULL, bundle_id, CF_STRING_ENCODING_UTF8);
+  if (!cf_bid) return false;
+  const void* cf_desc =
+      CFStringCreateWithCString(NULL, "ipabox-recents-removed", CF_STRING_ENCODING_UTF8);
+  fn(cf_bid, 1, 0, cf_desc);
+  if (cf_desc) CFRelease(cf_desc);
+  CFRelease(cf_bid);
+  log_msg("BKSTerminateApplication(%s) dispatched", bundle_id);
+  return true;
+}
+
+static bool try_terminate_with_rbs(const char* bundle_id) {
+  load_rbs_framework();
+  void* pred_cls = cls_named("RBSProcessPredicate");
+  void* ctx_cls = cls_named("RBSTerminateContext");
+  void* req_cls = cls_named("RBSTerminateRequest");
+  if (!pred_cls || !ctx_cls || !req_cls) return false;
+  if (!msg_bool1(pred_cls, "respondsToSelector:", sel("predicateMatchingBundleIdentifier:"))) {
+    return false;
+  }
+  void* pred = msg1(pred_cls, "predicateMatchingBundleIdentifier:", ns_str(bundle_id));
+  if (!pred) return false;
+
+  void* ctx = NULL;
+  int ctx_owned = 0;
+  if (msg_bool1(ctx_cls, "respondsToSelector:", sel("defaultContextWithExplanation:"))) {
+    ctx = msg1(ctx_cls, "defaultContextWithExplanation:", ns_str("ipabox-recents-removed"));
+  } else if (msg_bool1(ctx_cls, "respondsToSelector:", sel("defaultContext"))) {
+    ctx = msg0(ctx_cls, "defaultContext");
+  } else {
+    void* alloc_ctx = msg0(ctx_cls, "alloc");
+    if (alloc_ctx) {
+      if (msg_bool1(alloc_ctx, "respondsToSelector:", sel("initWithExplanation:"))) {
+        ctx = msg1(alloc_ctx, "initWithExplanation:", ns_str("ipabox-recents-removed"));
+      } else {
+        ctx = msg0(alloc_ctx, "init");
+      }
+      if (ctx) ctx_owned = 1;
+    }
+  }
+  if (!ctx) return false;
+  if (msg_bool1(ctx, "respondsToSelector:", sel("setReportType:"))) {
+    ((void (*)(void*, void*, uint64_t))objc_msgSend)(ctx, sel("setReportType:"), 0ULL);
+  }
+  if (msg_bool1(ctx, "respondsToSelector:", sel("setMaximumTerminationResistance:"))) {
+    ((void (*)(void*, void*, unsigned char))objc_msgSend)(
+        ctx, sel("setMaximumTerminationResistance:"), 40);
+  }
+
+  void* req_alloc = msg0(req_cls, "alloc");
+  void* req = (req_alloc && msg_bool1(req_alloc, "respondsToSelector:", sel("initWithPredicate:context:")))
+                  ? msg2(req_alloc, "initWithPredicate:context:", pred, ctx)
+                  : NULL;
+  if (!req) {
+    if (req_alloc) msg0(req_alloc, "release");
+    if (ctx_owned) msg0(ctx, "release");
+    return false;
+  }
+  if (!msg_bool1(req, "respondsToSelector:", sel("execute:"))) {
+    msg0(req, "release");
+    if (ctx_owned) msg0(ctx, "release");
+    return false;
+  }
+  void* err = NULL;
+  unsigned char ok = ((unsigned char (*)(void*, void*, void**))objc_msgSend)(
+      req, sel("execute:"), &err);
+  log_msg("RBSTerminateRequest(%s) -> ok=%u%s%s", bundle_id, (unsigned)ok,
+          err ? " err=" : "", err ? ns_err_desc(err) : "");
+  msg0(req, "release");
+  if (ctx_owned) msg0(ctx, "release");
+  return ok != 0;
+}
+
+static void terminate_bundle_id(const char* bundle_id) {
+  if (!bundle_id || !bundle_id[0] || is_springboard_bundle(bundle_id)) return;
+  if (access(kHomeReady, DARWIN_F_OK) != 0) {
+    log_msg("terminate %s skipped (home not ready)", bundle_id);
+    return;
+  }
+  void* pool = objc_autoreleasePoolPush();
+  int running = rbs_process_is_running(bundle_id);
+  bool fbs = try_terminate_with_fbs(bundle_id);
+  if (!fbs && running != 0) {
+    (void)try_terminate_with_bks(bundle_id);
+  }
+  if (running == 1) {
+    if (fbs) {
+      for (int i = 0; i < 4; ++i) {
+        usleep(50000);
+        if (rbs_process_is_running(bundle_id) == 0) {
+          running = 0;
+          break;
+        }
+      }
+    }
+    if (running == 1) {
+      (void)try_terminate_with_rbs(bundle_id);
+    }
+  } else if (running == -1) {
+    (void)try_terminate_with_rbs(bundle_id);
+  }
+  objc_autoreleasePoolPop(pool);
+}
+
+static void* load_mcm_framework(void) {
+  static void* handle = NULL;
+  static int tried = 0;
+  if (!tried) {
+    handle = dlopen(
+        "/System/Library/PrivateFrameworks/MobileContainerManager.framework/MobileContainerManager",
+        DARWIN_RTLD_NOW);
+    if (!handle) {
+      log_msg("dlopen MobileContainerManager failed");
+    }
+    tried = 1;
+  }
+  return handle;
+}
+
+static void wait_home_ready(int max_tenths) {
+  for (int i = 0; i < max_tenths && access(kHomeReady, DARWIN_F_OK) != 0; ++i) {
+    usleep(100000);
+  }
+}
+
+static void write_uninstall_result(const char* status, const char* bundle_id, const char* detail) {
+  write_status_file(kUninstallResultPart, kUninstallResultPath, status, bundle_id, detail);
+}
+
+static void (^const kMcmDestroyCompletion)(void*) = ^(void* error) {
+  void* pool = objc_autoreleasePoolPush();
+  g_mcm_ok = (error == NULL) ? 1 : 0;
+  if (error) {
+    const char* desc = ns_err_desc(error);
+    snprintf(g_mcm_err, sizeof g_mcm_err, "%s", desc ? desc : "mcm_error");
+  } else {
+    g_mcm_err[0] = '\0';
+  }
+  objc_autoreleasePoolPop(pool);
+  g_mcm_done = 1;
+  void* sem = g_mcm_sem;
+  if (sem) dispatch_semaphore_signal(sem);
+};
+
+static bool destroy_mcm_container(const char* cls_name, const char* bundle_id) {
+  load_mcm_framework();
+  void* cls = cls_named(cls_name);
+  if (!cls) {
+    log_msg("%s unavailable for %s", cls_name, bundle_id);
+    return false;
+  }
   void* err = NULL;
   unsigned char existed = 0;
   void* c = ((void* (*)(void*, void*, void*, unsigned char, unsigned char*, void**))objc_msgSend)(
       cls, sel("containerWithIdentifier:createIfNecessary:existed:error:"), ns_str(bundle_id), 0,
       &existed, &err);
-  void* url = msg0(c, "url");
-  if (url) {
-    void* fm = msg0(cls_named("NSFileManager"), "defaultManager");
-    msg2(fm, "removeItemAtURL:error:", url, &err);
-    void* ws = msg0(cls_named("LSApplicationWorkspace"), "defaultWorkspace");
-    ((unsigned char (*)(void*, void*, unsigned char, unsigned char, unsigned char))objc_msgSend)(
-        ws, sel("_LSPrivateRebuildApplicationDatabasesForSystemApps:internal:user:"), 1, 0, 0);
-    log_msg("uninstalled %s", bundle_id);
+  if (!c) {
+    return false;
   }
+  void* url = msg0(c, "url");
+  void* path_ns = url ? msg0(url, "path") : NULL;
+  const char* pstr = path_ns ? ns_fs_path(path_ns) : NULL;
+  char path_buf[1024];
+  if (pstr) {
+    snprintf(path_buf, sizeof path_buf, "%s", pstr);
+  } else {
+    path_buf[0] = '\0';
+  }
+
+  if (msg_bool1(c, "respondsToSelector:", sel("destroyContainerWithCompletion:"))) {
+    void* sem = ensure_semaphore(&g_mcm_sem);
+    if (sem) {
+      while (dispatch_semaphore_wait(sem, DARWIN_DISPATCH_TIME_NOW) == 0) {}
+    }
+    g_mcm_done = 0;
+    g_mcm_ok = 0;
+    g_mcm_err[0] = '\0';
+    ((void (*)(void*, void*, void (^)(void*)))objc_msgSend)(
+        c, sel("destroyContainerWithCompletion:"), kMcmDestroyCompletion);
+    if (sem) {
+      dispatch_semaphore_wait(sem, dispatch_time(DARWIN_DISPATCH_TIME_NOW, 5000000000LL));
+    } else {
+      for (int i = 0; i < 100 && !g_mcm_done; ++i) usleep(50000);
+    }
+    log_msg("%s(%s) destroy -> done=%d ok=%d%s%s", cls_name, bundle_id, g_mcm_done, g_mcm_ok,
+            g_mcm_err[0] ? " err=" : "", g_mcm_err[0] ? g_mcm_err : "");
+  }
+
+  if (url && path_buf[0] && access(path_buf, DARWIN_F_OK) == 0) {
+    void* fm = msg0(cls_named("NSFileManager"), "defaultManager");
+    void* rm_err = NULL;
+    unsigned char rm_ok = ((unsigned char (*)(void*, void*, void*, void**))objc_msgSend)(
+        fm, sel("removeItemAtURL:error:"), url, &rm_err);
+    if (!rm_ok && rm_err) {
+      log_msg("%s(%s) fallback remove failed: %s", cls_name, bundle_id, ns_err_desc(rm_err));
+    }
+  }
+  return true;
+}
+
+static bool rebuild_launch_services(const char* reason, unsigned char include_system,
+                                    unsigned char include_user) {
+  void* ws = msg0(cls_named("LSApplicationWorkspace"), "defaultWorkspace");
+  if (!ws) {
+    log_msg("LSApplicationWorkspace unavailable (%s)", reason ? reason : "");
+    return false;
+  }
+  __sync_add_and_fetch(&g_ls_rebuilding, 1);
+  int64_t t0 = monotonic_ms();
+  unsigned char ok = ((unsigned char (*)(void*, void*, unsigned char, unsigned char, unsigned char))
+                          objc_msgSend)(
+      ws, sel("_LSPrivateRebuildApplicationDatabasesForSystemApps:internal:user:"), include_system,
+      0, include_user);
+  log_msg("rebuilt LaunchServices (%s, system=%u, user=%u) -> ok=%u in %ld ms", reason ? reason : "",
+          (unsigned)include_system, (unsigned)include_user, (unsigned)ok,
+          (long)(monotonic_ms() - t0));
+  __sync_sub_and_fetch(&g_ls_rebuilding, 1);
+  return ok != 0;
+}
+
+static void uninstall_bundle_id(const char* bundle_id) {
+  void* pool = objc_autoreleasePoolPush();
+  wait_home_ready(300);
+  (void)destroy_mcm_container("MCMAppContainer", bundle_id);
+  (void)destroy_mcm_container("MCMAppDataContainer", bundle_id);
+  wait_for_launch_idle(10000);
+
+  void* ws = msg0(cls_named("LSApplicationWorkspace"), "defaultWorkspace");
+  bool still_installed = false;
+  if (!is_apple_bundle_id(bundle_id)) {
+    bool ok = rebuild_launch_services(bundle_id, 0, 1);
+    still_installed = ws && msg_bool1(ws, "applicationIsInstalled:", ns_str(bundle_id));
+    if (!ok || still_installed) {
+      (void)rebuild_launch_services(bundle_id, 1, 1);
+      still_installed = ws && msg_bool1(ws, "applicationIsInstalled:", ns_str(bundle_id));
+    }
+  } else {
+    (void)rebuild_launch_services(bundle_id, 1, 1);
+    still_installed = ws && msg_bool1(ws, "applicationIsInstalled:", ns_str(bundle_id));
+  }
+  if (still_installed) {
+    (void)rebuild_launch_services(bundle_id, 1, 0);
+    still_installed = ws && msg_bool1(ws, "applicationIsInstalled:", ns_str(bundle_id));
+  }
+  log_msg("uninstall %s: still_installed=%d", bundle_id, still_installed ? 1 : 0);
+  write_uninstall_result(still_installed ? "FAIL" : "OK", bundle_id,
+                         still_installed ? "still_registered" : "ok");
+  objc_autoreleasePoolPop(pool);
+}
+
+static void* uninstall_queue(void) {
+  if (!g_uninstall_queue) {
+    void* q = dispatch_queue_create("dev.ipabox.uninstall", NULL);
+    if (q && !__sync_bool_compare_and_swap(&g_uninstall_queue, NULL, q)) {
+      // Another thread initialized g_uninstall_queue first.
+    }
+  }
+  return g_uninstall_queue;
+}
+
+static void uninstall_req_work(void* ctx) {
+  struct uninstall_req* req = (struct uninstall_req*)ctx;
+  if (!req) return;
+  int is_rebuild = req->is_rebuild;
+  char bid[256];
+  snprintf(bid, sizeof bid, "%s", req->bid);
+  free(req);
+  if (!bid[0]) return;
+  if (is_rebuild) {
+    void* pool = objc_autoreleasePoolPush();
+    wait_home_ready(300);
+    wait_for_launch_idle(15000);
+    bool ok = false;
+    if (strcmp(bid, "full") == 0) {
+      ok = rebuild_launch_services(bid, 1, 1);
+    } else {
+      ok = rebuild_launch_services(bid, 0, 1);
+      if (!ok) ok = rebuild_launch_services(bid, 1, 1);
+    }
+    log_msg("rebuild_ls(%s) -> %d", bid, ok ? 1 : 0);
+    write_uninstall_result(ok ? "OK" : "FAIL", bid, ok ? "rebuilt" : "rebuild_failed");
+    objc_autoreleasePoolPop(pool);
+  } else {
+    uninstall_bundle_id(bid);
+  }
+}
+
+static void pending_uninstalls_work(void* ctx) {
+  (void)ctx;
+  if (access(kPendingUninstallsPath, DARWIN_F_OK) != 0 &&
+      access(kPendingUninstallsWork, DARWIN_F_OK) != 0) {
+    return;
+  }
+  wait_home_ready(600);
+  void* pool = objc_autoreleasePoolPush();
+  static char verify_bids[32][256];
+  for (int pass = 0; pass < 3; ++pass) {
+    if (access(kPendingUninstallsWork, DARWIN_F_OK) != 0) {
+      if (access(kPendingUninstallsPath, DARWIN_F_OK) != 0) break;
+      if (rename(kPendingUninstallsPath, kPendingUninstallsWork) != 0) break;
+    }
+    int fd = open(kPendingUninstallsWork, DARWIN_O_RDONLY | DARWIN_O_CLOEXEC);
+    char buf[8192];
+    size_t used = 0;
+    if (fd >= 0) {
+      while (used + 1 < sizeof buf) {
+        long nr = read(fd, buf + used, sizeof buf - 1 - used);
+        if (nr <= 0) break;
+        used += (size_t)nr;
+      }
+      close(fd);
+    }
+    buf[used] = '\0';
+    unlink(kPendingUninstallsWork);
+
+    bool need_rebuild = false;
+    bool need_system = false;
+    int verify_count = 0;
+    size_t pos = 0;
+    while (pos < used) {
+      while (pos < used &&
+             (buf[pos] == '\n' || buf[pos] == '\r' || buf[pos] == ' ' || buf[pos] == '\t')) {
+        ++pos;
+      }
+      if (pos >= used) break;
+      size_t start = pos;
+      while (pos < used && buf[pos] != '\n' && buf[pos] != '\r') {
+        ++pos;
+      }
+      size_t end = pos;
+      while (end > start && (buf[end - 1] == ' ' || buf[end - 1] == '\t')) {
+        --end;
+      }
+      if (end > start) {
+        char line[256];
+        size_t len = end - start;
+        if (len >= sizeof line) len = sizeof line - 1;
+        memcpy(line, buf + start, len);
+        line[len] = '\0';
+        need_rebuild = true;
+        if (strcmp(line, "__REBUILD__") != 0) {
+          if (is_apple_bundle_id(line)) need_system = true;
+          if (verify_count < 32) {
+            snprintf(verify_bids[verify_count++], sizeof verify_bids[0], "%s", line);
+          }
+          (void)destroy_mcm_container("MCMAppContainer", line);
+          (void)destroy_mcm_container("MCMAppDataContainer", line);
+          log_msg("processed queued offline uninstall: %s", line);
+        } else {
+          log_msg("processed queued LaunchServices rebuild");
+        }
+      }
+    }
+    if (need_rebuild) {
+      wait_boot_launch_grace_window();
+      if (need_system) {
+        (void)rebuild_launch_services("pending_uninstalls", 1, 1);
+      } else {
+        bool ok = rebuild_launch_services("pending_uninstalls", 0, 1);
+        bool need_fallback = !ok;
+        if (!need_fallback && verify_count > 0) {
+          void* ws = msg0(cls_named("LSApplicationWorkspace"), "defaultWorkspace");
+          for (int i = 0; i < verify_count; ++i) {
+            if (ws && msg_bool1(ws, "applicationIsInstalled:", ns_str(verify_bids[i]))) {
+              log_msg("user-only rebuild left %s registered; running full rebuild", verify_bids[i]);
+              need_fallback = true;
+              break;
+            }
+          }
+        }
+        if (need_fallback) {
+          (void)rebuild_launch_services("pending_uninstalls_full", 1, 1);
+        }
+      }
+    }
+  }
+  objc_autoreleasePoolPop(pool);
+}
+
+static void schedule_pending_uninstalls(void) {
+  void* q = uninstall_queue();
+  if (q) dispatch_async_f(q, NULL, pending_uninstalls_work);
 }
 
 static bool parse_control_text(const char* raw, char* verb_out, size_t verb_cap,
@@ -972,11 +1474,26 @@ static void scan_control(void) {
       char verb[32];
       char bid[256];
       if (parse_control_text(text, verb, sizeof verb, bid, sizeof bid)) {
-        if (strcmp(verb, "uninstall") == 0) {
-          uninstall_bundle_id(bid);
+        if (strcmp(verb, "uninstall") == 0 || strcmp(verb, "rebuild_ls") == 0) {
+          struct uninstall_req* req = (struct uninstall_req*)malloc(sizeof *req);
+          if (req) {
+            req->is_rebuild = (strcmp(verb, "rebuild_ls") == 0) ? 1 : 0;
+            snprintf(req->bid, sizeof req->bid, "%s", bid);
+            void* uq = uninstall_queue();
+            if (uq) {
+              dispatch_async_f(uq, req, uninstall_req_work);
+            } else {
+              uninstall_req_work(req);
+            }
+          }
         } else if (strcmp(verb, "launch") == 0) {
           if (pending_launch[0] != '\0') skipped_launches++;
           snprintf(pending_launch, sizeof pending_launch, "%s", bid);
+        } else if (strcmp(verb, "terminate") == 0) {
+          if (pending_launch[0] != '\0' && strcmp(pending_launch, bid) == 0) {
+            pending_launch[0] = '\0';
+          }
+          terminate_bundle_id(bid);
         } else if (strcmp(verb, "orient_lock") == 0) {
           void* q = orientation_lock_queue();
           if (q) {
@@ -1042,6 +1559,7 @@ int main(int argc, char** argv) {
   log_msg("starting guest control daemon");
 
   schedule_photo_inbox_scan();
+  schedule_pending_uninstalls();
   control_watcher_work(NULL);
   objc_autoreleasePoolPop(pool);
   return 0;

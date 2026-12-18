@@ -64,6 +64,8 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -372,11 +374,11 @@ private fun readSetupDownloadProgress(c: Context): SetupDownloadProgress? {
 
     if (DownloadService.installing() || local) {
         val inst = FirmwareInstall.status
-        val total = FirmwareInstall.total().toFloat().coerceAtLeast(1f)
+        val total = FirmwareInstall.total(c).toFloat().coerceAtLeast(1f)
         val fraction = (inst.done.toFloat() / total).coerceIn(0f, 1f)
         val pct = (fraction * 100f).toInt()
         val detail = if (inst.rate > 0.0) {
-            c.getString(R.string.time_left, Setup.duration(c, ((FirmwareInstall.total() - inst.done) / inst.rate).toLong()))
+            c.getString(R.string.time_left, Setup.duration(c, ((FirmwareInstall.total(c) - inst.done) / inst.rate).toLong()))
         } else {
             c.getString(R.string.install_keep_open)
         }
@@ -390,8 +392,9 @@ private fun readSetupDownloadProgress(c: Context): SetupDownloadProgress? {
     }
 
     val dl = FirmwareDownload.status
-    val totalStr = Setup.bytes(FirmwareDownload.TOTAL)
-    val fraction = (dl.done.toFloat() / FirmwareDownload.TOTAL.toFloat()).coerceIn(0f, 1f)
+    val dlTotal = FirmwareDownload.total(c)
+    val totalStr = Setup.bytes(dlTotal)
+    val fraction = (dl.done.toFloat() / dlTotal.toFloat()).coerceIn(0f, 1f)
     val pct = String.format(Locale.ROOT, "%.1f%%", fraction * 100f)
     val headline = "${c.getString(R.string.firmware_progress, Setup.bytes(dl.done), totalStr)} · $pct"
     val detail = when (dl.phase) {
@@ -402,7 +405,7 @@ private fun readSetupDownloadProgress(c: Context): SetupDownloadProgress? {
             c.getString(
                 R.string.firmware_speed,
                 Setup.bytes(dl.speed.toLong()),
-                Setup.duration(c, ((FirmwareDownload.TOTAL - dl.done) / dl.speed).toLong()),
+                Setup.duration(c, ((dlTotal - dl.done) / dl.speed).toLong()),
             )
         } else ""
         else -> ""
@@ -539,8 +542,8 @@ private fun LauncherScreen(
     val hasAwaitingRegistration = activeInstalls.any { it.phase == InstallPhase.INSTALLING }
     LaunchedEffect(hasAwaitingRegistration) {
         if (!hasAwaitingRegistration) return@LaunchedEffect
-        val inboxDir = File(Kernel.home(appContext), "root/private/var/mobile/Media/iDroidInbox")
         while (isActive) {
+            val inboxDir = File(Kernel.home(appContext), "root/private/var/mobile/Media/iDroidInbox")
             val awaiting = InstallProgressStore.installs.filter { it.phase == InstallPhase.INSTALLING }
             if (awaiting.isEmpty()) break
             var anyCompleted = false
@@ -829,14 +832,23 @@ private fun LauncherScreen(
     }
 
     val showBottomBar = !(selectedTab == MainTab.SETTINGS && settingsPage != SettingsActivity.Page.MAIN)
+    val pagerState = rememberPagerState(
+        initialPage = selectedTab.ordinal,
+        pageCount = { MainTab.entries.size },
+    )
+    var visitedTabs by remember { mutableStateOf(setOf(selectedTab)) }
 
     LaunchedEffect(selectedTab) {
+        visitedTabs = visitedTabs + selectedTab
         if (selectedTab != MainTab.APPS && searchActive) {
             searchActive = false
             searchQuery = ""
         }
         if (selectedTab == MainTab.APPS) {
             onTriggerRefresh()
+        }
+        if (pagerState.currentPage != selectedTab.ordinal) {
+            pagerState.scrollToPage(selectedTab.ordinal)
         }
     }
 
@@ -859,8 +871,9 @@ private fun LauncherScreen(
                         NavigationBarItem(
                             selected = selectedTab == tab,
                             onClick = {
+                                val wasFromReturnTab = settingsReturnTab != null
                                 settingsReturnTab = null
-                                if (tab == MainTab.SETTINGS) {
+                                if (tab == MainTab.SETTINGS && (selectedTab == MainTab.SETTINGS || wasFromReturnTab)) {
                                     settingsPage = SettingsActivity.Page.MAIN
                                     settingsTextAsset = null
                                 }
@@ -890,7 +903,15 @@ private fun LauncherScreen(
                 .fillMaxSize()
                 .padding(bottom = outerPadding.calculateBottomPadding()),
         ) {
-            when (selectedTab) {
+            HorizontalPager(
+                state = pagerState,
+                userScrollEnabled = false,
+                beyondViewportPageCount = MainTab.entries.size - 1,
+                modifier = Modifier.fillMaxSize(),
+            ) { pageIndex ->
+                val pageTab = MainTab.entries[pageIndex]
+                if (pageTab !in visitedTabs) return@HorizontalPager
+                when (pageTab) {
                 MainTab.APPS -> {
                     Scaffold(
                         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -1318,7 +1339,11 @@ private fun LauncherScreen(
                     }
                 }
                 MainTab.STORE -> {
-                    RepoStoreScreen(onBack = null, embedded = true)
+                    RepoStoreScreen(
+                        onBack = null,
+                        embedded = true,
+                        isActiveTab = selectedTab == MainTab.STORE,
+                    )
                 }
                 MainTab.TOOLBOX -> {
                     ToolboxTab(
@@ -1337,6 +1362,7 @@ private fun LauncherScreen(
                             selectedTab = MainTab.SETTINGS
                         },
                         onRestartContainer = restartContainerAction,
+                        isActiveTab = selectedTab == MainTab.TOOLBOX,
                     )
                 }
                 MainTab.SETTINGS -> {
@@ -1345,6 +1371,7 @@ private fun LauncherScreen(
                         textAsset = settingsTextAsset,
                         version = version,
                         embedded = true,
+                        isActiveTab = selectedTab == MainTab.SETTINGS,
                         onNavigate = { page, asset ->
                             if (page == SettingsActivity.Page.MAIN && settingsReturnTab != null) {
                                 val returnTab = settingsReturnTab!!
@@ -1366,6 +1393,7 @@ private fun LauncherScreen(
                         onSettingsChanged = onTriggerRefresh,
                     )
                 }
+            }
             }
         }
     }

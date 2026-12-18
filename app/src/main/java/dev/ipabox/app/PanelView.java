@@ -4,11 +4,13 @@ package dev.ipabox.app;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.os.Build;
@@ -17,13 +19,17 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import android.view.Choreographer;
 import android.view.Display;
+import android.view.DisplayCutout;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.VelocityTracker;
+import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 
 import java.lang.ref.WeakReference;
@@ -94,6 +100,34 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     };
     private final Paint bitmapPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    /**
+     * Cosmetic top-cutout overlay (CutoutView) above the iPhone panel, aligned with the Android
+     * camera cutout when present (#3345, #3403, #3404, #3405).
+     */
+    private static final float ISLAND_WIDTH_FRAC = 0.32f, ISLAND_HEIGHT_FRAC = 0.094f, ISLAND_MARGIN_FRAC = 0.03f;
+    private static final float NOTCH_WIDTH_FRAC = 0.415f, NOTCH_HEIGHT_FRAC = 0.086f, NOTCH_CORNER = 0.4f;
+    private final SharedPreferences cutoutPrefs;
+    private final SharedPreferences.OnSharedPreferenceChangeListener cutoutChanged = (prefs, key) -> {
+        if (key == null || ContainerSettings.KEY_CUTOUT_STYLE.equals(key)) refreshCutoutStyle();
+    };
+    private volatile int cutout;
+    private volatile int cutoutQuadrant;
+    private volatile float[] cachedHole;
+    private final RectF islandPill = new RectF();
+    private final Paint islandPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private CutoutView cutoutView;
+    private final Runnable attachCutout = () -> {
+        ViewGroup parent = getParent() instanceof ViewGroup ? (ViewGroup) getParent() : null;
+        if (cutoutView == null || parent == null || cutoutView.getParent() != null || !isAttachedToWindow()) return;
+        parent.addView(cutoutView, parent.indexOfChild(this) + 1,
+                new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        cutoutView.setVisibility(cutout == ContainerSettings.CUTOUT_OFF ? INVISIBLE : VISIBLE);
+        cutoutView.invalidate();
+    };
+    private final Runnable detachCutout = () -> {
+        if (cutoutView == null || isAttachedToWindow() || !(cutoutView.getParent() instanceof ViewGroup)) return;
+        ((ViewGroup) cutoutView.getParent()).removeView(cutoutView);
+    };
     private final int[] pointerOfFinger = new int[MAX_FINGERS];
     private int stylusPointerId = -1;
     private float stylusX, stylusY;
@@ -140,6 +174,16 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         getHolder().addCallback(this);
         textPaint.setColor(Color.LTGRAY);
         textPaint.setTextAlign(Paint.Align.CENTER);
+        islandPaint.setColor(Color.BLACK);
+        if (ContainerDevice.current(context).isPhone()) {
+            cutoutPrefs = ContainerSettings.prefs(context);
+            cutout = ContainerSettings.getCutoutStyle(context);
+            cutoutView = new CutoutView(context);
+        } else {
+            cutoutPrefs = null;
+            cutout = ContainerSettings.CUTOUT_OFF;
+            cutoutView = null;
+        }
         java.util.Arrays.fill(pointerOfFinger, -1);
     }
 
@@ -316,11 +360,28 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
+        if (cutoutPrefs != null) {
+            cutoutPrefs.registerOnSharedPreferenceChangeListener(cutoutChanged);
+            cutout = ContainerSettings.getCutoutStyle(getContext());
+            post(attachCutout);
+        }
         int hz = requestedHz;
         if (hz > 0) {
             DisplayLink.frameRate(this, hz);
             post(() -> applyDisplayMode(hz));
         }
+    }
+
+    @Override
+    public WindowInsets onApplyWindowInsets(WindowInsets insets) {
+        WindowInsets res = super.onApplyWindowInsets(insets);
+        if (cutoutView != null) {
+            post(() -> {
+                int w = getWidth(), h = getHeight();
+                if (w > 0 && h > 0) layoutScreen(w, h);
+            });
+        }
+        return res;
     }
 
     @Override
@@ -382,6 +443,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     }
 
     private static float phoneAspect(Context context) {
+        ContainerDevice dev = ContainerDevice.current(context);
+        if (dev.isPad()) return dev.aspect;
         try {
             PhoneDisplay display = Kernel.phoneDisplay(context);
             if (display != null) return (float) display.width / display.height;
@@ -414,13 +477,19 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 aspect = (float) fw / fh;
             } else {
                 hostSize = 0;
-                try {
-                    PhoneDisplay display = Kernel.phoneDisplay(getContext());
-                    if (display != null) {
-                        panelWidth = display.width;
-                        panelHeight = display.height;
-                    }
-                } catch (IllegalArgumentException ignored) { }
+                ContainerDevice dev = ContainerDevice.current(getContext());
+                if (dev.isPad()) {
+                    panelWidth = dev.defaultWidth;
+                    panelHeight = dev.defaultHeight;
+                } else {
+                    try {
+                        PhoneDisplay display = Kernel.phoneDisplay(getContext());
+                        if (display != null) {
+                            panelWidth = display.width;
+                            panelHeight = display.height;
+                        }
+                    } catch (IllegalArgumentException ignored) { }
+                }
             }
         }
         int frameWidth = rotated ? panelHeight : panelWidth;
@@ -432,12 +501,15 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 && frameWidth <= width && frameHeight <= height;
         float hostAspect = (float) width / height;
         float ratio = Math.max(hostAspect / displayAspect, displayAspect / hostAspect);
+        float[] hole = cutoutView != null ? punchHole() : null;
         if (!nativeSize && ratio <= MAX_FILL_STRETCH_RATIO) {
             synchronized (lock) {
                 nativeSizeLayout = false;
                 screen.set(0f, 0f, width, height);
+                updateCutoutLocked(width, height, 0f, 0f, width, height, q, hole);
             }
             placeLayer();
+            if (cutoutView != null) cutoutView.postInvalidate();
             return;
         }
         float w, h;
@@ -468,8 +540,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             }
             nativeSizeLayout = nativeSize;
             screen.set(l, t, r, b);
+            updateCutoutLocked(width, height, left, top, w, h, q, hole);
         }
         placeLayer();
+        if (cutoutView != null) cutoutView.postInvalidate();
     }
 
     private void placeLayer() {
@@ -698,9 +772,123 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     @Override
     protected void onDetachedFromWindow() {
+        if (cutoutPrefs != null) {
+            cutoutPrefs.unregisterOnSharedPreferenceChangeListener(cutoutChanged);
+            removeCallbacks(attachCutout);
+            post(detachCutout);
+        }
         endFling();
         removeCallbacks(idleDisplayMode);
         super.onDetachedFromWindow();
+    }
+
+    private void refreshCutoutStyle() {
+        int style = ContainerSettings.getCutoutStyle(getContext());
+        if (style == cutout) return;
+        cutout = style;
+        post(() -> {
+            if (cutoutView != null) {
+                cutoutView.setVisibility(style == ContainerSettings.CUTOUT_OFF ? INVISIBLE : VISIBLE);
+            }
+            syncRotation();
+        });
+    }
+
+    private float[] punchHole() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            float[] found = findPunchHole(cutout == ContainerSettings.CUTOUT_ISLAND);
+            cachedHole = found;
+            return found;
+        }
+        return cachedHole;
+    }
+
+    private float[] findPunchHole(boolean preferPath) {
+        if (Build.VERSION.SDK_INT < 28) return null;
+        WindowInsets insets = getRootWindowInsets();
+        DisplayCutout dc = insets != null ? insets.getDisplayCutout() : null;
+        if (dc == null) return null;
+        int windowH = getRootView().getHeight(), windowW = getRootView().getWidth();
+        if (windowH <= 0 || windowW <= 0) return null;
+        int[] at = new int[2];
+        getLocationInWindow(at);
+        float[] fromBounds = null;
+        for (Rect r : dc.getBoundingRects()) {
+            if (!cutoutOnEdge(r.centerX(), r.centerY(), windowW, windowH)) continue;
+            fromBounds = new float[] {r.centerX() - at[0], r.centerY() - at[1], r.width(), r.height()};
+            break;
+        }
+        if (!preferPath || Build.VERSION.SDK_INT < 31) return fromBounds;
+        Path path = dc.getCutoutPath();
+        if (path == null || path.isEmpty()) return fromBounds;
+        RectF pb = new RectF();
+        path.computeBounds(pb, true);
+        if (pb.isEmpty() || !cutoutOnEdge(pb.centerX(), pb.centerY(), windowW, windowH)) return fromBounds;
+        float[] fromPath = new float[] {pb.centerX() - at[0], pb.centerY() - at[1], pb.width(), pb.height()};
+        if (fromBounds == null) return fromPath;
+        float skew = (float) Math.hypot(fromPath[0] - fromBounds[0], fromPath[1] - fromBounds[1]);
+        float holeSize = Math.max(1f, Math.min(fromPath[2], fromPath[3]));
+        return skew > holeSize * 0.25f ? fromPath : fromBounds;
+    }
+
+    private static boolean cutoutOnEdge(float cx, float cy, int windowW, int windowH) {
+        boolean inTop = cy < windowH / 8f;
+        boolean inBottom = cy > windowH * 7 / 8f;
+        boolean inSide = cx < windowW / 8f || cx > windowW * 7 / 8f;
+        return inTop || inBottom || inSide;
+    }
+
+    private void updateCutoutLocked(int width, int height, float left, float top, float w, float h, int q, float[] hole) {
+        islandPill.setEmpty();
+        if (cutoutView == null || cutout == ContainerSettings.CUTOUT_OFF || w <= 0f || h <= 0f) return;
+        boolean notch = cutout == ContainerSettings.CUTOUT_NOTCH;
+        float bottom = top + h;
+        if ((q & 1) == 0) {
+            float pw = w * (notch ? NOTCH_WIDTH_FRAC : ISLAND_WIDTH_FRAC);
+            float ph = w * (notch ? NOTCH_HEIGHT_FRAC : ISLAND_HEIGHT_FRAC);
+            boolean topEdge = hole != null && hole[1] - hole[3] / 2f < top + h * 0.25f && hole[1] + hole[3] / 2f > top;
+            boolean bottomEdge = hole != null && hole[1] + hole[3] / 2f > bottom - h * 0.25f && hole[1] - hole[3] / 2f < bottom;
+            boolean overlapsX = hole != null && hole[0] + hole[2] / 2f > left && hole[0] - hole[2] / 2f < left + w;
+            boolean useHole = (q == 2 ? bottomEdge : topEdge) && overlapsX;
+            float cx = useHole ? hole[0] : left + w / 2f;
+            float pillLeft = Math.max(left, Math.min(left + w - pw, cx - pw / 2f));
+            if (q == 2) {
+                float pillBottom = bottom - w * ISLAND_MARGIN_FRAC;
+                if (!notch && useHole) {
+                    pillBottom = Math.min(bottom - w * ISLAND_MARGIN_FRAC, Math.max(top + ph, hole[1] + ph / 2f));
+                }
+                islandPill.set(pillLeft, notch ? bottom - ph : pillBottom - ph, pillLeft + pw, notch ? bottom : pillBottom);
+            } else {
+                float pillTop = top + w * ISLAND_MARGIN_FRAC;
+                if (!notch && useHole) {
+                    pillTop = Math.min(top + h - ph, Math.max(top + w * ISLAND_MARGIN_FRAC, hole[1] - ph / 2f));
+                }
+                islandPill.set(pillLeft, notch ? top : pillTop, pillLeft + pw, (notch ? top : pillTop) + ph);
+            }
+        } else {
+            if (notch) {
+                float pw = h * NOTCH_HEIGHT_FRAC, ph = h * NOTCH_WIDTH_FRAC;
+                float sideX = q == 1 ? left : left + w - pw;
+                float cy = hole != null ? hole[1] : top + h / 2f;
+                cy = Math.max(top + ph / 2f, Math.min(top + h - ph / 2f, cy));
+                islandPill.set(sideX, cy - ph / 2f, sideX + pw, cy + ph / 2f);
+            } else {
+                float pw = h * ISLAND_HEIGHT_FRAC, ph = h * ISLAND_WIDTH_FRAC;
+                float sideX = q == 1 ? left + h * ISLAND_MARGIN_FRAC : left + w - h * ISLAND_MARGIN_FRAC - pw;
+                float cy = hole != null ? hole[1] : top + h / 2f;
+                cy = Math.max(top + ph / 2f, Math.min(top + h - ph / 2f, cy));
+                islandPill.set(sideX, cy - ph / 2f, sideX + pw, cy + ph / 2f);
+            }
+        }
+        cutoutQuadrant = q;
+        if (!islandPill.isEmpty()) {
+            float visLeft = Math.max(0f, left), visTop = Math.max(0f, top);
+            float visRight = Math.min(width, left + w), visBottom = Math.min(height, top + h);
+            if (islandPill.left < visLeft) islandPill.offset(visLeft - islandPill.left, 0f);
+            if (islandPill.top < visTop) islandPill.offset(0f, visTop - islandPill.top);
+            if (islandPill.right > visRight) islandPill.offset(visRight - islandPill.right, 0f);
+            if (islandPill.bottom > visBottom) islandPill.offset(0f, visBottom - islandPill.bottom);
+        }
     }
 
     @Override
@@ -1387,5 +1575,46 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 break;
         }
         return true;
+    }
+
+    private final class CutoutView extends View {
+        private final RectF pill = new RectF();
+
+        CutoutView(Context context) {
+            super(context);
+            setClickable(false);
+            setFocusable(false);
+            setVisibility(INVISIBLE);
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            int style;
+            int q;
+            synchronized (lock) {
+                if (islandPill.isEmpty()) return;
+                pill.set(islandPill);
+                style = cutout;
+                q = cutoutQuadrant;
+            }
+            if (style == ContainerSettings.CUTOUT_OFF) return;
+            c.translate(PanelView.this.getLeft() - getLeft(), PanelView.this.getTop() - getTop());
+            if (style == ContainerSettings.CUTOUT_NOTCH) {
+                boolean landscape = (q & 1) != 0;
+                float r = (landscape ? pill.width() : pill.height()) * NOTCH_CORNER;
+                c.drawRoundRect(pill, r, r, islandPaint);
+                if (landscape) {
+                    if (q == 1) c.drawRect(pill.left, pill.top, pill.left + r, pill.bottom, islandPaint);
+                    else c.drawRect(pill.right - r, pill.top, pill.right, pill.bottom, islandPaint);
+                } else if (q == 2) {
+                    c.drawRect(pill.left, pill.bottom - r, pill.right, pill.bottom, islandPaint);
+                } else {
+                    c.drawRect(pill.left, pill.top, pill.right, pill.top + r, islandPaint);
+                }
+            } else {
+                float r = Math.min(pill.width(), pill.height()) / 2f;
+                c.drawRoundRect(pill, r, r, islandPaint);
+            }
+        }
     }
 }
