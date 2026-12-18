@@ -5,6 +5,8 @@ package dev.ipabox.app;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.os.Bundle;
+import android.view.MotionEvent;
+import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -441,12 +443,30 @@ private fun MockLocationScreen(onBack: () -> Unit) {
                         AndroidView(
                             factory = { ctx ->
                                 WebView(ctx).apply {
+                                    layoutParams = ViewGroup.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                    )
+                                    setBackgroundColor(android.graphics.Color.parseColor("#1c232d"))
                                     settings.javaScriptEnabled = true
                                     settings.domStorageEnabled = true
+                                    settings.loadsImagesAutomatically = true
+                                    settings.blockNetworkImage = false
+                                    settings.setSupportZoom(false)
+                                    settings.builtInZoomControls = false
+                                    settings.displayZoomControls = false
                                     settings.cacheMode = WebSettings.LOAD_DEFAULT
                                     settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                     setOnTouchListener { v, event ->
-                                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                                        when (event.actionMasked) {
+                                            MotionEvent.ACTION_DOWN,
+                                            MotionEvent.ACTION_POINTER_DOWN,
+                                            MotionEvent.ACTION_MOVE,
+                                            -> v.parent?.requestDisallowInterceptTouchEvent(true)
+                                            MotionEvent.ACTION_UP,
+                                            MotionEvent.ACTION_CANCEL,
+                                            -> v.parent?.requestDisallowInterceptTouchEvent(false)
+                                        }
                                         false
                                     }
                                     addJavascriptInterface(
@@ -474,6 +494,14 @@ private fun MockLocationScreen(onBack: () -> Unit) {
                                     )
                                     webViewRef = this
                                 }
+                            },
+                            onRelease = { view ->
+                                if (webViewRef === view) {
+                                    webViewRef = null
+                                }
+                                mapReady = false
+                                view.stopLoading()
+                                view.destroy()
                             },
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -780,7 +808,7 @@ private fun buildSlippyMapHtml(initLat: Double, initLng: Double, initLayer: Int)
 <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no"/>
 <style>
   html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#1c232d; touch-action:none; font-family:sans-serif; }
-  #map { position:relative; width:100%; height:100%; overflow:hidden;
+  #map { position:fixed; inset:0; width:100%; height:100%; overflow:hidden;
     background-image: linear-gradient(rgba(255,255,255,0.06) 1px, transparent 1px),
                       linear-gradient(90deg, rgba(255,255,255,0.06) 1px, transparent 1px);
     background-size: 32px 32px;
@@ -891,27 +919,34 @@ function tileUrl(tx, ty, z) {
 
 function render() {
   const W = mapEl.clientWidth || 360, H = mapEl.clientHeight || 290;
+  const tileZoom = Math.max(3, Math.min(18, Math.floor(zoom)));
+  const scale = Math.pow(2, zoom - tileZoom);
   const [cLat, cLng] = dispCoord();
-  const [cx, cy] = latLngToWorld(cLat, cLng, zoom);
-  const left = cx - W / 2, top = cy - H / 2;
-  const maxT = Math.pow(2, zoom);
-  const x0 = Math.floor(left / 256), x1 = Math.floor((left + W) / 256);
-  const y0 = Math.max(0, Math.floor(top / 256)), y1 = Math.min(maxT - 1, Math.floor((top + H) / 256));
+  const [cx, cy] = latLngToWorld(cLat, cLng, tileZoom);
+  const left = cx - W / (2 * scale), top = cy - H / (2 * scale);
+  const originX = Math.floor(left), originY = Math.floor(top);
+  const subX = left - originX, subY = top - originY;
+  tilesEl.style.transformOrigin = '0 0';
+  tilesEl.style.transform = 'translate3d(' + (-subX * scale) + 'px,' + (-subY * scale) + 'px,0) scale(' + scale + ')';
+  const maxT = Math.pow(2, tileZoom);
+  const x0 = Math.floor(left / 256), x1 = Math.floor((left + W / scale) / 256);
+  const y0 = Math.max(0, Math.floor(top / 256)), y1 = Math.min(maxT - 1, Math.floor((top + H / scale) / 256));
   tilesEl.innerHTML = '';
   for (let ty = y0; ty <= y1; ty++) {
     for (let tx = x0; tx <= x1; tx++) {
       const wx = ((tx % maxT) + maxT) % maxT;
-      const key = layer + '/' + zoom + '/' + wx + '/' + ty;
+      const key = layer + '/' + tileZoom + '/' + wx + '/' + ty;
       let img = imgCache.get(key);
       if (!img) {
         img = document.createElement('img');
         img.className = 'tile';
-        img.src = tileUrl(wx, ty, zoom);
-        if (imgCache.size > 160) imgCache.clear();
+        img.referrerPolicy = 'no-referrer';
+        img.src = tileUrl(wx, ty, tileZoom);
+        if (imgCache.size > 240) imgCache.clear();
         imgCache.set(key, img);
       }
-      img.style.left = Math.round(tx * 256 - left) + 'px';
-      img.style.top = Math.round(ty * 256 - top) + 'px';
+      img.style.left = (tx * 256 - originX) + 'px';
+      img.style.top = (ty * 256 - originY) + 'px';
       tilesEl.appendChild(img);
     }
   }
@@ -927,11 +962,19 @@ window.setLayer = function(l) {
   layer = l; render();
 };
 window.zoomBy = function(d) {
-  zoom = Math.max(3, Math.min(18, zoom + d));
+  zoom = Math.max(3, Math.min(18, Math.round(zoom) + d));
   render();
 };
 
-let dragging = false, moved = 0, sx = 0, sy = 0, startCx = 0, startCy = 0;
+const pointers = new Map();
+let dragging = false, pinching = false, suppressTap = false, moved = 0, sx = 0, sy = 0, startCx = 0, startCy = 0;
+let pinchStartDist = 1, pinchStartZoom = zoom, pinchAnchorLat = wgsLat, pinchAnchorLng = wgsLng;
+
+function notifyPicked() {
+  if (window.AndroidBridge && window.AndroidBridge.onMapPicked) {
+    window.AndroidBridge.onMapPicked(wgsLat, wgsLng);
+  }
+}
 function down(x, y) {
   dragging = true; moved = 0; sx = x; sy = y;
   const [cLat, cLng] = dispCoord();
@@ -948,7 +991,7 @@ function move(x, y) {
 function up(x, y) {
   if (!dragging) return;
   dragging = false;
-  if (moved < 8) {
+  if (!suppressTap && moved < 8) {
     const W = mapEl.clientWidth || 360, H = mapEl.clientHeight || 290;
     const [cLat, cLng] = dispCoord();
     const [cx, cy] = latLngToWorld(cLat, cLng, zoom);
@@ -959,16 +1002,78 @@ function up(x, y) {
     setFromDisp(dLat, dLng);
     render();
   }
-  if (window.AndroidBridge && window.AndroidBridge.onMapPicked) {
-    window.AndroidBridge.onMapPicked(wgsLat, wgsLng);
-  }
+  notifyPicked();
 }
 
-mapEl.addEventListener('pointerdown', e => { if (!e.target.classList.contains('zbtn')) { down(e.clientX, e.clientY); } });
-window.addEventListener('pointermove', e => move(e.clientX, e.clientY));
-window.addEventListener('pointerup', e => up(e.clientX, e.clientY));
-window.addEventListener('pointercancel', () => { dragging = false; });
+mapEl.addEventListener('pointerdown', e => {
+  if (e.target.classList && e.target.classList.contains('zbtn')) return;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  try { mapEl.setPointerCapture(e.pointerId); } catch (_) {}
+  if (pointers.size === 1) {
+    suppressTap = false;
+    down(e.clientX, e.clientY);
+  } else if (pointers.size === 2) {
+    dragging = false;
+    pinching = true;
+    suppressTap = true;
+    const pts = Array.from(pointers.values());
+    const mx = (pts[0].x + pts[1].x) / 2, my = (pts[0].y + pts[1].y) / 2;
+    pinchStartDist = Math.max(1, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+    pinchStartZoom = zoom;
+    const W = mapEl.clientWidth || 360, H = mapEl.clientHeight || 290;
+    const rect = mapEl.getBoundingClientRect();
+    const [cLat, cLng] = dispCoord();
+    const [cx, cy] = latLngToWorld(cLat, cLng, zoom);
+    [pinchAnchorLat, pinchAnchorLng] = worldToLatLng(cx - W / 2 + (mx - rect.left), cy - H / 2 + (my - rect.top), zoom);
+  }
+});
+window.addEventListener('pointermove', e => {
+  if (pointers.has(e.pointerId)) {
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  }
+  if (pinching && pointers.size >= 2) {
+    const pts = Array.from(pointers.values());
+    const dist = Math.max(1, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+    zoom = Math.max(3, Math.min(18, pinchStartZoom + Math.log2(dist / pinchStartDist)));
+    const mx = (pts[0].x + pts[1].x) / 2, my = (pts[0].y + pts[1].y) / 2;
+    const W = mapEl.clientWidth || 360, H = mapEl.clientHeight || 290;
+    const rect = mapEl.getBoundingClientRect();
+    const [ax, ay] = latLngToWorld(pinchAnchorLat, pinchAnchorLng, zoom);
+    const [dLat, dLng] = worldToLatLng(ax - (mx - rect.left) + W / 2, ay - (my - rect.top) + H / 2, zoom);
+    setFromDisp(dLat, dLng);
+    render();
+  } else if (dragging && pointers.size === 1 && pointers.has(e.pointerId)) {
+    move(e.clientX, e.clientY);
+  }
+});
+function endPointer(e) {
+  if (!pointers.has(e.pointerId)) return;
+  pointers.delete(e.pointerId);
+  if (pinching) {
+    if (pointers.size < 2) {
+      pinching = false;
+      notifyPicked();
+      if (pointers.size === 1) {
+        const rem = pointers.values().next().value;
+        down(rem.x, rem.y);
+        moved = 999;
+      }
+    }
+  } else if (dragging) {
+    if (e.type === 'pointerup') {
+      up(e.clientX, e.clientY);
+    } else {
+      dragging = false;
+    }
+  }
+}
+window.addEventListener('pointerup', endPointer);
+window.addEventListener('pointercancel', endPointer);
 window.addEventListener('resize', render);
+window.addEventListener('load', render);
+if (window.ResizeObserver) {
+  new ResizeObserver(render).observe(mapEl);
+}
 render();
 </script>
 </body>

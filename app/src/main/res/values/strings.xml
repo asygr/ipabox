@@ -44,7 +44,9 @@
     <string name="app_data_cleared">Cleared app data for %1$s.</string>
     <string name="app_uninstall">Uninstall</string>
     <string name="app_uninstall_confirm">Uninstall %1$s and delete all of its container data?</string>
+    <string name="app_uninstall_system_confirm">Uninstall built-in app %1$s and delete its container data? To restore it later, you will need to reinstall the firmware or the app bundle.</string>
     <string name="app_uninstalled_done">%1$s uninstalled.</string>
+    <string name="app_uninstall_failed">Could not uninstall %1$s.</string>
     <string name="confirm">Confirm</string>
     <string name="cancel">Cancel</string>
     <string name="shortcut_pin_requested">Added %1$s to Home Screen</string>
@@ -223,6 +225,9 @@
     <string name="settings_audio_effects">System audio effects</string>
     <string name="settings_audio_effects_on">Route guest audio through the normal mixer so the device can apply system effects (e.g. Dolby Atmos / spatial audio), which may improve sound quality. Turn off if you notice haptic-sync issues.</string>
     <string name="settings_audio_effects_off">Low-latency path (default), keeps ringtone and vibration in sync</string>
+    <string name="settings_bg_audio">Background listening</string>
+    <string name="settings_bg_audio_on">On: container audio keeps playing when you switch to Android or lock the screen; the phone\'s ring/silent switch stays synced in the background, and audio-effect changes apply immediately.</string>
+    <string name="settings_bg_audio_off">Off: container audio stops when leaving the screen.</string>
     <string name="camera_permission_off">Allow camera access in IpaBox’s Android app settings.</string>
     <string name="settings_logs">Share logs</string>
     <string name="settings_logs_detail">Container, GPU host and setup logs in a ZIP archive</string>
@@ -707,11 +712,20 @@
     <string name="repo_changelog_title">Release Notes</string>
     <string name="repo_download_install">Download &amp; Install v%1$s</string>
     <string name="repo_manage_title">Manage IPA Repos</string>
-    <string name="repo_add_url_hint">AltStore / SideStore Repo JSON URL</string>
+    <string name="repo_add_url_hint">AltStore / SideStore / ESign Repo JSON URL</string>
     <string name="repo_add_btn">Add Repo</string>
     <string name="repo_bad_url">URL must start with http:// or https://</string>
     <string name="repo_added">Repository added</string>
     <string name="repo_add_no_apps">No installable apps found in this feed</string>
+
+    <string name="tab_apps">Apps</string>
+    <string name="tab_store">Store</string>
+    <string name="tab_toolbox">Tools</string>
+    <string name="tab_settings">Settings</string>
+    <string name="toolbox_section_tools">Container Tools</string>
+    <string name="toolbox_section_system">Runtime &amp; Diagnostics</string>
+    <string name="toolbox_files_detail">Browse iOS sandbox, shared files &amp; import photos</string>
+    <string name="toolbox_runtime_title">Container runtime</string>
 
     <string name="settings_device_model">Simulated iPhone model</string>
     <string name="settings_device_model_detail">Report a different iPhone identifier so games unlock 120 FPS and higher graphics presets. Applies after restarting the container.</string>
@@ -719,4 +733,10 @@
     <string name="settings_device_model_custom_hint">Custom identifier (e.g. iPhone18,1)</string>
     <string name="settings_device_model_apply">Apply</string>
     <string name="settings_device_model_invalid">Format must be iPhoneX,Y (e.g. iPhone16,2)</string>
+
+    <string name="install_phase_waiting">Waiting…</string>
+    <string name="install_phase_downloading">Loading %1$d%%</string>
+    <string name="install_phase_extracting">Installing %1$d%%</string>
+    <string name="install_phase_installing">Installing…</string>
+    <string name="install_busy_toast">%1$s is installing…</string>
 </resources>

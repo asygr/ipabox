@@ -20,6 +20,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -32,6 +33,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -46,6 +48,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -73,6 +76,7 @@ import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.Brush
+import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Calculate
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
@@ -137,6 +141,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -157,6 +163,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -164,11 +171,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -472,6 +483,8 @@ private fun launchIosApp(context: Context, bundleId: String, displayName: String
     context.startActivity(ContainerActivity.launchIntent(context, bundleId, displayName))
 }
 
+private enum class MainTab { APPS, STORE, TOOLBOX, SETTINGS }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LauncherScreen(
@@ -517,6 +530,44 @@ private fun LauncherScreen(
     var userStoppedThisSession by remember { mutableStateOf(false) }
     var prewarmAttempted by remember { mutableStateOf(false) }
     var lastShortcutSig by remember { mutableStateOf<String?>(null) }
+    var selectedTab by rememberSaveable { mutableStateOf(MainTab.APPS) }
+    var settingsPage by rememberSaveable { mutableStateOf(SettingsActivity.Page.MAIN) }
+    var settingsTextAsset by rememberSaveable { mutableStateOf<String?>(null) }
+    var settingsReturnTab by rememberSaveable { mutableStateOf<MainTab?>(null) }
+    val activeInstalls = InstallProgressStore.installs
+
+    val hasAwaitingRegistration = activeInstalls.any { it.phase == InstallPhase.INSTALLING }
+    LaunchedEffect(hasAwaitingRegistration) {
+        if (!hasAwaitingRegistration) return@LaunchedEffect
+        val inboxDir = File(Kernel.home(appContext), "root/private/var/mobile/Media/iDroidInbox")
+        while (isActive) {
+            val awaiting = InstallProgressStore.installs.filter { it.phase == InstallPhase.INSTALLING }
+            if (awaiting.isEmpty()) break
+            var anyCompleted = false
+            withContext(Dispatchers.IO) {
+                for (item in awaiting) {
+                    val entry = item.inboxEntryName
+                    val consumed = entry != null && !File(inboxDir, entry).exists()
+                    if (consumed) {
+                        InstallProgressStore.finish(item.id)
+                        anyCompleted = true
+                    } else if (item.progress < 0.97f) {
+                        InstallProgressStore.updateProgress(
+                            item.id,
+                            InstallPhase.INSTALLING,
+                            (item.progress + 0.008f).coerceAtMost(0.97f),
+                        )
+                    }
+                }
+            }
+            if (anyCompleted) {
+                onTriggerRefresh()
+                delay(900)
+                onTriggerRefresh()
+            }
+            delay(500)
+        }
+    }
 
     LaunchedEffect(Unit) {
         if (!prewarmAttempted && ContainerSettings.isAutoPrewarmEnabled(appContext)) {
@@ -728,7 +779,7 @@ private fun LauncherScreen(
         }
     }
 
-    BackHandler(enabled = searchActive) {
+    BackHandler(enabled = selectedTab == MainTab.APPS && searchActive) {
         searchActive = false
         searchQuery = ""
     }
@@ -750,8 +801,100 @@ private fun LauncherScreen(
         else -> stringResource(R.string.container_stopped, modeLabel)
     }
 
+    val restartContainerAction: () -> Unit = {
+        if (!containerActionBusy) {
+            containerActionBusy = true
+            ensureKeepAliveNotificationPermission()
+            Toast.makeText(context, R.string.settings_restarting, Toast.LENGTH_SHORT).show()
+            scope.launch(Dispatchers.IO) {
+                ContainerActivity.finishAllTasks()
+                Kernel.shutdown(appContext)
+                val bootState = Kernel.boot(appContext)
+                withContext(Dispatchers.Main) {
+                    containerActionBusy = false
+                    statusTick++
+                    if (bootState == Kernel.State.RUNNING) {
+                        Toast.makeText(context, R.string.settings_restart_done, Toast.LENGTH_SHORT).show()
+                        showContainerSheet = false
+                    } else {
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.settings_restart_failed, bootState.name),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+            }
+        }
+    }
+
+    val showBottomBar = !(selectedTab == MainTab.SETTINGS && settingsPage != SettingsActivity.Page.MAIN)
+
+    LaunchedEffect(selectedTab) {
+        if (selectedTab != MainTab.APPS && searchActive) {
+            searchActive = false
+            searchQuery = ""
+        }
+        if (selectedTab == MainTab.APPS) {
+            onTriggerRefresh()
+        }
+    }
+
+    BackHandler(enabled = selectedTab != MainTab.APPS && showBottomBar) {
+        selectedTab = MainTab.APPS
+    }
+
     Scaffold(
-        topBar = {
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        bottomBar = {
+            if (showBottomBar) {
+                NavigationBar {
+                    val navItems = listOf(
+                        Triple(MainTab.APPS, Icons.Outlined.Apps, R.string.tab_apps),
+                        Triple(MainTab.STORE, Icons.Outlined.ShoppingBag, R.string.tab_store),
+                        Triple(MainTab.TOOLBOX, Icons.Outlined.Build, R.string.tab_toolbox),
+                        Triple(MainTab.SETTINGS, Icons.Outlined.Settings, R.string.tab_settings),
+                    )
+                    navItems.forEach { (tab, icon, labelRes) ->
+                        NavigationBarItem(
+                            selected = selectedTab == tab,
+                            onClick = {
+                                settingsReturnTab = null
+                                if (tab == MainTab.SETTINGS) {
+                                    settingsPage = SettingsActivity.Page.MAIN
+                                    settingsTextAsset = null
+                                }
+                                selectedTab = tab
+                            },
+                            icon = {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = stringResource(labelRes),
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = stringResource(labelRes),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+        },
+    ) { outerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(bottom = outerPadding.calculateBottomPadding()),
+        ) {
+            when (selectedTab) {
+                MainTab.APPS -> {
+                    Scaffold(
+                        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                        topBar = {
             if (searchActive) {
                 val focusRequester = remember { FocusRequester() }
                 LaunchedEffect(Unit) {
@@ -869,30 +1012,6 @@ private fun LauncherScreen(
                                     contentDescription = stringResource(R.string.search_apps_hint),
                                 )
                             }
-                            IconButton(onClick = {
-                                context.startActivity(Intent(context, RepoStoreActivity::class.java))
-                            }) {
-                                Icon(
-                                    imageVector = Icons.Outlined.ShoppingBag,
-                                    contentDescription = stringResource(R.string.repo_store_title),
-                                )
-                            }
-                            IconButton(onClick = {
-                                context.startActivity(Intent(context, FilesActivity::class.java))
-                            }) {
-                                Icon(
-                                    imageVector = Icons.Outlined.FolderOpen,
-                                    contentDescription = stringResource(R.string.files_title),
-                                )
-                            }
-                        }
-                        IconButton(onClick = {
-                            context.startActivity(Intent(context, SettingsActivity::class.java))
-                        }) {
-                            Icon(
-                                imageVector = Icons.Outlined.Settings,
-                                contentDescription = stringResource(R.string.settings_title),
-                            )
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -960,6 +1079,26 @@ private fun LauncherScreen(
                     it.bundleId.contains(trimmedQuery, ignoreCase = true)
             }
         }
+        val activeInstallsByBundle = remember(activeInstalls) {
+            buildMap {
+                for (inst in activeInstalls) {
+                    val bid = inst.bundleId
+                    if (!bid.isNullOrEmpty()) put(bid, inst)
+                }
+            }
+        }
+        val visibleBundleIds = remember(filteredApps) {
+            filteredApps.map { it.bundleId }.toSet()
+        }
+        val standalonePendingInstalls = remember(activeInstalls, visibleBundleIds, trimmedQuery) {
+            activeInstalls.filter { inst ->
+                val notAlreadyInGrid = inst.bundleId.isNullOrEmpty() || inst.bundleId !in visibleBundleIds
+                val matchesSearch = trimmedQuery.isEmpty() ||
+                    inst.displayName.contains(trimmedQuery, ignoreCase = true) ||
+                    (inst.bundleId?.contains(trimmedQuery, ignoreCase = true) == true)
+                notAlreadyInGrid && matchesSearch
+            }
+        }
         val appLetters = remember(filteredApps) {
             buildMap {
                 for (app in filteredApps) {
@@ -968,11 +1107,12 @@ private fun LauncherScreen(
             }
         }
         val availableLetters = remember(appLetters) { appLetters.values.toSet() }
-        val letterFirstGridIndex = remember(filteredApps, appLetters) {
+        val letterFirstGridIndex = remember(filteredApps, appLetters, standalonePendingInstalls.size) {
+            val offset = standalonePendingInstalls.size
             buildMap {
                 filteredApps.forEachIndexed { idx, app ->
                     val ch = appLetters[app.bundleId] ?: '#'
-                    putIfAbsent(ch, idx)
+                    putIfAbsent(ch, idx + offset)
                 }
             }
         }
@@ -1033,7 +1173,7 @@ private fun LauncherScreen(
                         )
                     }
                 } else if (state.loaded) {
-                    if (trimmedQuery.isNotEmpty() && filteredApps.isEmpty()) {
+                    if (trimmedQuery.isNotEmpty() && filteredApps.isEmpty() && standalonePendingInstalls.isEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             Text(
                                 text = stringResource(R.string.search_apps_empty),
@@ -1045,7 +1185,7 @@ private fun LauncherScreen(
                                     .padding(vertical = 36.dp),
                             )
                         }
-                    } else if (filteredApps.isEmpty()) {
+                    } else if (filteredApps.isEmpty() && standalonePendingInstalls.isEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             EmptyAppsCard(
                                 hasHiddenApps = state.hiddenApps.isNotEmpty(),
@@ -1057,18 +1197,44 @@ private fun LauncherScreen(
                             )
                         }
                     } else {
+                        items(standalonePendingInstalls, key = { "install_${it.id}" }) { install ->
+                            PendingInstallTile(
+                                install = install,
+                                gridColumns = gridCols,
+                                hideLabel = state.hideAppLabels,
+                                onClick = {
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(R.string.install_busy_toast, install.displayName),
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                },
+                            )
+                        }
                         items(filteredApps, key = { it.bundleId }) { app ->
                             val spotlight = when {
                                 activeIndexLetter == null -> TileSpotlight.NONE
                                 appLetters[app.bundleId] == activeIndexLetter -> TileSpotlight.MATCHED
                                 else -> TileSpotlight.DIMMED
                             }
+                            val activeInstall = activeInstallsByBundle[app.bundleId]
                             IosAppTile(
                                 app = app,
                                 gridColumns = gridCols,
                                 hideLabel = state.hideAppLabels,
                                 spotlight = spotlight,
-                                onLaunch = { launchIosApp(context, app.bundleId, app.displayName) },
+                                activeInstall = activeInstall,
+                                onLaunch = {
+                                    if (activeInstall != null && activeInstall.phase != InstallPhase.FINISHING) {
+                                        Toast.makeText(
+                                            context,
+                                            context.getString(R.string.install_busy_toast, app.displayName),
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    } else {
+                                        launchIosApp(context, app.bundleId, app.displayName)
+                                    }
+                                },
                                 onManage = { selectedAppMenu = app },
                             )
                         }
@@ -1097,9 +1263,11 @@ private fun LauncherScreen(
                 val bubbleLetter = activeIndexLetter
                 val bubbleSizePx = with(density) { 56.dp.toPx() }
                 val bubbleRightOffsetPx = with(density) { 38.dp.roundToPx() }
-                val maxBubbleY = (boxHeightPx - bubbleSizePx - with(density) { 16.dp.toPx() }).coerceAtLeast(0f)
+                val minBubbleY = with(density) { 8.dp.toPx() }
+                val maxBubbleY = (boxHeightPx - bubbleSizePx - with(density) { 16.dp.toPx() })
+                    .coerceAtLeast(minBubbleY)
                 val targetBubbleY = (barTopPx + indexBubbleFractionY * barHeightPx - bubbleSizePx / 2f)
-                    .coerceIn(with(density) { 8.dp.toPx() }, maxBubbleY)
+                    .coerceIn(minBubbleY, maxBubbleY)
 
                 AnimatedVisibility(
                     visible = bubbleLetter != null,
@@ -1147,6 +1315,59 @@ private fun LauncherScreen(
                 }
             }
         }
+                    }
+                }
+                MainTab.STORE -> {
+                    RepoStoreScreen(onBack = null, embedded = true)
+                }
+                MainTab.TOOLBOX -> {
+                    ToolboxTab(
+                        setupNeeded = state.setupNeeded,
+                        containerRunning = containerRunning,
+                        statusText = statusText,
+                        statusDotColor = statusDotColor,
+                        onOpenContainerSheet = { showContainerSheet = true },
+                        onOpenSetup = {
+                            context.startActivity(Intent(context, SetupActivity::class.java))
+                        },
+                        onOpenSettingsPage = { page ->
+                            settingsReturnTab = MainTab.TOOLBOX
+                            settingsPage = page
+                            settingsTextAsset = null
+                            selectedTab = MainTab.SETTINGS
+                        },
+                        onRestartContainer = restartContainerAction,
+                    )
+                }
+                MainTab.SETTINGS -> {
+                    SettingsScreen(
+                        page = settingsPage,
+                        textAsset = settingsTextAsset,
+                        version = version,
+                        embedded = true,
+                        onNavigate = { page, asset ->
+                            if (page == SettingsActivity.Page.MAIN && settingsReturnTab != null) {
+                                val returnTab = settingsReturnTab!!
+                                settingsReturnTab = null
+                                settingsPage = SettingsActivity.Page.MAIN
+                                settingsTextAsset = null
+                                selectedTab = returnTab
+                            } else {
+                                settingsPage = page
+                                settingsTextAsset = asset
+                            }
+                        },
+                        onExit = {
+                            settingsReturnTab = null
+                            settingsPage = SettingsActivity.Page.MAIN
+                            settingsTextAsset = null
+                            selectedTab = MainTab.APPS
+                        },
+                        onSettingsChanged = onTriggerRefresh,
+                    )
+                }
+            }
+        }
     }
 
     if (showInstallSheet) {
@@ -1155,7 +1376,7 @@ private fun LauncherScreen(
             onOpenRepoStore = {
                 showInstallSheet = false
                 ensureKeepAliveNotificationPermission()
-                context.startActivity(Intent(context, RepoStoreActivity::class.java))
+                selectedTab = MainTab.STORE
             },
             onImportIpa = {
                 showInstallSheet = false
@@ -1201,31 +1422,7 @@ private fun LauncherScreen(
                     }
                 }
             },
-            onRestart = {
-                if (containerActionBusy) return@ContainerControlBottomSheet
-                containerActionBusy = true
-                ensureKeepAliveNotificationPermission()
-                Toast.makeText(context, R.string.settings_restarting, Toast.LENGTH_SHORT).show()
-                scope.launch(Dispatchers.IO) {
-                    ContainerActivity.finishAllTasks()
-                    Kernel.shutdown(appContext)
-                    val bootState = Kernel.boot(appContext)
-                    withContext(Dispatchers.Main) {
-                        containerActionBusy = false
-                        statusTick++
-                        if (bootState == Kernel.State.RUNNING) {
-                            Toast.makeText(context, R.string.settings_restart_done, Toast.LENGTH_SHORT).show()
-                            showContainerSheet = false
-                        } else {
-                            Toast.makeText(
-                                context,
-                                context.getString(R.string.settings_restart_failed, bootState.name),
-                                Toast.LENGTH_LONG,
-                            ).show()
-                        }
-                    }
-                }
-            },
+            onRestart = restartContainerAction,
             onStop = {
                 if (containerActionBusy) return@ContainerControlBottomSheet
                 containerActionBusy = true
@@ -1381,7 +1578,7 @@ private fun LauncherScreen(
                             onClick = {
                                 selectedAppMenu = null
                                 val intent = Intent(context, FilesActivity::class.java)
-                                if (!app.system) {
+                                if (!app.system || app.removable) {
                                     intent.putExtra(FilesActivity.EXTRA_BUNDLE_ID, app.bundleId)
                                     intent.putExtra(FilesActivity.EXTRA_APP_NAME, app.displayName)
                                 }
@@ -1412,7 +1609,7 @@ private fun LauncherScreen(
                             pendingConfirm = app to AppConfirmAction.CLEAR_DATA
                         },
                     )
-                    if (!app.system) {
+                    if (app.removable) {
                         AppSheetListAction(
                             icon = Icons.Outlined.DeleteOutline,
                             label = stringResource(R.string.app_uninstall),
@@ -1527,7 +1724,11 @@ private fun LauncherScreen(
             text = {
                 Text(
                     stringResource(
-                        if (isUninstall) R.string.app_uninstall_confirm else R.string.app_clear_data_confirm,
+                        when {
+                            isUninstall && target.system -> R.string.app_uninstall_system_confirm
+                            isUninstall -> R.string.app_uninstall_confirm
+                            else -> R.string.app_clear_data_confirm
+                        },
                         target.displayName,
                     ),
                 )
@@ -1537,14 +1738,18 @@ private fun LauncherScreen(
                     onClick = {
                         pendingConfirm = null
                         scope.launch(Dispatchers.IO) {
-                            if (isUninstall) {
+                            val ok = if (isUninstall) {
                                 AppRegistry.uninstallApp(appContext, target)
                             } else {
                                 AppRegistry.clearAppData(appContext, target.bundleId)
                             }
                             withContext(Dispatchers.Main) {
                                 val toastText = context.getString(
-                                    if (isUninstall) R.string.app_uninstalled_done else R.string.app_data_cleared,
+                                    if (isUninstall) {
+                                        if (ok) R.string.app_uninstalled_done else R.string.app_uninstall_failed
+                                    } else {
+                                        R.string.app_data_cleared
+                                    },
                                     target.displayName,
                                 )
                                 Toast.makeText(context, toastText, Toast.LENGTH_SHORT).show()
@@ -2640,7 +2845,7 @@ private fun appTileMetrics(gridColumns: Int): AppTileMetrics = when (gridColumns
 }
 
 @Composable
-private fun rememberSkeletonShimmerBrush(): Brush {
+internal fun rememberSkeletonShimmerBrush(): Brush {
     val base = MaterialTheme.colorScheme.surfaceContainerHigh
     val highlight = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f).compositeOver(base)
     val transition = rememberInfiniteTransition(label = "skeletonShimmer")
@@ -2692,6 +2897,153 @@ private fun SkeletonAppTile(
     }
 }
 
+@Composable
+private fun installPhaseLabel(install: ActiveInstall): String {
+    val pct = (install.progress * 100f).roundToInt().coerceIn(0, 99)
+    return when (install.phase) {
+        InstallPhase.WAITING -> stringResource(R.string.install_phase_waiting)
+        InstallPhase.DOWNLOADING -> stringResource(R.string.install_phase_downloading, pct)
+        InstallPhase.EXTRACTING -> stringResource(R.string.install_phase_extracting, pct)
+        InstallPhase.INSTALLING -> stringResource(R.string.install_phase_installing)
+        InstallPhase.FINISHING -> install.displayName
+    }
+}
+
+/**
+ * Native iOS Home Screen–style radial install overlay:
+ * dark translucent veil over the icon, centered white ring, and clockwise pie-sector reveal
+ * that expands and fades out once installation finishes.
+ */
+@Composable
+private fun IosInstallOverlay(
+    install: ActiveInstall,
+    size: Dp,
+    cornerRadius: Dp,
+) {
+    val animProgress by animateFloatAsState(
+        targetValue = install.progress.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        label = "iosInstallProgress",
+    )
+    val finishFrac by animateFloatAsState(
+        targetValue = if (install.phase == InstallPhase.FINISHING) 1f else 0f,
+        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+        label = "iosInstallFinish",
+    )
+    val ringStrokeWidth = 1.75.dp
+    Canvas(
+        modifier = Modifier
+            .size(size)
+            .clip(RoundedCornerShape(cornerRadius))
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen },
+    ) {
+        val overlayAlpha = 0.56f * (1f - finishFrac)
+        if (overlayAlpha > 0.005f) {
+            drawRect(color = Color.Black.copy(alpha = overlayAlpha))
+        }
+        val minDim = this.size.minDimension
+        val pieRadius = minDim * (0.31f + 0.44f * finishFrac)
+        if (animProgress > 0.005f) {
+            drawArc(
+                color = Color.Black,
+                startAngle = -90f,
+                sweepAngle = 360f * animProgress,
+                useCenter = true,
+                topLeft = Offset(center.x - pieRadius, center.y - pieRadius),
+                size = Size(pieRadius * 2f, pieRadius * 2f),
+                blendMode = BlendMode.Clear,
+            )
+        }
+        val ringAlpha = 0.82f * (1f - finishFrac)
+        if (ringAlpha > 0.005f) {
+            val ringRadius = minDim * (0.34f + 0.42f * finishFrac)
+            drawCircle(
+                color = Color.White.copy(alpha = ringAlpha),
+                radius = ringRadius,
+                center = center,
+                style = Stroke(width = ringStrokeWidth.toPx()),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PendingInstallTile(
+    install: ActiveInstall,
+    gridColumns: Int,
+    hideLabel: Boolean,
+    onClick: () -> Unit,
+) {
+    val (iconSize, cornerRadius, vectorSize) = appTileMetrics(gridColumns)
+    val shape = RoundedCornerShape(cornerRadius)
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp, horizontal = 2.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            val bmp = install.icon
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = install.displayName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(iconSize)
+                        .clip(shape)
+                        .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), shape),
+                )
+            } else {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(iconSize)
+                        .clip(shape)
+                        .background(Color(HomeShortcuts.tileColor(install.bundleId ?: install.displayName)))
+                        .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), shape),
+                ) {
+                    val initial = install.displayName.take(1).uppercase()
+                    if (initial.isNotEmpty() && initial != "I") {
+                        Text(
+                            text = initial,
+                            style = if (iconSize >= 50.dp) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White.copy(alpha = 0.65f),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.Download,
+                            contentDescription = install.displayName,
+                            tint = Color.White.copy(alpha = 0.7f),
+                            modifier = Modifier.size(vectorSize),
+                        )
+                    }
+                }
+            }
+            IosInstallOverlay(
+                install = install,
+                size = iconSize,
+                cornerRadius = cornerRadius,
+            )
+        }
+        if (!hideLabel) {
+            Spacer(modifier = Modifier.height(if (gridColumns >= 5) 5.dp else 7.dp))
+            Text(
+                text = installPhaseLabel(install),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                lineHeight = 14.sp,
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun IosAppTile(
@@ -2699,6 +3051,7 @@ private fun IosAppTile(
     gridColumns: Int = ContainerSettings.GRID_COLUMNS_DEFAULT,
     hideLabel: Boolean = false,
     spotlight: TileSpotlight = TileSpotlight.NONE,
+    activeInstall: ActiveInstall? = null,
     onLaunch: () -> Unit,
     onManage: () -> Unit,
 ) {
@@ -2739,22 +3092,35 @@ private fun IosAppTile(
             )
             .padding(vertical = 6.dp, horizontal = 2.dp),
     ) {
-        AppIconGraphic(
-            app = app,
-            size = iconSize,
-            cornerRadius = cornerRadius,
-            vectorSize = vectorSize,
-            highlighted = matched,
-        )
+        Box(contentAlignment = Alignment.Center) {
+            AppIconGraphic(
+                app = app,
+                size = iconSize,
+                cornerRadius = cornerRadius,
+                vectorSize = vectorSize,
+                highlighted = matched,
+            )
+            if (activeInstall != null) {
+                IosInstallOverlay(
+                    install = activeInstall,
+                    size = iconSize,
+                    cornerRadius = cornerRadius,
+                )
+            }
+        }
 
         if (!hideLabel) {
             Spacer(modifier = Modifier.height(if (gridColumns >= 5) 5.dp else 7.dp))
 
             Text(
-                text = app.displayName,
+                text = if (activeInstall != null) installPhaseLabel(activeInstall) else app.displayName,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (matched) FontWeight.Bold else FontWeight.Normal,
-                color = if (matched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                color = when {
+                    matched -> MaterialTheme.colorScheme.primary
+                    activeInstall != null && activeInstall.phase != InstallPhase.FINISHING -> MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> MaterialTheme.colorScheme.onSurface
+                },
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

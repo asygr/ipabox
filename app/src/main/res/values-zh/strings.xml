@@ -44,7 +44,9 @@
     <string name="app_data_cleared">已清除「%1$s」的应用数据。</string>
     <string name="app_uninstall">卸载应用</string>
     <string name="app_uninstall_confirm">确定卸载「%1$s」并删除其全部容器数据吗？</string>
+    <string name="app_uninstall_system_confirm">确定卸载系统应用「%1$s」并删除其全部容器数据吗？卸载后若需恢复，需要重装系统固件或重新安装该应用包。</string>
     <string name="app_uninstalled_done">已卸载「%1$s」。</string>
+    <string name="app_uninstall_failed">无法卸载「%1$s」。</string>
     <string name="confirm">确定</string>
     <string name="cancel">取消</string>
     <string name="shortcut_pin_requested">已将「%1$s」添加到桌面</string>
@@ -223,6 +225,9 @@
     <string name="settings_audio_effects">系统音效</string>
     <string name="settings_audio_effects_on">让容器音频走普通混音路径，使设备可应用系统音效（如杜比全景声 / 空间音频，视设备与耳机支持而定）；若发现铃声与振动不同步可关闭</string>
     <string name="settings_audio_effects_off">低延迟路径（默认），保持铃声与振动同步</string>
+    <string name="settings_bg_audio">后台听歌</string>
+    <string name="settings_bg_audio_on">开启后：切到安卓或锁屏时容器音频继续播放；安卓铃声/静音切换在后台继续同步到容器；系统音效改动立即作用于当前播放。</string>
+    <string name="settings_bg_audio_off">关闭后：离开容器画面时音频立即停止。</string>
     <string name="camera_permission_off">请在 Android 的 IpaBox 应用设置中允许使用相机。</string>
     <string name="settings_logs">分享诊断日志</string>
     <string name="settings_logs_detail">打包容器、GPU Host 与启动日志为 ZIP 文件</string>
@@ -707,11 +712,20 @@
     <string name="repo_changelog_title">更新说明</string>
     <string name="repo_download_install">下载并安装 v%1$s</string>
     <string name="repo_manage_title">管理软件源</string>
-    <string name="repo_add_url_hint">AltStore / SideStore JSON 源地址</string>
+    <string name="repo_add_url_hint">AltStore / SideStore / 轻松签 / 全能签源地址</string>
     <string name="repo_add_btn">添加源</string>
     <string name="repo_bad_url">地址必须以 http:// 或 https:// 开头</string>
     <string name="repo_added">已添加软件源</string>
     <string name="repo_add_no_apps">未能从该源解析到可安装的应用</string>
+
+    <string name="tab_apps">应用</string>
+    <string name="tab_store">商店</string>
+    <string name="tab_toolbox">工具</string>
+    <string name="tab_settings">设置</string>
+    <string name="toolbox_section_tools">容器工具</string>
+    <string name="toolbox_section_system">运行与诊断</string>
+    <string name="toolbox_files_detail">管理 iOS 容器沙盒文件与一键导入相册</string>
+    <string name="toolbox_runtime_title">容器运行控制</string>
 
     <string name="settings_device_model">模拟机型</string>
     <string name="settings_device_model_detail">修改上报给系统的 iPhone 机型标识，用于解锁游戏 120 帧与高画质选项。重启容器后生效。</string>
@@ -719,4 +733,10 @@
     <string name="settings_device_model_custom_hint">自定义机型标识（如 iPhone18,1）</string>
     <string name="settings_device_model_apply">应用</string>
     <string name="settings_device_model_invalid">格式需为 iPhoneX,Y（如 iPhone16,2）</string>
+
+    <string name="install_phase_waiting">等待中…</string>
+    <string name="install_phase_downloading">下载中 %1$d%%</string>
+    <string name="install_phase_extracting">安装中 %1$d%%</string>
+    <string name="install_phase_installing">正在安装…</string>
+    <string name="install_busy_toast">%1$s 正在安装中…</string>
 </resources>

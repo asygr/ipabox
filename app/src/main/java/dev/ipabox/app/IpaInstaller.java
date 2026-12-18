@@ -6,6 +6,7 @@ import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
+import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -32,8 +33,11 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.text.Normalizer;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.Enumeration;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -58,12 +62,21 @@ final class IpaInstaller {
         final String error;
         final String bundleId;
         final String displayName;
+        final String inboxEntry;
+        final Bitmap icon;
 
         InstallResult(boolean ok, String error, String bundleId, String displayName) {
+            this(ok, error, bundleId, displayName, null, null);
+        }
+
+        InstallResult(boolean ok, String error, String bundleId, String displayName,
+                      String inboxEntry, Bitmap icon) {
             this.ok = ok;
             this.error = error;
             this.bundleId = bundleId;
             this.displayName = displayName;
+            this.inboxEntry = inboxEntry;
+            this.icon = icon;
         }
     }
 
@@ -97,19 +110,23 @@ final class IpaInstaller {
     private static boolean install(Context c, Uri uri) {
         String name = displayName(c, uri);
         if (name == null) name = String.valueOf(uri.getLastPathSegment());
+        String taskId = InstallProgressStore.begin(
+                InstallProgressStore.cleanDisplayName(name), null, null, InstallPhase.WAITING);
         File tmpIpa = null;
         try {
             long size = size(c, uri), free = new StatFs(c.getCacheDir().getPath()).getAvailableBytes();
             if (size > free) {
+                InstallProgressStore.fail(taskId);
                 toast(c, c.getString(R.string.ipa_no_space, Setup.bytes(size), Setup.bytes(free)));
                 return false;
             }
             tmpIpa = File.createTempFile("ipa-import-", ".ipa", c.getCacheDir());
-            copyUriToFile(c, uri, tmpIpa);
-            InstallResult result = installFile(c, tmpIpa, name);
+            copyUriToFile(c, uri, tmpIpa, size, taskId);
+            InstallResult result = installFile(c, tmpIpa, name, taskId, 0.35f, 0.92f);
             if (!result.ok) toast(c, result.error);
             return result.ok;
         } catch (IOException | SecurityException e) {
+            InstallProgressStore.fail(taskId);
             Log.e(TAG, "cannot unpack " + uri, e);
             toast(c, c.getString(R.string.ipa_read_failed, name));
             return false;
@@ -119,7 +136,19 @@ final class IpaInstaller {
     }
 
     static InstallResult installFile(Context c, File ipaFile, String displayName) {
+        String taskId = InstallProgressStore.begin(
+                InstallProgressStore.cleanDisplayName(displayName), null, null, InstallPhase.EXTRACTING);
+        return installFile(c, ipaFile, displayName, taskId, 0.05f, 0.92f);
+    }
+
+    static InstallResult installFile(Context c, File ipaFile, String displayName,
+                                     String taskId, float startProgress, float endProgress) {
+        String effectiveId = (taskId != null && !taskId.isEmpty())
+                ? taskId
+                : InstallProgressStore.begin(
+                        InstallProgressStore.cleanDisplayName(displayName), null, null, InstallPhase.EXTRACTING);
         if (ipaFile == null || !ipaFile.isFile()) {
+            InstallProgressStore.fail(effectiveId);
             return new InstallResult(false, "Missing IPA file", null, null);
         }
         String name = (displayName != null && !displayName.isEmpty()) ? displayName : ipaFile.getName();
@@ -128,11 +157,14 @@ final class IpaInstaller {
         File part = new File(inbox, entry + ".part");
         try {
             if (!inbox.isDirectory() && !inbox.mkdirs()) {
+                InstallProgressStore.fail(effectiveId);
                 return new InstallResult(false, "Cannot create inbox directory", null, null);
             }
-            int found = unpackZipFile(c, ipaFile, part);
+            InstallProgressStore.updateProgress(effectiveId, InstallPhase.EXTRACTING, startProgress);
+            int found = unpackZipFile(c, ipaFile, part, effectiveId, startProgress, endProgress);
             if (found != 0) {
                 deleteAll(part);
+                InstallProgressStore.fail(effectiveId);
                 return new InstallResult(false, c.getString(found < 0 ? R.string.ipa_not_zip : R.string.ipa_no_payload, name), null, null);
             }
             File payloadDir = new File(part, "Payload");
@@ -140,18 +172,24 @@ final class IpaInstaller {
             String incomplete = IpaPayload.check(part);
             if (incomplete != null) {
                 deleteAll(part);
+                InstallProgressStore.fail(effectiveId);
                 return new InstallResult(false, incomplete, null, null);
             }
             String[] meta = readBundleMetadata(payloadDir);
+            Bitmap icon = loadBundleIcon(payloadDir);
+            String resolvedName = meta[1] != null ? meta[1] : InstallProgressStore.cleanDisplayName(name);
             if (!part.renameTo(new File(inbox, entry))) {
                 deleteAll(part);
+                InstallProgressStore.fail(effectiveId);
                 return new InstallResult(false, "Cannot finalize inbox entry", null, null);
             }
+            InstallProgressStore.markAwaitingRegistration(effectiveId, entry, meta[0], resolvedName, icon);
             wake(new File(inbox, ".wake"));
-            return new InstallResult(true, null, meta[0], meta[1] != null ? meta[1] : name);
+            return new InstallResult(true, null, meta[0], resolvedName, entry, icon);
         } catch (IOException | RuntimeException e) {
             Log.e(TAG, "cannot install uploaded IPA " + name, e);
             deleteAll(part);
+            InstallProgressStore.fail(effectiveId);
             return new InstallResult(false, String.valueOf(e.getMessage()), null, null);
         }
     }
@@ -208,26 +246,62 @@ final class IpaInstaller {
         }
     }
 
-    private static void copyUriToFile(Context c, Uri uri, File dst) throws IOException {
+    private static Bitmap loadBundleIcon(File payloadDir) {
+        File[] items = payloadDir.listFiles();
+        if (items == null) return null;
+        for (File item : items) {
+            if (!item.isDirectory() || !item.getName().endsWith(".app")) continue;
+            File plist = new File(item, "Info.plist");
+            List<String> iconNames = Collections.emptyList();
+            if (plist.isFile()) {
+                try {
+                    Map<String, Object> map = BinaryPlist.parse(plist);
+                    iconNames = BinaryPlist.getIconNames(map);
+                } catch (IOException | RuntimeException ignored) { }
+            }
+            Bitmap bmp = AppRegistry.loadIcon(item, iconNames);
+            if (bmp != null) return bmp;
+        }
+        return null;
+    }
+
+    private static void copyUriToFile(Context c, Uri uri, File dst, long expectedSize, String taskId)
+            throws IOException {
         try (InputStream raw = c.getContentResolver().openInputStream(uri)) {
             if (raw == null) throw new IOException("no stream");
             BufferedInputStream in = new BufferedInputStream(raw, 1 << 16);
             try (OutputStream out = new FileOutputStream(dst)) {
                 byte[] buf = new byte[1 << 16];
-                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+                long copied = 0L;
+                long lastReport = 0L;
+                for (int n; (n = in.read(buf)) > 0; ) {
+                    out.write(buf, 0, n);
+                    copied += n;
+                    if (taskId != null && (copied - lastReport >= (128 << 10))) {
+                        lastReport = copied;
+                        float frac = expectedSize > 0
+                                ? Math.min(1f, (float) copied / expectedSize)
+                                : (0.85f * (1f - (float) Math.exp(-copied / (32f * 1024f * 1024f))));
+                        InstallProgressStore.updateProgress(taskId, InstallPhase.DOWNLOADING, 0.35f * frac);
+                    }
+                }
+                if (taskId != null) {
+                    InstallProgressStore.updateProgress(taskId, InstallPhase.DOWNLOADING, 0.35f);
+                }
             }
         }
     }
 
-    private static int unpackZipFile(Context c, File ipaFile, File to) throws IOException {
+    private static int unpackZipFile(Context c, File ipaFile, File to,
+                                     String taskId, float startProgress, float endProgress) throws IOException {
         try {
-            return tryUnpackWithCharset(c, ipaFile, to, StandardCharsets.UTF_8);
+            return tryUnpackWithCharset(c, ipaFile, to, StandardCharsets.UTF_8, taskId, startProgress, endProgress);
         } catch (IllegalArgumentException utf8Malformed) {
             deleteAll(to);
             Charset fallback = Charset.isSupported("GBK")
                     ? Charset.forName("GBK")
                     : StandardCharsets.ISO_8859_1;
-            return tryUnpackWithCharset(c, ipaFile, to, fallback);
+            return tryUnpackWithCharset(c, ipaFile, to, fallback, taskId, startProgress, endProgress);
         } catch (ZipException badZip) {
             Log.w(TAG, "Invalid ZIP archive: " + ipaFile.getName(), badZip);
             return -1;
@@ -244,7 +318,8 @@ final class IpaInstaller {
         return "Payload/" + Normalizer.normalize(rel, Normalizer.Form.NFD);
     }
 
-    private static int tryUnpackWithCharset(Context c, File ipaFile, File to, Charset charset) throws IOException {
+    private static int tryUnpackWithCharset(Context c, File ipaFile, File to, Charset charset,
+                                            String taskId, float startProgress, float endProgress) throws IOException {
         boolean any = false, payload = false;
         if (!to.isDirectory() && !to.mkdirs()) throw new IOException("cannot make " + to);
         File canonToDir = to.getCanonicalFile();
@@ -254,16 +329,45 @@ final class IpaInstaller {
         byte[] buf = new byte[1 << 16];
         try (ZipFile zip = new ZipFile(ipaFile, charset)) {
             long needed = 0;
+            String topAppPrefix = null;
+            ZipEntry infoPlistEntry = null;
+            List<ZipEntry> iconCandidates = new ArrayList<>();
             for (Enumeration<? extends ZipEntry> entries = zip.entries(); entries.hasMoreElements(); ) {
                 ZipEntry entry = entries.nextElement();
-                if (!entry.isDirectory() && payloadPath(entry) != null) {
+                String np = entry.isDirectory() ? null : payloadPath(entry);
+                if (np != null) {
                     needed = Math.addExact(needed, Math.max(0L, entry.getSize()));
+                    if (np.startsWith("Payload/")) {
+                        String rest = np.substring(8);
+                        int slash = rest.indexOf('/');
+                        if (slash > 0) {
+                            String appSeg = rest.substring(0, slash);
+                            if (appSeg.endsWith(".app") && topAppPrefix == null) {
+                                topAppPrefix = "Payload/" + appSeg + "/";
+                            }
+                            if (topAppPrefix != null && np.startsWith(topAppPrefix)) {
+                                String relInApp = np.substring(topAppPrefix.length());
+                                if (!relInApp.contains("/")) {
+                                    if ("Info.plist".equalsIgnoreCase(relInApp)) {
+                                        infoPlistEntry = entry;
+                                    } else if (relInApp.toLowerCase(Locale.ROOT).endsWith(".png")) {
+                                        iconCandidates.add(entry);
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             long free = new StatFs(to.getPath()).getAvailableBytes();
             if (needed > free) {
                 throw new IOException(c.getString(R.string.ipa_no_space, Setup.bytes(needed), Setup.bytes(free)));
             }
+            if (taskId != null) {
+                peekZipMetadataAndIcon(zip, infoPlistEntry, iconCandidates, taskId);
+            }
+            long written = 0L;
+            long lastReported = 0L;
             for (Enumeration<? extends ZipEntry> all = zip.entries(); all.hasMoreElements(); ) {
                 ZipEntry e = all.nextElement();
                 any = true;
@@ -310,11 +414,113 @@ final class IpaInstaller {
                             n += more;
                         }
                         out.write(buf, 0, n);
+                        written += n;
+                        if (taskId != null && (written - lastReported >= (256 << 10))) {
+                            lastReported = written;
+                            float frac = needed > 0 ? Math.min(1f, (float) written / needed) : 0.5f;
+                            float p = startProgress + (endProgress - startProgress) * frac;
+                            InstallProgressStore.updateProgress(taskId, InstallPhase.EXTRACTING, p);
+                        }
                     }
                 }
             }
+            if (taskId != null && payload) {
+                InstallProgressStore.updateProgress(taskId, InstallPhase.EXTRACTING, endProgress);
+            }
         }
         return !any ? -1 : payload ? 0 : 1;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void peekZipMetadataAndIcon(ZipFile zip, ZipEntry infoPlistEntry,
+                                               List<ZipEntry> iconCandidates, String taskId) {
+        String bundleId = null;
+        String displayName = null;
+        List<String> iconPrefixes = Collections.emptyList();
+        if (infoPlistEntry != null) {
+            try {
+                byte[] raw = readZipEntryBytes(zip, infoPlistEntry, 4 << 20);
+                if (raw != null) {
+                    Object parsed = BinaryPlist.parse(raw);
+                    if (parsed instanceof Map) {
+                        Map<String, Object> map = (Map<String, Object>) parsed;
+                        bundleId = BinaryPlist.getString(map, "CFBundleIdentifier");
+                        displayName = BinaryPlist.getString(map, "CFBundleDisplayName");
+                        if (displayName == null || displayName.isEmpty()) {
+                            displayName = BinaryPlist.getString(map, "CFBundleName");
+                        }
+                        iconPrefixes = BinaryPlist.getIconNames(map);
+                    }
+                }
+            } catch (IOException | RuntimeException ignored) { }
+        }
+        Bitmap icon = null;
+        if (!iconCandidates.isEmpty()) {
+            ZipEntry best = pickBestIconEntry(iconCandidates, iconPrefixes);
+            if (best != null) {
+                try {
+                    byte[] rawIcon = readZipEntryBytes(zip, best, 4 << 20);
+                    if (rawIcon != null) {
+                        icon = AppRegistry.decodeIconBytes(rawIcon);
+                    }
+                } catch (IOException | RuntimeException ignored) { }
+            }
+        }
+        InstallProgressStore.updateMeta(taskId, displayName, bundleId, icon);
+    }
+
+    private static ZipEntry pickBestIconEntry(List<ZipEntry> candidates, List<String> prefixes) {
+        List<String> lowerPrefixes = new ArrayList<>();
+        if (prefixes != null) {
+            for (String p : prefixes) {
+                if (p != null && !p.isEmpty()) lowerPrefixes.add(p.toLowerCase(Locale.ROOT));
+            }
+        }
+        ZipEntry best = null;
+        int bestScore = Integer.MIN_VALUE;
+        for (ZipEntry e : candidates) {
+            String full = e.getName().replace('\\', '/');
+            int slash = full.lastIndexOf('/');
+            String fileName = slash >= 0 ? full.substring(slash + 1) : full;
+            String lower = fileName.toLowerCase(Locale.ROOT);
+            if (lower.contains("launch") || lower.contains("default")) continue;
+            int score = 0;
+            boolean matchedPrefix = false;
+            for (String lp : lowerPrefixes) {
+                if (lower.equals(lp + "@3x.png")) { score = 100; matchedPrefix = true; break; }
+                if (lower.equals(lp + "@2x.png")) { score = 90; matchedPrefix = true; break; }
+                if (lower.equals(lp + ".png") || lower.equals(lp)) { score = 80; matchedPrefix = true; break; }
+                if (lower.startsWith(lp)) { score = 70; matchedPrefix = true; }
+            }
+            if (!matchedPrefix) {
+                if (lower.startsWith("appicon60x60@3x")) score = 65;
+                else if (lower.startsWith("appicon60x60@2x")) score = 60;
+                else if (lower.startsWith("appicon")) score = 50;
+                else if (lower.startsWith("icon")) score = 40;
+                else continue;
+            }
+            if (lower.contains("@3x")) score += 6;
+            else if (lower.contains("@2x")) score += 3;
+            if (score > bestScore || (score == bestScore && best != null && e.getSize() > best.getSize())) {
+                bestScore = score;
+                best = e;
+            }
+        }
+        return best;
+    }
+
+    private static byte[] readZipEntryBytes(ZipFile zip, ZipEntry entry, int maxBytes) throws IOException {
+        try (InputStream in = zip.getInputStream(entry)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int total = 0;
+            for (int n; (n = in.read(buf)) > 0; ) {
+                total += n;
+                if (total > maxBytes) return null;
+                out.write(buf, 0, n);
+            }
+            return out.toByteArray();
+        }
     }
 
     private static String readSymlinkTarget(ZipFile zip, ZipEntry e) throws IOException {

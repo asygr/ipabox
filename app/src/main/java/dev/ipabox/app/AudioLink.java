@@ -44,13 +44,90 @@ final class AudioLink {
     private Thread thread;
     private volatile int latencyMs;
 
+    private static AudioLink live;
+    private File livePath;
+    private int boot = Integer.MIN_VALUE;
+
     AudioLink(Context context) {
         this.app = context.getApplicationContext();
         this.audioManager = (AudioManager) this.app.getSystemService(Context.AUDIO_SERVICE);
     }
 
+    /** The process-wide link for path, bound to the current boot's generation. */
+    static synchronized AudioLink obtain(Context app, File path) {
+        return obtain(app, path, Kernel.generation());
+    }
+
+    /**
+     * The process-wide link for path and boot. Ties the reader to its boot generation so an
+     * exiting container never retires a reader already captured for its replacement.
+     */
+    static synchronized AudioLink obtain(Context app, File path, int boot) {
+        AudioLink a = live;
+        if (a != null && a.isRunning() && path.equals(a.livePath)) {
+            a.boot = boot;
+            return a;
+        }
+        if (a != null) a.stop();
+        a = new AudioLink(app);
+        a.livePath = path;
+        a.boot = boot;
+        live = a;
+        return a;
+    }
+
+    /** Stops and forgets the process-wide link when the container ends. */
+    static synchronized void stopLive() {
+        AudioLink a = live;
+        if (a == null) return;
+        live = null;
+        a.stop();
+    }
+
+    /** Retires the live reader only if it still serves the given boot generation. */
+    static synchronized void stopLive(int boot) {
+        AudioLink a = live;
+        if (a == null || a.boot != boot) return;
+        live = null;
+        a.stop();
+    }
+
+    /** Rebuilds the live link so an audio-effects change applies to the active stream immediately. */
+    static void reapplyEffects(Context app) {
+        if (app == null) return;
+        File path = socketPath(app);
+        AudioLink a;
+        synchronized (AudioLink.class) {
+            a = live;
+            if (a == null || !a.isRunning() || !path.equals(a.livePath)) {
+                Log.i(TAG, "reapplyEffects: no live reader to rebuild (live="
+                        + (a != null) + ", running=" + (a != null && a.isRunning()) + ")");
+                return;
+            }
+            live = null;
+            a.stop();
+        }
+        AudioLink next = obtain(app, path);
+        next.start(path);
+        Log.i(TAG, "reapplyEffects: rebuilt reader boot=" + next.boot
+                + " effects=" + ContainerSettings.isAudioEffectsEnabled(app));
+    }
+
+    private boolean isRunning() {
+        return running;
+    }
+
     int outputLatencyMs() {
         return latencyMs;
+    }
+
+    /** Follows whichever AudioLink is currently live so HapticLink stays synced after rebuilds. */
+    static int liveLatencyMs() {
+        AudioLink a;
+        synchronized (AudioLink.class) {
+            a = live;
+        }
+        return a == null ? 0 : a.outputLatencyMs();
     }
 
     /** The socket a system serves the speaker on, beside the device's root (--audio-socket). */

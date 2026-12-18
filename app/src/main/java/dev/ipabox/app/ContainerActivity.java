@@ -4,9 +4,12 @@ package dev.ipabox.app;
 
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.media.AudioManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Outline;
@@ -99,6 +102,10 @@ public class ContainerActivity extends Activity {
             this.icon = icon;
             this.lastUsed = lastUsed;
         }
+    }
+
+    static boolean hasActiveSession() {
+        return activeSession != null;
     }
 
     static void clearLastActiveBundle() {
@@ -199,13 +206,21 @@ public class ContainerActivity extends Activity {
 
     private PanelLink link;
     private MicLink mic;
-    private AudioLink sound;
     private HapticLink haptics;
     private static CameraLink sharedCamera;
     private android.hardware.display.DisplayManager displayManager;
     private android.os.PowerManager powerManager;
     private Object thermalListener;
     private boolean powerSaveRegistered;
+    private boolean ringerRegistered;
+    private final BroadcastReceiver ringerMode = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            boolean ring = am == null || am.getRingerMode() == AudioManager.RINGER_MODE_NORMAL;
+            PanelLink.ringerChanged(getApplicationContext(), ring);
+        }
+    };
     private boolean powerSave;
     private int thermalStatus;
     private boolean hasSyncedRefresh;
@@ -401,7 +416,6 @@ public class ContainerActivity extends Activity {
     private boolean peripheralsStarted;
     private boolean containerRunningForPeripherals;
     private PanelLink pendingPeripheralLink;
-    private AudioLink pendingPeripheralSound;
     private Runnable deferredPeripheralsTask;
     private View edgeHandle;
     private LinearLayout controlPill;
@@ -1001,6 +1015,15 @@ public class ContainerActivity extends Activity {
             }
             powerSaveRegistered = true;
         }
+        if (!ringerRegistered && !ContainerKeepAliveService.isRunning()) {
+            IntentFilter ringerFilter = new IntentFilter(AudioManager.RINGER_MODE_CHANGED_ACTION);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(ringerMode, ringerFilter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(ringerMode, ringerFilter);
+            }
+            ringerRegistered = true;
+        }
         refreshPowerState();
         if (orientationLock != null) orientationLock.start();
         android.view.Display startDisplay = currentDisplay();
@@ -1018,12 +1041,11 @@ public class ContainerActivity extends Activity {
             dispatchPendingLaunch();
         }
         final PanelLink startLink = link;
-        final AudioLink startSound = new AudioLink(this);
-        sound = startSound;
+        AudioManager startAudio = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        startLink.ringer(startAudio == null || startAudio.getRingerMode() == AudioManager.RINGER_MODE_NORMAL);
         peripheralsStarted = false;
         containerRunningForPeripherals = false;
         pendingPeripheralLink = startLink;
-        pendingPeripheralSound = startSound;
         deferredPeripheralsTask = () -> ensurePeripheralsStarted(myGen);
         new Thread(() -> {
             if (sessionGen != myGen || !activityStarted) return;
@@ -1046,7 +1068,15 @@ public class ContainerActivity extends Activity {
             }
             if (state != Kernel.State.FAILED) {
                 startLink.start(PanelLink.socketPath(app));
-                startSound.start(AudioLink.socketPath(app));
+                if (state == Kernel.State.RUNNING
+                        && sessionGen == myGen
+                        && activityStarted
+                        && !startLink.stopped()
+                        && !Kernel.ended()) {
+                    int boot = Kernel.generation();
+                    java.io.File soundPath = AudioLink.socketPath(app);
+                    AudioLink.obtain(app, soundPath, boot).start(soundPath);
+                }
             }
             kernelReadyForLaunch = (state == Kernel.State.RUNNING);
             if (homeReady != null) {
@@ -1106,16 +1136,18 @@ public class ContainerActivity extends Activity {
             fpsHandler.removeCallbacks(deferredPeripheralsTask);
         }
         PanelLink startLink = pendingPeripheralLink;
-        AudioLink startSound = pendingPeripheralSound;
         if (containerRunningForPeripherals && mic == null && MicLink.available(getApplicationContext())) {
             mic = new MicLink(this);
             mic.focus(resumed && hasWindowFocus());
         }
-        if (haptics == null && startSound != null) {
-            haptics = HapticLink.open(this, startSound::outputLatencyMs);
+        if (haptics == null) {
+            haptics = HapticLink.open(this, AudioLink::liveLatencyMs);
         }
         VolumeSync.setForeground(this, true);
-        if (startLink != null) startLink.ringer(true);
+        if (startLink != null) {
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            startLink.ringer(am == null || am.getRingerMode() == AudioManager.RINGER_MODE_NORMAL);
+        }
         if (sharedCamera != null) {
             sharedCamera.attach(this);
             sharedCamera.resume();
@@ -1162,6 +1194,7 @@ public class ContainerActivity extends Activity {
                     return;
                 }
                 if (!ended) continue;
+                AudioLink.stopLive(boot);
                 String why = Kernel.why(app);
                 runOnUiThread(() -> {
                     if (sessionGen == myGen) {
@@ -1191,13 +1224,18 @@ public class ContainerActivity extends Activity {
         peripheralsStarted = false;
         containerRunningForPeripherals = false;
         pendingPeripheralLink = null;
-        pendingPeripheralSound = null;
         volumeKeys.cancel();
         if (displayManager != null) displayManager.unregisterDisplayListener(displayListener);
         if (Build.VERSION.SDK_INT >= 29) unregisterThermalListener();
         if (powerSaveRegistered) {
             powerSaveRegistered = false;
             unregisterReceiver(powerSaveMode);
+        }
+        if (ringerRegistered) {
+            ringerRegistered = false;
+            try {
+                unregisterReceiver(ringerMode);
+            } catch (IllegalArgumentException ignored) { }
         }
         lastDisplayRotationState = -1;
         if (orientationLock != null) orientationLock.stop();
@@ -1229,9 +1267,8 @@ public class ContainerActivity extends Activity {
         revealActiveAtMs = 0L;
         revealFramesBaseline = 0L;
         hideLaunchOverlayImmediate();
-        if (sound != null) {
-            sound.stop();
-            sound = null;
+        if (!ContainerSettings.isBackgroundAudioEnabled(this)) {
+            AudioLink.stopLive();
         }
         if (mic != null) {
             mic.focus(false);

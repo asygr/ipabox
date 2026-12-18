@@ -22,11 +22,17 @@ final class PanelOutbox {
         final boolean hasTime;
         final long nanos;
         final byte[] payload;
+        final long seq;
 
         Event(boolean hasTime, long nanos, byte[] payload) {
+            this(hasTime, nanos, payload, 0L);
+        }
+
+        Event(boolean hasTime, long nanos, byte[] payload, long seq) {
             this.hasTime = hasTime;
             this.nanos = nanos;
             this.payload = payload;
+            this.seq = seq;
         }
     }
 
@@ -36,6 +42,10 @@ final class PanelOutbox {
 
     void enqueueInput(boolean hasTime, long nanos, byte[] payload) {
         inputQueue.addLast(new Event(hasTime, nanos, payload));
+    }
+
+    void enqueueInput(boolean hasTime, long nanos, byte[] payload, long seq) {
+        inputQueue.addLast(new Event(hasTime, nanos, payload, seq));
     }
 
     boolean enqueueSensor(long nanos, byte[] payload) {
@@ -61,8 +71,13 @@ final class PanelOutbox {
      * Requires {@code batch.length} to be at least {@code TIME_SIZE + max_payload_size} (68 bytes).
      */
     int drainBatch(byte[] batch) {
+        return drainBatch(batch, new long[1]);
+    }
+
+    int drainBatch(byte[] batch, long[] maxRingerSeq) {
         ArrayDeque<Event> q = !inputQueue.isEmpty() ? inputQueue : sensorQueue;
         int len = 0;
+        long maxSeq = 0;
         while (!q.isEmpty()) {
             Event next = q.peekFirst();
             boolean emitTime = next.hasTime && next.nanos != sentTime;
@@ -72,6 +87,7 @@ final class PanelOutbox {
                 throw new IllegalArgumentException("batch buffer too small: " + batch.length + " < " + need);
             }
             q.pollFirst();
+            if (next.seq > maxSeq) maxSeq = next.seq;
             if (emitTime) {
                 ByteBuffer.wrap(batch, len, TIME_SIZE).order(ByteOrder.LITTLE_ENDIAN)
                         .putInt(TIME).putLong(next.nanos).putLong(0);
@@ -81,6 +97,7 @@ final class PanelOutbox {
             System.arraycopy(next.payload, 0, batch, len, next.payload.length);
             len += next.payload.length;
         }
+        maxRingerSeq[0] = maxSeq;
         return len;
     }
 }

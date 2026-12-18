@@ -226,26 +226,32 @@ public final class RepoStore {
     }
 
     public static RepoSource parseRepoJson(String url, String rawJson, long fetchedAt) throws JSONException {
-        JSONObject root = new JSONObject(rawJson);
-        String repoName = optFirstString(root, "name");
+        String cleaned = rawJson == null ? "" : rawJson.trim();
+        if (cleaned.startsWith("\uFEFF")) {
+            cleaned = cleaned.substring(1).trim();
+        }
+        JSONObject root = new JSONObject(cleaned);
+        String repoName = optFirstString(root, "name", "title", "sourceName");
         if (repoName.isEmpty()) repoName = url;
         String repoSubtitle = optFirstString(root, "subtitle", "description");
         String repoIcon = optFirstString(root, "iconURL", "iconUrl", "icon");
 
         JSONArray appsArr = root.optJSONArray("apps");
+        if (appsArr == null) appsArr = root.optJSONArray("data");
         List<RepoApp> apps = new ArrayList<>();
         if (appsArr != null) {
             for (int i = 0; i < appsArr.length(); i++) {
                 JSONObject o = appsArr.optJSONObject(i);
                 if (o == null) continue;
-                String name = optFirstString(o, "name");
+                if (isLocked(o)) continue;
+                String name = optFirstString(o, "name", "title", "appName");
+                if (name.isEmpty()) continue;
                 String bundleId = optFirstString(o, "bundleIdentifier", "bundleID", "bundleId");
-                if (name.isEmpty() || bundleId.isEmpty()) continue;
 
-                String dev = optFirstString(o, "developerName", "developer");
+                String dev = optFirstString(o, "developerName", "developer", "author");
                 String subtitle = optFirstString(o, "subtitle");
-                String desc = optFirstString(o, "localizedDescription", "description");
-                String icon = optFirstString(o, "iconURL", "iconUrl", "icon");
+                String desc = optFirstString(o, "localizedDescription", "description", "versionDescription");
+                String icon = optFirstString(o, "iconURL", "iconUrl", "icon", "img");
 
                 List<RepoAppVersion> versions = new ArrayList<>();
                 JSONArray versArr = o.optJSONArray("versions");
@@ -253,31 +259,31 @@ public final class RepoStore {
                     for (int v = 0; v < versArr.length(); v++) {
                         JSONObject vo = versArr.optJSONObject(v);
                         if (vo == null) continue;
-                        String dl = optFirstString(vo, "downloadURL", "downloadUrl", "url");
+                        String dl = optFirstString(vo, "downloadURL", "downloadUrl", "down", "url", "ipa");
                         if (!isHttpUrl(dl)) continue;
-                        String ver = optFirstString(vo, "version", "buildVersion");
+                        String ver = optFirstString(vo, "version", "ver", "buildVersion");
                         if (ver.isEmpty()) ver = "1.0";
                         versions.add(new RepoAppVersion(
                                 ver,
-                                optFirstString(vo, "date", "versionDate"),
+                                optFirstString(vo, "versionDate", "date", "time", "updateTime"),
                                 dl,
-                                vo.optLong("size", 0L),
-                                optFirstString(vo, "localizedDescription", "changelog", "description"),
+                                optSizeBytes(vo, "size", "fileSize"),
+                                optFirstString(vo, "localizedDescription", "changelog", "description", "versionDescription"),
                                 optFirstString(vo, "minOSVersion", "minOsVersion")
                         ));
                     }
                 }
                 if (versions.isEmpty()) {
-                    String dl = optFirstString(o, "downloadURL", "downloadUrl");
+                    String dl = optFirstString(o, "downloadURL", "downloadUrl", "down", "url", "ipa");
                     if (isHttpUrl(dl)) {
-                        String ver = optFirstString(o, "version");
+                        String ver = optFirstString(o, "version", "ver", "buildVersion");
                         if (ver.isEmpty()) ver = "1.0";
                         versions.add(new RepoAppVersion(
                                 ver,
-                                optFirstString(o, "versionDate", "date"),
+                                optFirstString(o, "versionDate", "date", "time", "updateTime"),
                                 dl,
-                                o.optLong("size", 0L),
-                                optFirstString(o, "versionDescription", "localizedDescription", "changelog"),
+                                optSizeBytes(o, "size", "fileSize"),
+                                optFirstString(o, "versionDescription", "localizedDescription", "changelog", "description"),
                                 optFirstString(o, "minOSVersion", "minOsVersion")
                         ));
                     }
@@ -287,6 +293,56 @@ public final class RepoStore {
             }
         }
         return new RepoSource(url, repoName, repoSubtitle, repoIcon, apps, null, fetchedAt);
+    }
+
+    private static boolean isLocked(JSONObject o) {
+        if (o.isNull("lock")) return false;
+        Object v = o.opt("lock");
+        if (v instanceof Boolean) return (Boolean) v;
+        if (v instanceof Number) return ((Number) v).intValue() != 0;
+        String s = String.valueOf(v).trim();
+        return "1".equals(s) || "true".equalsIgnoreCase(s);
+    }
+
+    private static long optSizeBytes(JSONObject obj, String... keys) {
+        for (String k : keys) {
+            if (obj.isNull(k)) continue;
+            Object raw = obj.opt(k);
+            if (raw instanceof Number) {
+                long n = ((Number) raw).longValue();
+                if (n > 0) return n;
+            } else if (raw != null) {
+                String s = String.valueOf(raw).trim().toUpperCase(Locale.ROOT);
+                if (s.isEmpty()) continue;
+                try {
+                    long mult = 1L;
+                    if (s.endsWith("GB")) {
+                        mult = 1024L * 1024L * 1024L;
+                        s = s.substring(0, s.length() - 2).trim();
+                    } else if (s.endsWith("MB")) {
+                        mult = 1024L * 1024L;
+                        s = s.substring(0, s.length() - 2).trim();
+                    } else if (s.endsWith("KB")) {
+                        mult = 1024L;
+                        s = s.substring(0, s.length() - 2).trim();
+                    } else if (s.endsWith("G")) {
+                        mult = 1024L * 1024L * 1024L;
+                        s = s.substring(0, s.length() - 1).trim();
+                    } else if (s.endsWith("M")) {
+                        mult = 1024L * 1024L;
+                        s = s.substring(0, s.length() - 1).trim();
+                    } else if (s.endsWith("K")) {
+                        mult = 1024L;
+                        s = s.substring(0, s.length() - 1).trim();
+                    } else if (s.endsWith("B")) {
+                        s = s.substring(0, s.length() - 1).trim();
+                    }
+                    double d = Double.parseDouble(s);
+                    if (d > 0) return Math.round(d * mult);
+                } catch (NumberFormatException ignored) { }
+            }
+        }
+        return 0L;
     }
 
     private static String optFirstString(JSONObject obj, String... keys) {
@@ -374,8 +430,18 @@ public final class RepoStore {
         if (app == null || ver == null || !isHttpUrl(ver.downloadUrl)) {
             return new IpaInstaller.InstallResult(false, "Invalid download URL", null, null);
         }
+        Bitmap cachedIcon = !app.iconUrl.isEmpty() ? ICON_CACHE.get(app.iconUrl) : null;
+        if (cachedIcon == null && isHttpUrl(app.iconUrl)) {
+            File diskIcon = new File(iconCacheDir(c), sha256(app.iconUrl) + ".img");
+            if (diskIcon.isFile() && diskIcon.length() > 0) {
+                cachedIcon = decodeScaledBitmap(diskIcon, 192);
+                if (cachedIcon != null) ICON_CACHE.put(app.iconUrl, cachedIcon);
+            }
+        }
+        String taskId = InstallProgressStore.begin(app.name, app.bundleId, cachedIcon, InstallPhase.DOWNLOADING);
         File dlDir = new File(c.getCacheDir(), "repo-downloads");
         if (!dlDir.isDirectory() && !dlDir.mkdirs()) {
+            InstallProgressStore.fail(taskId);
             return new IpaInstaller.InstallResult(false, "Cannot create download cache", null, null);
         }
         String safeName = app.name.replaceAll("[^A-Za-z0-9._-]", "_");
@@ -386,6 +452,7 @@ public final class RepoStore {
             conn = openWithRedirects(ver.downloadUrl, 10000, 30000);
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
+                InstallProgressStore.fail(taskId);
                 return new IpaInstaller.InstallResult(false, "HTTP " + code, app.bundleId, app.name);
             }
             long total = conn.getContentLengthLong();
@@ -399,20 +466,27 @@ public final class RepoStore {
                 byte[] buf = new byte[65536];
                 for (int n; (n = in.read(buf)) > 0; ) {
                     if (cancelFlag != null && cancelFlag.get()) {
+                        InstallProgressStore.fail(taskId);
                         return new IpaInstaller.InstallResult(false, c.getString(R.string.repo_download_cancelled), app.bundleId, app.name);
                     }
                     out.write(buf, 0, n);
                     done += n;
                     long now = System.currentTimeMillis();
-                    if (progressCb != null && (now - lastNotify >= 150 || (total > 0 && done >= total))) {
+                    if (now - lastNotify >= 100 || (total > 0 && done >= total)) {
                         lastNotify = now;
-                        progressCb.onProgress(done, total);
+                        if (progressCb != null) progressCb.onProgress(done, total);
+                        float dlFrac = total > 0
+                                ? Math.min(1f, (float) done / total)
+                                : (0.85f * (1f - (float) Math.exp(-done / (32f * 1024f * 1024f))));
+                        InstallProgressStore.updateProgress(taskId, InstallPhase.DOWNLOADING, 0.70f * dlFrac);
                     }
                 }
             }
             if (progressCb != null) progressCb.onProgress(done, total > 0 ? total : done);
-            return IpaInstaller.installFile(c, tmpFile, safeName + ".ipa");
+            InstallProgressStore.updateProgress(taskId, InstallPhase.DOWNLOADING, 0.70f);
+            return IpaInstaller.installFile(c, tmpFile, safeName + ".ipa", taskId, 0.70f, 0.92f);
         } catch (IOException | RuntimeException e) {
+            InstallProgressStore.fail(taskId);
             Log.e(TAG, "Repo download/install failed for " + app.bundleId, e);
             return new IpaInstaller.InstallResult(
                     false, e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName(),

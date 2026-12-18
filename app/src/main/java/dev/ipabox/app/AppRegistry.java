@@ -69,6 +69,16 @@ final class AppRegistry {
             "com.apple.carkit.DNDBuddy"
     ));
     private static final Set<String> HIDDEN_INTERNAL_BUNDLES = Collections.singleton("dev.idroid.install");
+    private static final Set<String> NON_REMOVABLE_BUNDLES = new HashSet<>(Arrays.asList(
+            "com.apple.Preferences",
+            "com.apple.mobilesafari",
+            "com.apple.springboard",
+            "com.apple.mobileslideshow",
+            "com.apple.camera",
+            "com.apple.mobilephone",
+            "com.apple.MobileSMS",
+            "com.apple.AppStore"
+    ));
     private static final LruCache<String, AppInfo> APP_CACHE = new LruCache<String, AppInfo>(8 << 20) {
         @Override protected int sizeOf(String key, AppInfo info) {
             return 512 + (info.icon == null ? 0 : info.icon.getAllocationByteCount());
@@ -83,9 +93,10 @@ final class AppRegistry {
         final File containerDir;
         final Bitmap icon;
         final boolean system;
+        final boolean removable;
 
         AppInfo(String bundleId, String displayName, String version, File bundleDir, File containerDir,
-                Bitmap icon, boolean system) {
+                Bitmap icon, boolean system, boolean removable) {
             this.bundleId = bundleId;
             this.displayName = displayName;
             this.version = version;
@@ -93,6 +104,7 @@ final class AppRegistry {
             this.containerDir = containerDir;
             this.icon = icon;
             this.system = system;
+            this.removable = removable;
         }
     }
 
@@ -146,7 +158,7 @@ final class AppRegistry {
             if (items == null) continue;
             for (File item : items) {
                 if (!item.isDirectory() || !item.getName().endsWith(".app")) continue;
-                AppInfo info = readApp(item, containerDir, false, null, false, false);
+                AppInfo info = readApp(item, containerDir, false, null, false, false, true);
                 if (info != null && !HIDDEN_INTERNAL_BUNDLES.contains(info.bundleId)) apps.add(info);
             }
         }
@@ -161,11 +173,11 @@ final class AppRegistry {
         if (items != null) {
             for (File item : items) {
                 if (!item.isDirectory() || !item.getName().endsWith(".app")) continue;
-                AppInfo info = readApp(item, item, true, null, true, false);
+                AppInfo info = readApp(item, item, true, null, true, false, false);
                 if (info == null) continue;
                 String friendly = systemToolLabel(c, info.bundleId, info.displayName);
                 byId.putIfAbsent(info.bundleId, new AppInfo(info.bundleId, friendly, info.version,
-                        info.bundleDir, info.containerDir, info.icon, true));
+                        info.bundleDir, info.containerDir, info.icon, true, info.removable));
             }
         }
         File containers = new File(Kernel.home(c), "root/private/var/containers/Bundle/Application");
@@ -177,11 +189,11 @@ final class AppRegistry {
                 if (containerItems == null) continue;
                 for (File item : containerItems) {
                     if (!item.isDirectory() || !item.getName().endsWith(".app")) continue;
-                    AppInfo info = readApp(item, containerDir, true, null, true, true);
+                    AppInfo info = readApp(item, containerDir, true, null, true, true, true);
                     if (info == null) continue;
                     String friendly = systemToolLabel(c, info.bundleId, info.displayName);
                     byId.putIfAbsent(info.bundleId, new AppInfo(info.bundleId, friendly, info.version,
-                            info.bundleDir, info.containerDir, info.icon, true));
+                            info.bundleDir, info.containerDir, info.icon, true, info.removable));
                 }
             }
         }
@@ -242,12 +254,12 @@ final class AppRegistry {
                 if (items == null) continue;
                 for (File item : items) {
                     if (!item.isDirectory() || !item.getName().endsWith(".app")) continue;
-                    AppInfo info = readApp(item, containerDir, appleSystem, target, false, appleSystem);
+                    AppInfo info = readApp(item, containerDir, appleSystem, target, false, appleSystem, true);
                     if (info != null) {
                         if (appleSystem) {
                             String friendly = systemToolLabel(c, info.bundleId, info.displayName);
                             return new AppInfo(info.bundleId, friendly, info.version, info.bundleDir,
-                                    info.containerDir, info.icon, true);
+                                    info.containerDir, info.icon, true, info.removable);
                         }
                         return info;
                     }
@@ -259,11 +271,11 @@ final class AppRegistry {
         if (sysItems != null) {
             for (File item : sysItems) {
                 if (!item.isDirectory() || !item.getName().endsWith(".app")) continue;
-                AppInfo info = readApp(item, item, true, target, false, false);
+                AppInfo info = readApp(item, item, true, target, false, false, false);
                 if (info != null) {
                     String friendly = systemToolLabel(c, info.bundleId, info.displayName);
                     return new AppInfo(info.bundleId, friendly, info.version, info.bundleDir,
-                            info.containerDir, info.icon, true);
+                            info.containerDir, info.icon, true, info.removable);
                 }
             }
         }
@@ -367,8 +379,15 @@ final class AppRegistry {
         return true;
     }
 
+    static boolean canUninstall(Context c, AppInfo app) {
+        if (app == null || !app.removable || app.bundleId == null || app.bundleId.isEmpty()) return false;
+        if (NON_REMOVABLE_BUNDLES.contains(app.bundleId)) return false;
+        File bundleRoot = new File(Kernel.home(c), "root/private/var/containers/Bundle/Application");
+        return app.containerDir != null && hasCanonicalParent(app.containerDir, bundleRoot);
+    }
+
     static boolean uninstallApp(Context c, AppInfo app) {
-        if (app == null || app.system) return false;
+        if (!canUninstall(c, app)) return false;
         boolean hasDaemon = ContainerBridge.hasDirectLaunchDaemon(c);
         if (hasDaemon && Kernel.isRunning()) {
             ContainerBridge.requestUninstall(c, app.bundleId);
@@ -392,6 +411,7 @@ final class AppRegistry {
         }
         HomeShortcuts.removeForApp(c, app.bundleId);
         ContainerSettings.removeAppPinState(c, app.bundleId);
+        APP_CACHE.evictAll();
         return true;
     }
 
@@ -507,11 +527,12 @@ final class AppRegistry {
 
     private static AppInfo readApp(File appDir, File containerDir, boolean system,
                                    Set<String> allowedBundleIds, boolean requireLaunchableSystem,
-                                   boolean requireAppleBundleId) {
+                                   boolean requireAppleBundleId, boolean inBundleContainer) {
         File plist = new File(appDir, "Info.plist");
         if (!plist.isFile()) return null;
         String cacheKey = appDir.getPath() + ":" + plist.lastModified() + ":" + plist.length()
-                + (system ? ":sys:" : ":usr:") + Locale.getDefault().toLanguageTag();
+                + (system ? ":sys:" : ":usr:") + (inBundleContainer ? ":rm:" : ":nr:")
+                + Locale.getDefault().toLanguageTag();
         AppInfo cached = APP_CACHE.get(cacheKey);
         if (cached != null) {
             return allowedBundleIds == null || allowedBundleIds.contains(cached.bundleId) ? cached : null;
@@ -531,7 +552,8 @@ final class AppRegistry {
             if (version == null || version.isEmpty()) version = BinaryPlist.getString(map, "CFBundleVersion");
             if (version == null) version = "";
             Bitmap icon = loadIcon(appDir, BinaryPlist.getIconNames(map));
-            AppInfo info = new AppInfo(bundleId, displayName, version, appDir, containerDir, icon, system);
+            boolean removable = inBundleContainer && !NON_REMOVABLE_BUNDLES.contains(bundleId);
+            AppInfo info = new AppInfo(bundleId, displayName, version, appDir, containerDir, icon, system, removable);
             APP_CACHE.put(cacheKey, info);
             return info;
         } catch (IOException | RuntimeException e) {
@@ -543,7 +565,7 @@ final class AppRegistry {
         return name.endsWith(".app") ? name.substring(0, name.length() - 4) : name;
     }
 
-    private static Bitmap loadIcon(File appDir, List<String> prefixes) {
+    static Bitmap loadIcon(File appDir, List<String> prefixes) {
         List<String> lowerPrefixes = new ArrayList<>();
         if (prefixes != null) {
             for (String prefix : prefixes) {
@@ -599,13 +621,21 @@ final class AppRegistry {
     private static Bitmap decodeIconFile(File f) {
         if (!f.isFile()) return null;
         try {
-            byte[] raw = ApplePng.readBytes(f);
+            return decodeIconBytes(ApplePng.readBytes(f));
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    static Bitmap decodeIconBytes(byte[] raw) {
+        if (raw == null || raw.length == 0) return null;
+        try {
             ApplePng.DecodedPixels decoded = ApplePng.decodeCgbi(raw);
             if (decoded != null) {
                 return Bitmap.createBitmap(decoded.argb, decoded.width, decoded.height, Bitmap.Config.ARGB_8888);
             }
             return BitmapFactory.decodeByteArray(raw, 0, raw.length);
-        } catch (IOException | RuntimeException e) {
+        } catch (RuntimeException e) {
             return null;
         }
     }

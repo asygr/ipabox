@@ -11,6 +11,8 @@ import java.io.OutputStream;
 import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Private Unix socket panel link to ikernel (touches/keys out, power/refresh/fallback frames in).
@@ -56,8 +58,17 @@ final class PanelLink {
     private File path;
     private volatile HostSocket socket;
     private volatile boolean firstTouch;
-    private volatile boolean ringer = true;
-    private volatile boolean ringerSet;
+    private static final class RingerState {
+        final boolean ring;
+        final long seq;
+        RingerState(boolean ring, long seq) { this.ring = ring; this.seq = seq; }
+    }
+    private static volatile RingerState ringerState = new RingerState(
+            true, Math.max(1L, android.os.SystemClock.elapsedRealtime() / 1000L));
+    private static volatile long ringerDeliveredSeq = 0;
+    private static final ExecutorService RINGER_DELIVERY =
+            Executors.newSingleThreadExecutor(r -> new Thread(r, "ringer-delivery"));
+    private static volatile WeakReference<PanelLink> sConnectedPanel = new WeakReference<>(null);
     private Thread reader, writer;
 
     PanelLink(Listener listener, android.content.Context context) {
@@ -85,6 +96,11 @@ final class PanelLink {
     /** True once stop() has retired this link (distinguished from temporary socket disconnects). */
     synchronized boolean stopped() {
         return !running;
+    }
+
+    /** Whether this link currently has a live socket to the guest. */
+    boolean connected() {
+        return running && socket != null;
     }
 
     void stop() {
@@ -175,16 +191,78 @@ final class PanelLink {
         keyPair(PAGE_KEYBOARD, USAGE_RETURN, true, USAGE_RETURN, false);
     }
 
-    /** The ring/silent switch's position: at ring, or at silent. Each new server is told it. */
+    /**
+     * Records the phone's ring/silent position process-wide even when no panel link is connected.
+     */
+    static void rememberRinger(boolean ring) {
+        synchronized (PanelLink.class) {
+            RingerState s = ringerState;
+            if (s.ring != ring) {
+                long seq = Math.max(android.os.SystemClock.elapsedRealtime() / 1000L, s.seq + 1);
+                ringerState = new RingerState(ring, seq);
+            }
+        }
+    }
+
+    /** Records the ring/silent position and sends it on this live link if connected. */
     void ringer(boolean ring) {
-        if (ringerSet && ringer == ring) return;
-        ringer = ring;
-        ringerSet = true;
-        sendRinger();
+        boolean changed;
+        synchronized (PanelLink.class) { changed = ringerState.ring != ring; }
+        rememberRinger(ring);
+        if (changed && connected()) sendRinger();
+    }
+
+    /** Delivers a ring/silent change to the guest even while the panel Activity is in background. */
+    static void ringerChanged(android.content.Context app, boolean ring) {
+        rememberRinger(ring);
+        RINGER_DELIVERY.execute(() -> {
+            final RingerState s = ringerState;
+            if (s.seq <= ringerDeliveredSeq) return;
+            PanelLink live = connectedInstance();
+            if (live != null) {
+                if (!live.ringerOnOutbox(s)) {
+                    android.util.Log.w("IpaBoxRinger", "version " + s.seq + " not queued; will retry");
+                }
+            } else if (sendRingerToGuest(app, s)) {
+                ringerDeliveredSeq = Math.max(ringerDeliveredSeq, s.seq);
+            }
+        });
+    }
+
+    private static PanelLink connectedInstance() {
+        PanelLink p = sConnectedPanel.get();
+        return p != null && p.connected() ? p : null;
+    }
+
+    private boolean ringerOnOutbox(RingerState s) {
+        synchronized (queueLock) {
+            if (!running || socket == null) return false;
+            outbox.enqueueInput(false, 0, packet(KEY).putInt(0x0B).putInt(0x2E)
+                    .putInt(s.ring ? 1 : 0).putInt((int) s.seq).array(), s.seq);
+            queueLock.notify();
+            return true;
+        }
     }
 
     private void sendRinger() {
-        send(packet(KEY).putInt(0x0B).putInt(0x2E).putInt(ringer ? 1 : 0).putInt(0));
+        RingerState s = ringerState;
+        send(packet(KEY).putInt(0x0B).putInt(0x2E).putInt(s.ring ? 1 : 0).putInt((int) s.seq));
+    }
+
+    static boolean sendRingerToGuest(android.content.Context c, RingerState state) {
+        File sockPath = socketPath(c);
+        if (!sockPath.exists()) return false;
+        try (HostSocket s = HostSocket.connect(sockPath)) {
+            OutputStream out = s.getOutputStream();
+            out.write(packet(NO_PICTURES).putInt(1).putInt(0).putInt(0).putInt(0).array());
+            out.write(packet(KEY).putInt(0x0B).putInt(0x2E)
+                    .putInt(state.ring ? 1 : 0).putInt((int) state.seq).array());
+            out.flush();
+            return true;
+        } catch (IOException e) {
+            android.util.Log.w("IpaBoxRinger", "control ringer connect failed", e);
+            return false;
+        }
     }
 
     private static ByteBuffer packet(int magic) {
@@ -256,6 +334,7 @@ final class PanelLink {
                 sendRinger();
                 MotionSensors msConnect = sensors;
                 if (msConnect != null) msConnect.seedHostOrientation();
+                sConnectedPanel = new WeakReference<>(this);
                 listener.onConnection(this, true);
                 notified = true;
                 DataInputStream in = new DataInputStream(s.getInputStream());
@@ -287,6 +366,7 @@ final class PanelLink {
                         outbox.reset();
                     }
                 }
+                if (sConnectedPanel.get() == this) sConnectedPanel = new WeakReference<>(null);
                 if (notified) listener.onConnection(this, false);
             }
             try {
@@ -303,8 +383,10 @@ final class PanelLink {
         } catch (SecurityException | IllegalArgumentException ignored) {
         }
         byte[] batch = new byte[1024];
+        long[] maxRingerSeq = new long[1];
         while (running) {
             int len;
+            maxRingerSeq[0] = 0;
             HostSocket s;
             synchronized (queueLock) {
                 while (running && (socket == null || outbox.isEmpty())) {
@@ -316,13 +398,16 @@ final class PanelLink {
                 }
                 if (!running) return;
                 s = socket;
-                len = outbox.drainBatch(batch);
+                len = outbox.drainBatch(batch, maxRingerSeq);
             }
             if (s == null || len == 0) continue;
             try {
                 OutputStream out = s.getOutputStream();
                 out.write(batch, 0, len);
                 out.flush();
+                if (maxRingerSeq[0] > ringerDeliveredSeq) {
+                    ringerDeliveredSeq = maxRingerSeq[0];
+                }
             } catch (IOException ignored) {
             }
         }

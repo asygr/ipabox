@@ -7,9 +7,14 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.ServiceInfo;
 import android.graphics.drawable.Icon;
+import android.media.AudioManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -37,6 +42,8 @@ public final class ContainerKeepAliveService extends Service {
     private final ExecutorService watchdogExecutor = Executors.newSingleThreadExecutor();
     private final AtomicBoolean checkingHealth = new AtomicBoolean(false);
     private volatile long startedAtMs;
+    private BroadcastReceiver ringerMode;
+    private boolean ringerRegistered;
 
     private final Runnable healthCheck = new Runnable() {
         @Override
@@ -105,6 +112,7 @@ public final class ContainerKeepAliveService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? ACTION_START : intent.getAction();
         if (ACTION_STOP.equals(action)) {
+            stopRingerWatch();
             handler.removeCallbacks(healthCheck);
             instance = null;
             VolumeSync.stop();
@@ -117,10 +125,64 @@ public final class ContainerKeepAliveService extends Service {
         instance = this;
         startedAtMs = SystemClock.uptimeMillis();
         VolumeSync.attachBackground(getApplicationContext());
-        startForeground(NOTIFICATION_ID, notification());
+        Notification n = notification();
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(NOTIFICATION_ID, n,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                            | ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+        } else {
+            startForeground(NOTIFICATION_ID, n);
+        }
+        startRingerWatch();
         handler.removeCallbacks(healthCheck);
         handler.postDelayed(healthCheck, HEALTH_CHECK_INTERVAL_MS);
         return START_NOT_STICKY;
+    }
+
+    static void refreshRingerWatch(Context c) {
+        ContainerKeepAliveService svc = instance;
+        if (svc == null) return;
+        final Context app = c.getApplicationContext();
+        svc.handler.post(() -> {
+            if (instance != svc) return;
+            if (ContainerSettings.isBackgroundAudioEnabled(app)) svc.startRingerWatch();
+            else svc.stopRingerWatch();
+        });
+    }
+
+    private void startRingerWatch() {
+        if (ringerRegistered) return;
+        final Context app = getApplicationContext();
+        if (!ContainerSettings.isBackgroundAudioEnabled(app)) return;
+        AudioManager am = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) return;
+        ringerMode = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, Intent intent) {
+                AudioManager mgr = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE);
+                if (mgr == null) return;
+                boolean ring = mgr.getRingerMode() == AudioManager.RINGER_MODE_NORMAL;
+                PanelLink.ringerChanged(app, ring);
+            }
+        };
+        IntentFilter filter = new IntentFilter(AudioManager.RINGER_MODE_CHANGED_ACTION);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(ringerMode, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(ringerMode, filter);
+        }
+        ringerRegistered = true;
+        boolean ring = am.getRingerMode() == AudioManager.RINGER_MODE_NORMAL;
+        PanelLink.rememberRinger(ring);
+    }
+
+    private void stopRingerWatch() {
+        if (!ringerRegistered) return;
+        try {
+            unregisterReceiver(ringerMode);
+        } catch (IllegalArgumentException ignored) { }
+        ringerMode = null;
+        ringerRegistered = false;
     }
 
     private Notification notification() {
@@ -159,6 +221,7 @@ public final class ContainerKeepAliveService extends Service {
 
     @Override
     public void onDestroy() {
+        stopRingerWatch();
         handler.removeCallbacks(healthCheck);
         watchdogExecutor.shutdownNow();
         if (instance == this) {

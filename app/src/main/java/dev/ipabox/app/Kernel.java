@@ -319,6 +319,7 @@ final class Kernel {
     }
 
     static synchronized void shutdown() {
+        AudioLink.stopLive();
         ContainerKeepAliveService.stopRunningInstance();
         WifiLink.stop();
         VolumeSync.stop();
@@ -402,6 +403,7 @@ final class Kernel {
 
     private static void killAll() {
         closeVideo();
+        AudioLink.stopLive();
         long began = android.os.SystemClock.uptimeMillis();
         GpuHost.clearHostProcess();
         File[] entries = new File("/proc").listFiles();

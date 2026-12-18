@@ -83,6 +83,8 @@ public final class OtaInstaller {
         }
 
         Context app = c.getApplicationContext();
+        String taskId = InstallProgressStore.begin(
+                InstallProgressStore.cleanDisplayName(fileNameFromUrl(targetUrl)), null, null, InstallPhase.WAITING);
         File tmpFile = new File(app.getCacheDir(), "ota-" + System.currentTimeMillis() + ".ipa");
         try {
             String ipaUrl = targetUrl;
@@ -100,6 +102,7 @@ public final class OtaInstaller {
                     OtaManifest.ManifestInfo info = parseManifest(body, targetUrl);
                     ipaUrl = info.ipaUrl;
                     if (info.title != null && !info.title.isEmpty()) {
+                        InstallProgressStore.updateMeta(taskId, info.title, null, null);
                         displayName = info.title.endsWith(".ipa") ? info.title : info.title + ".ipa";
                     } else {
                         displayName = fileNameFromUrl(ipaUrl);
@@ -108,12 +111,15 @@ public final class OtaInstaller {
             }
 
             if (ipaUrl != null) {
-                downloadToFile(ipaUrl, allowSelfSignedTls, tmpFile, listener);
+                downloadToFile(ipaUrl, allowSelfSignedTls, tmpFile, listener, taskId);
+            } else {
+                InstallProgressStore.updateProgress(taskId, InstallPhase.DOWNLOADING, 0.70f);
             }
 
             if (listener != null) listener.onProgress("installing", tmpFile.length(), tmpFile.length());
-            IpaInstaller.InstallResult res = IpaInstaller.installFile(app, tmpFile, displayName);
+            IpaInstaller.InstallResult res = IpaInstaller.installFile(app, tmpFile, displayName, taskId, 0.70f, 0.92f);
             if (!res.ok) {
+                InstallProgressStore.fail(taskId);
                 return new Result(false, false, res.error != null ? res.error : "Install failed", null, null);
             }
             if (!Kernel.isRunning()) {
@@ -121,9 +127,11 @@ public final class OtaInstaller {
             }
             return new Result(true, false, null, res.bundleId, res.displayName);
         } catch (SSLException e) {
+            InstallProgressStore.fail(taskId);
             Log.w(TAG, "OTA TLS error for " + targetUrl, e);
             return new Result(false, true, String.valueOf(e.getMessage()), null, null);
         } catch (IOException | RuntimeException e) {
+            InstallProgressStore.fail(taskId);
             Log.e(TAG, "OTA install error for " + targetUrl, e);
             return new Result(false, false, String.valueOf(e.getMessage()), null, null);
         } finally {
@@ -152,7 +160,8 @@ public final class OtaInstaller {
         }
     }
 
-    private static void downloadToFile(String urlStr, boolean allowSelfSignedTls, File dst, ProgressListener listener)
+    private static void downloadToFile(String urlStr, boolean allowSelfSignedTls, File dst,
+                                       ProgressListener listener, String taskId)
             throws IOException {
         HttpURLConnection conn = openConnection(urlStr, allowSelfSignedTls);
         try {
@@ -160,6 +169,7 @@ public final class OtaInstaller {
             if (code >= 400) throw new IOException("HTTP " + code + " " + conn.getResponseMessage());
             long totalLen = conn.getContentLengthLong();
             if (listener != null) listener.onProgress("downloading", 0, Math.max(0L, totalLen));
+            if (taskId != null) InstallProgressStore.updateProgress(taskId, InstallPhase.DOWNLOADING, 0.02f);
             try (InputStream in = conn.getInputStream(); OutputStream out = new FileOutputStream(dst)) {
                 byte[] buf = new byte[64 * 1024];
                 long done = 0L;
@@ -167,12 +177,19 @@ public final class OtaInstaller {
                 for (int n; (n = in.read(buf)) > 0; ) {
                     out.write(buf, 0, n);
                     done += n;
-                    if (listener != null && done - lastNotify >= 64 * 1024) {
+                    if (done - lastNotify >= 64 * 1024) {
                         lastNotify = done;
-                        listener.onProgress("downloading", done, Math.max(0L, totalLen));
+                        if (listener != null) listener.onProgress("downloading", done, Math.max(0L, totalLen));
+                        if (taskId != null) {
+                            float dlFrac = totalLen > 0
+                                    ? Math.min(1f, (float) done / totalLen)
+                                    : (0.85f * (1f - (float) Math.exp(-done / (32f * 1024f * 1024f))));
+                            InstallProgressStore.updateProgress(taskId, InstallPhase.DOWNLOADING, 0.70f * dlFrac);
+                        }
                     }
                 }
                 if (listener != null) listener.onProgress("downloading", done, Math.max(0L, totalLen));
+                if (taskId != null) InstallProgressStore.updateProgress(taskId, InstallPhase.DOWNLOADING, 0.70f);
             }
         } finally {
             conn.disconnect();

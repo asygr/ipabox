@@ -36,8 +36,8 @@ android {
         applicationId = "dev.ipabox.app"
         minSdk = 26
         targetSdk = 33
-        versionCode = 48
-        versionName = "0.20.0"
+        versionCode = 49
+        versionName = "0.21.0"
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -93,11 +93,13 @@ android {
 }
 
 val upstreamApkProp = providers.gradleProperty("ipabox.upstreamApk")
-    .orElse(rootProject.layout.projectDirectory.file("build/upstream/iDroid-d3be70f.apk").asFile.absolutePath)
+    .orElse(rootProject.layout.projectDirectory.file("build/upstream/iDroid-2e849b6.apk").asFile.absolutePath)
 val customNativeDirProp = providers.gradleProperty("ipabox.customNativeDir")
     .orElse(rootProject.layout.projectDirectory.dir("build/custom-native").asFile.absolutePath)
 val customGpuBundleDirProp = providers.gradleProperty("ipabox.customGpuBundleDir")
     .orElse(rootProject.layout.projectDirectory.dir("build/custom-gpu-bundle/reims-graphics.bundle").asFile.absolutePath)
+val customDaemonsDirProp = providers.gradleProperty("ipabox.customDaemonsDir")
+    .orElse(rootProject.layout.projectDirectory.dir("build/custom-daemons").asFile.absolutePath)
 val gpuNativeDirProp = providers.gradleProperty("ipabox.gpuNativeDir")
     .orElse("")
 val ipaboxNativeDirProp = providers.gradleProperty("ipabox.nativeDir")
@@ -114,6 +116,10 @@ val stageRuntimeBinaries = tasks.register("stageRuntimeBinaries") {
         if (f.isDirectory) fileTree(f) else files()
     })
     inputs.files(customGpuBundleDirProp.map { dir ->
+        val f = File(dir)
+        if (f.isDirectory) fileTree(f) else files()
+    })
+    inputs.files(customDaemonsDirProp.map { dir ->
         val f = File(dir)
         if (f.isDirectory) fileTree(f) else files()
     })
@@ -238,6 +244,15 @@ val stageRuntimeBinaries = tasks.register("stageRuntimeBinaries") {
             val bundleDst = File(assetsRoot, "gpu/reims-graphics.bundle")
             if (bundleDst.exists()) bundleDst.deleteRecursively()
             customGpuBundleDir.copyRecursively(bundleDst, overwrite = true)
+        }
+
+        val customDaemonsDir = File(customDaemonsDirProp.get())
+        if (customDaemonsDir.isDirectory) {
+            customDaemonsDir.listFiles()?.filter { it.isFile }?.forEach { src ->
+                val dst = File(assetsRoot, "daemons/${src.name}")
+                dst.parentFile?.mkdirs()
+                src.copyTo(dst, overwrite = true)
+            }
         }
 
         if (!licenseSrc.isFile) {

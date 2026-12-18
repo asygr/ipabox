@@ -256,9 +256,13 @@ final class DevBridgeServer {
                 writeJson(out, 400, "Bad Request", "{\"ok\":false,\"error\":\"Missing bundleId\"}");
                 return;
             }
-            AppRegistry.AppInfo target = findUserApp(bundleId);
+            AppRegistry.AppInfo target = AppRegistry.findApp(app, bundleId);
             if (target == null) {
                 writeJson(out, 404, "Not Found", "{\"ok\":false,\"error\":\"App not found\"}");
+                return;
+            }
+            if (!AppRegistry.canUninstall(app, target)) {
+                writeJson(out, 403, "Forbidden", "{\"ok\":false,\"error\":\"System app cannot be uninstalled\"}");
                 return;
             }
             boolean ok = AppRegistry.uninstallApp(app, target);

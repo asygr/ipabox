@@ -52,6 +52,7 @@ public final class ContainerSettings {
     private static final String KEY_CAMERA = "iphone_camera_enabled";
     private static final String KEY_MIC = "guest_microphone_enabled";
     private static final String KEY_AUDIO_EFFECTS = "system_audio_effects";
+    private static final String KEY_BACKGROUND_AUDIO = "background_audio";
     private static final String KEY_SILEO = "sileo_enabled";
     private static final String KEY_TWEAKS = "tweaks_enabled";
     private static final String KEY_DEV_BRIDGE = "dev_bridge_enabled";
@@ -254,6 +255,14 @@ public final class ContainerSettings {
 
     static void setAudioEffectsEnabled(Context c, boolean enabled) {
         prefs(c).edit().putBoolean(KEY_AUDIO_EFFECTS, enabled).apply();
+    }
+
+    static boolean isBackgroundAudioEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_BACKGROUND_AUDIO, true);
+    }
+
+    static void setBackgroundAudioEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean(KEY_BACKGROUND_AUDIO, enabled).apply();
     }
 
     static boolean isSileoEnabled(Context c) {
