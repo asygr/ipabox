@@ -483,8 +483,18 @@ public final class ContainerSettings {
     public static String normalizeDeviceModel(String raw) {
         if (raw == null) return null;
         String s = raw.trim();
-        if (!s.startsWith("iPhone")) return null;
-        String rest = s.substring(6);
+        String lower = s.toLowerCase(java.util.Locale.ROOT);
+        String prefix;
+        if (lower.startsWith("iphone")) {
+            prefix = "iPhone";
+        } else if (lower.startsWith("ipad")) {
+            prefix = "iPad";
+        } else if (lower.startsWith("ipod")) {
+            prefix = "iPod";
+        } else {
+            return null;
+        }
+        String rest = s.substring(prefix.length());
         int comma = rest.indexOf(',');
         if (comma <= 0 || comma == rest.length() - 1) return null;
         String majorStr = rest.substring(0, comma);
@@ -499,8 +509,8 @@ public final class ContainerSettings {
         int major = Integer.parseInt(majorStr);
         int minor = Integer.parseInt(minorStr);
         if (major < 1 || minor < 1) return null;
-        String canon = "iPhone" + major + "," + minor;
-        return canon.equals(s) ? canon : null;
+        if (!majorStr.equals(Integer.toString(major)) || !minorStr.equals(Integer.toString(minor))) return null;
+        return prefix + major + "," + minor;
     }
 
     public static String getDeviceModel(Context c) {
@@ -524,6 +534,26 @@ public final class ContainerSettings {
             case "iPhone17,1": return "iPhone 16 Pro";
             case "iPhone17,2": return "iPhone 16 Pro Max";
             case "iPhone18,2": return "iPhone 17 Pro Max";
+            case "iPad14,1":
+            case "iPad14,2": return "iPad mini 6";
+            case "iPad14,3":
+            case "iPad14,4": return "iPad Pro 11\" (M2)";
+            case "iPad14,5":
+            case "iPad14,6": return "iPad Pro 12.9\" (M2)";
+            case "iPad14,8":
+            case "iPad14,9": return "iPad Air 11\" (M2)";
+            case "iPad14,10":
+            case "iPad14,11": return "iPad Air 13\" (M2)";
+            case "iPad15,3":
+            case "iPad15,4": return "iPad Air 11\" (M3)";
+            case "iPad15,5":
+            case "iPad15,6": return "iPad Air 13\" (M3)";
+            case "iPad16,1":
+            case "iPad16,2": return "iPad mini (A17 Pro)";
+            case "iPad16,3":
+            case "iPad16,4": return "iPad Pro 11\" (M4)";
+            case "iPad16,5":
+            case "iPad16,6": return "iPad Pro 13\" (M4)";
             default: return model;
         }
     }

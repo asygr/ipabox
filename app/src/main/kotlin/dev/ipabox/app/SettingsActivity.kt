@@ -2579,6 +2579,10 @@ internal fun DeviceModelPickerDialog(
         "iPhone17,1" to "A18 Pro · 120Hz",
         "iPhone17,2" to "A18 Pro · 120Hz",
         "iPhone18,2" to "A19 Pro · 120Hz",
+        "iPad14,6" to "M2 · 120Hz",
+        "iPad16,1" to "A17 Pro",
+        "iPad16,3" to "M4 · 120Hz",
+        "iPad16,6" to "M4 · 120Hz",
     )
     var customInput by remember(currentModel) { mutableStateOf(currentModel) }
     var customError by remember(currentModel) { mutableStateOf(false) }

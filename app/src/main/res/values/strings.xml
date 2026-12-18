@@ -727,12 +727,12 @@
     <string name="toolbox_files_detail">Browse iOS sandbox, shared files &amp; import photos</string>
     <string name="toolbox_runtime_title">Container runtime</string>
 
-    <string name="settings_device_model">Simulated iPhone model</string>
-    <string name="settings_device_model_detail">Report a different iPhone identifier so games unlock 120 FPS and higher graphics presets. Applies after restarting the container.</string>
+    <string name="settings_device_model">Simulated device model</string>
+    <string name="settings_device_model_detail">Report a different iPhone or iPad identifier so games unlock 120 FPS, iPad view, or higher graphics presets. Applies after restarting the container.</string>
     <string name="settings_device_model_default_tag">Default</string>
-    <string name="settings_device_model_custom_hint">Custom identifier (e.g. iPhone18,1)</string>
+    <string name="settings_device_model_custom_hint">Custom identifier (e.g. iPhone18,1 or iPad16,6)</string>
     <string name="settings_device_model_apply">Apply</string>
-    <string name="settings_device_model_invalid">Format must be iPhoneX,Y (e.g. iPhone16,2)</string>
+    <string name="settings_device_model_invalid">Format must be iPhoneX,Y, iPadX,Y, or iPodX,Y (e.g. iPad16,6)</string>
 
     <string name="install_phase_waiting">Waiting…</string>
     <string name="install_phase_downloading">Loading %1$d%%</string>

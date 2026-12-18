@@ -728,11 +728,11 @@
     <string name="toolbox_runtime_title">容器运行控制</string>
 
     <string name="settings_device_model">模拟机型</string>
-    <string name="settings_device_model_detail">修改上报给系统的 iPhone 机型标识，用于解锁游戏 120 帧与高画质选项。重启容器后生效。</string>
+    <string name="settings_device_model_detail">修改上报给系统的 iPhone / iPad 机型标识，用于解锁游戏 120 帧、高画质或 iPad 视野。重启容器后生效。</string>
     <string name="settings_device_model_default_tag">默认</string>
-    <string name="settings_device_model_custom_hint">自定义机型标识（如 iPhone18,1）</string>
+    <string name="settings_device_model_custom_hint">自定义机型标识（如 iPhone18,1、iPad16,6）</string>
     <string name="settings_device_model_apply">应用</string>
-    <string name="settings_device_model_invalid">格式需为 iPhoneX,Y（如 iPhone16,2）</string>
+    <string name="settings_device_model_invalid">格式需为 iPhoneX,Y / iPadX,Y / iPodX,Y（如 iPad16,6）</string>
 
     <string name="install_phase_waiting">等待中…</string>
     <string name="install_phase_downloading">下载中 %1$d%%</string>
