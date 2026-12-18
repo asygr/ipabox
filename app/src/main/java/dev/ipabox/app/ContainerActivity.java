@@ -4,6 +4,7 @@ package dev.ipabox.app;
 
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
@@ -40,21 +41,15 @@ import android.window.OnBackAnimationCallback;
 import android.window.OnBackInvokedDispatcher;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Full-screen GPU container surface showing the running iOS display buffer and optionally
  * forwarding a requested bundleID launch once the guest runtime reaches home-ready.
  */
 public class ContainerActivity extends Activity {
-    public static final class Slot0 extends ContainerActivity { }
-    public static final class Slot1 extends ContainerActivity { }
-    public static final class Slot2 extends ContainerActivity { }
-    public static final class Slot3 extends ContainerActivity { }
-    public static final class Slot4 extends ContainerActivity { }
-    public static final class Slot5 extends ContainerActivity { }
-    public static final class Slot6 extends ContainerActivity { }
-    public static final class Slot7 extends ContainerActivity { }
 
     static final String EXTRA_BUNDLE_ID = "dev.ipabox.app.BUNDLE_ID";
     static final String EXTRA_APP_NAME = "dev.ipabox.app.APP_NAME";
@@ -74,28 +69,31 @@ public class ContainerActivity extends Activity {
     private static final long BOOT_READY_FIRST_BOOT_TIMEOUT_MS = 150_000L;
     private static volatile String lastActiveBundleId;
     private static ContainerActivity activeSession;
+    private static volatile Context appContextRef;
 
-    private static final Class<?>[] SLOT_CLASSES = {
-        Slot0.class, Slot1.class, Slot2.class, Slot3.class,
-        Slot4.class, Slot5.class, Slot6.class, Slot7.class,
-    };
-    private static final Object SLOT_LOCK = new Object();
-    private static final String[] slotBundles = new String[SLOT_CLASSES.length];
-    private static final String[] slotNames = new String[SLOT_CLASSES.length];
-    private static final Bitmap[] slotIcons = new Bitmap[SLOT_CLASSES.length];
-    private static final long[] slotLastUsed = new long[SLOT_CLASSES.length];
-    private static final ContainerActivity[] slotActivities = new ContainerActivity[SLOT_CLASSES.length];
-    private static long slotUseSeq;
+    private static final Object SESSION_LOCK = new Object();
+    private static final Map<String, SessionRecord> sessions = new LinkedHashMap<>();
+    private static long sessionUseSeq;
 
-    private static final class SlotEntry {
-        final int slot;
+    private static final class SessionRecord {
+        final String bundleId;
+        ContainerActivity activity;
+        String name;
+        Bitmap icon;
+        long lastUsed;
+
+        SessionRecord(String bundleId) {
+            this.bundleId = bundleId;
+        }
+    }
+
+    private static final class SessionEntry {
         final String bundleId;
         final String name;
         final Bitmap icon;
         final long lastUsed;
 
-        SlotEntry(int slot, String bundleId, String name, Bitmap icon, long lastUsed) {
-            this.slot = slot;
+        SessionEntry(String bundleId, String name, Bitmap icon, long lastUsed) {
             this.bundleId = bundleId;
             this.name = name;
             this.icon = icon;
@@ -107,42 +105,74 @@ public class ContainerActivity extends Activity {
         lastActiveBundleId = null;
     }
 
-    private static int slotIndexOf(Class<?> cls) {
-        for (int i = 0; i < SLOT_CLASSES.length; i++) {
-            if (SLOT_CLASSES[i] == cls) return i;
+    private static String extractBundleId(Intent intent) {
+        if (intent == null) return null;
+        String bundle = intent.getStringExtra(EXTRA_BUNDLE_ID);
+        if (bundle != null && !bundle.isEmpty()) return bundle;
+        Uri data = intent.getData();
+        if (data != null && "ipabox".equals(data.getScheme()) && "app".equals(data.getHost())) {
+            String seg = data.getLastPathSegment();
+            if (seg != null && !seg.isEmpty()) return seg;
         }
-        return -1;
+        return null;
     }
 
-    private static int allocateSlot(String bundleId) {
-        synchronized (SLOT_LOCK) {
-            for (int i = 0; i < SLOT_CLASSES.length; i++) {
-                if (bundleId.equals(slotBundles[i])) {
-                    slotLastUsed[i] = ++slotUseSeq;
-                    return i;
+    private static boolean isContainerTaskIntent(Intent baseIntent) {
+        if (baseIntent == null) return false;
+        ComponentName cmp = baseIntent.getComponent();
+        if (cmp != null && ContainerActivity.class.getName().equals(cmp.getClassName())) {
+            return true;
+        }
+        Uri data = baseIntent.getData();
+        return data != null && "ipabox".equals(data.getScheme()) && "app".equals(data.getHost());
+    }
+
+    @SuppressWarnings("deprecation")
+    private static int taskIdOf(ActivityManager.RecentTaskInfo info) {
+        if (info == null) return -1;
+        return Build.VERSION.SDK_INT >= 29 ? info.taskId : info.id;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void syncSessionsFromAppTasks(Context context) {
+        if (context == null) return;
+        appContextRef = context.getApplicationContext();
+        ActivityManager am = context.getSystemService(ActivityManager.class);
+        if (am == null) return;
+        List<ActivityManager.AppTask> tasks;
+        try {
+            tasks = am.getAppTasks();
+        } catch (Exception e) {
+            return;
+        }
+        if (tasks == null) return;
+        synchronized (SESSION_LOCK) {
+            for (int i = 0; i < tasks.size(); i++) {
+                ActivityManager.AppTask task = tasks.get(i);
+                ActivityManager.RecentTaskInfo info;
+                try {
+                    info = task.getTaskInfo();
+                } catch (Exception e) {
+                    continue;
+                }
+                if (info == null || !isContainerTaskIntent(info.baseIntent)) continue;
+                String bundleId = extractBundleId(info.baseIntent);
+                if (bundleId == null || bundleId.isEmpty()) continue;
+                if (sessions.get(bundleId) == null) {
+                    String appName = info.baseIntent.getStringExtra(EXTRA_APP_NAME);
+                    if ((appName == null || appName.isEmpty()) && info.taskDescription != null) {
+                        CharSequence label = info.taskDescription.getLabel();
+                        if (label != null) appName = label.toString();
+                    }
+                    SessionRecord rec = new SessionRecord(bundleId);
+                    rec.name = (appName != null && !appName.isEmpty()) ? appName : bundleId;
+                    if (info.taskDescription != null) {
+                        rec.icon = info.taskDescription.getIcon();
+                    }
+                    rec.lastUsed = -(long) (i + 1);
+                    sessions.put(bundleId, rec);
                 }
             }
-            for (int i = 0; i < SLOT_CLASSES.length; i++) {
-                if (slotBundles[i] == null && slotActivities[i] == null) {
-                    slotBundles[i] = bundleId;
-                    slotNames[i] = null;
-                    slotIcons[i] = null;
-                    slotLastUsed[i] = ++slotUseSeq;
-                    return i;
-                }
-            }
-            int activeSlot = activeSession != null ? activeSession.mySlot : -1;
-            int victim = -1;
-            for (int i = 0; i < SLOT_CLASSES.length; i++) {
-                if (i == activeSlot) continue;
-                if (victim < 0 || slotLastUsed[i] < slotLastUsed[victim]) victim = i;
-            }
-            if (victim < 0) victim = 0;
-            slotBundles[victim] = bundleId;
-            slotNames[victim] = null;
-            slotIcons[victim] = null;
-            slotLastUsed[victim] = ++slotUseSeq;
-            return victim;
         }
     }
 
@@ -151,21 +181,21 @@ public class ContainerActivity extends Activity {
     }
 
     private static Intent launchIntent(Context context, String bundleId, String appName, boolean alreadyForeground) {
-        int slot = allocateSlot(bundleId);
-        Intent intent = new Intent(context, SLOT_CLASSES[slot])
+        if (context != null) {
+            appContextRef = context.getApplicationContext();
+        }
+        Intent intent = new Intent(context, ContainerActivity.class)
                 .setAction(Intent.ACTION_VIEW)
                 .setData(Uri.parse("ipabox://app/" + Uri.encode(bundleId)))
                 .putExtra(EXTRA_BUNDLE_ID, bundleId)
                 .putExtra(EXTRA_APP_NAME, appName)
                 .putExtra(EXTRA_TAP_UPTIME_MS, SystemClock.uptimeMillis())
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT | Intent.FLAG_ACTIVITY_NEW_TASK);
         if (alreadyForeground) {
             intent.putExtra(EXTRA_ALREADY_FOREGROUND, true);
         }
         return intent;
     }
-
-    private int mySlot = -1;
 
     private PanelLink link;
     private MicLink mic;
@@ -458,7 +488,8 @@ public class ContainerActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 34) followBackGestures();
         else if (Build.VERSION.SDK_INT >= 33) takeBack();
 
-        mySlot = slotIndexOf(getClass());
+        appContextRef = getApplicationContext();
+        syncSessionsFromAppTasks(this);
         handleIntent(getIntent());
         syncFloatingControls();
     }
@@ -466,6 +497,10 @@ public class ContainerActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        String incomingBundle = extractBundleId(intent);
+        if (sessionBundleId != null && incomingBundle != null && !sessionBundleId.equals(incomingBundle)) {
+            Log.w("IpaBox", "onNewIntent bundle mismatch: current=" + sessionBundleId + " incoming=" + incomingBundle);
+        }
         setIntent(intent);
         handleIntent(intent);
     }
@@ -473,20 +508,29 @@ public class ContainerActivity extends Activity {
     private void handleIntent(Intent intent) {
         if (intent == null) return;
         IpaInstaller.handle(this, intent, null);
-        String bundle = intent.getStringExtra(EXTRA_BUNDLE_ID);
+        String bundle = extractBundleId(intent);
         String appName = intent.getStringExtra(EXTRA_APP_NAME);
         if (bundle != null && !bundle.isEmpty()) {
-            boolean bundleChanged = !bundle.equals(sessionBundleId);
+            String prevBundle = sessionBundleId;
+            boolean bundleChanged = !bundle.equals(prevBundle);
             if (bundleChanged) sessionIcon = null;
             String initialTitle = (appName != null && !appName.isEmpty()) ? appName : bundle;
-            if (mySlot >= 0) {
-                synchronized (SLOT_LOCK) {
-                    slotActivities[mySlot] = this;
-                    slotBundles[mySlot] = bundle;
-                    slotNames[mySlot] = initialTitle;
-                    if (bundleChanged) slotIcons[mySlot] = null;
-                    slotLastUsed[mySlot] = ++slotUseSeq;
+            synchronized (SESSION_LOCK) {
+                if (bundleChanged && prevBundle != null) {
+                    SessionRecord prevRec = sessions.get(prevBundle);
+                    if (prevRec != null && prevRec.activity == this) {
+                        sessions.remove(prevBundle);
+                    }
                 }
+                SessionRecord rec = sessions.get(bundle);
+                if (rec == null) {
+                    rec = new SessionRecord(bundle);
+                    sessions.put(bundle, rec);
+                }
+                rec.activity = this;
+                rec.name = initialTitle;
+                if (bundleChanged) rec.icon = null;
+                rec.lastUsed = ++sessionUseSeq;
             }
             applyTaskDescription(initialTitle, sessionIcon);
             boolean fgMatches = false;
@@ -558,10 +602,11 @@ public class ContainerActivity extends Activity {
                 if (!isFinishing() && !isDestroyed()) {
                     if (bundleId.equals(sessionBundleId)) {
                         sessionIcon = finalIcon;
-                        if (mySlot >= 0) {
-                            synchronized (SLOT_LOCK) {
-                                slotNames[mySlot] = label;
-                                slotIcons[mySlot] = finalIcon;
+                        synchronized (SESSION_LOCK) {
+                            SessionRecord rec = sessions.get(bundleId);
+                            if (rec != null) {
+                                rec.name = label;
+                                rec.icon = finalIcon;
                             }
                         }
                     }
@@ -810,11 +855,10 @@ public class ContainerActivity extends Activity {
         if (sessionBundleId != null) {
             String resumeLabel = (sessionAppName != null && !sessionAppName.isEmpty())
                     ? sessionAppName : sessionBundleId;
-            if (mySlot >= 0) {
-                synchronized (SLOT_LOCK) {
-                    if (slotNames[mySlot] != null && !slotNames[mySlot].isEmpty()) {
-                        resumeLabel = slotNames[mySlot];
-                    }
+            synchronized (SESSION_LOCK) {
+                SessionRecord rec = sessions.get(sessionBundleId);
+                if (rec != null && rec.name != null && !rec.name.isEmpty()) {
+                    resumeLabel = rec.name;
                 }
             }
             applyTaskDescription(resumeLabel, sessionIcon);
@@ -864,19 +908,23 @@ public class ContainerActivity extends Activity {
             removeAppTask();
             return;
         }
-        if (mySlot >= 0 && sessionBundleId != null) {
-            synchronized (SLOT_LOCK) {
-                slotActivities[mySlot] = this;
-                slotBundles[mySlot] = sessionBundleId;
-                if (slotNames[mySlot] == null) {
-                    slotNames[mySlot] = (sessionAppName != null && !sessionAppName.isEmpty())
+        if (sessionBundleId != null) {
+            synchronized (SESSION_LOCK) {
+                SessionRecord rec = sessions.get(sessionBundleId);
+                if (rec == null) {
+                    rec = new SessionRecord(sessionBundleId);
+                    sessions.put(sessionBundleId, rec);
+                }
+                rec.activity = this;
+                if (rec.name == null || rec.name.isEmpty()) {
+                    rec.name = (sessionAppName != null && !sessionAppName.isEmpty())
                             ? sessionAppName
                             : sessionBundleId;
                 }
                 if (sessionIcon != null) {
-                    slotIcons[mySlot] = sessionIcon;
+                    rec.icon = sessionIcon;
                 }
-                slotLastUsed[mySlot] = ++slotUseSeq;
+                rec.lastUsed = ++sessionUseSeq;
             }
         }
         if (controlPill != null && controlPill.getVisibility() == View.VISIBLE) {
@@ -1211,36 +1259,48 @@ public class ContainerActivity extends Activity {
 
     static void finishAllTasks() {
         List<ContainerActivity> toFinish = new ArrayList<>();
-        synchronized (SLOT_LOCK) {
-            for (int i = 0; i < SLOT_CLASSES.length; i++) {
-                if (slotActivities[i] != null) toFinish.add(slotActivities[i]);
-                slotActivities[i] = null;
-                slotBundles[i] = null;
-                slotNames[i] = null;
-                slotIcons[i] = null;
+        synchronized (SESSION_LOCK) {
+            for (SessionRecord rec : sessions.values()) {
+                if (rec.activity != null) toFinish.add(rec.activity);
             }
+            sessions.clear();
         }
+        final Context ctx = appContextRef;
         new Handler(Looper.getMainLooper()).post(() -> {
             for (ContainerActivity act : toFinish) {
                 if (!act.isFinishing() && !act.isDestroyed()) {
                     act.finishAndRemoveTask();
                 }
             }
+            if (ctx != null) {
+                ActivityManager am = ctx.getSystemService(ActivityManager.class);
+                if (am != null) {
+                    try {
+                        List<ActivityManager.AppTask> tasks = am.getAppTasks();
+                        if (tasks != null) {
+                            for (ActivityManager.AppTask task : tasks) {
+                                ActivityManager.RecentTaskInfo info = task.getTaskInfo();
+                                if (info != null && isContainerTaskIntent(info.baseIntent)) {
+                                    task.finishAndRemoveTask();
+                                }
+                            }
+                        }
+                    } catch (Exception ignored) { }
+                }
+            }
         });
     }
 
-    private void finishOtherSlots() {
+    private void finishOtherSessions() {
         List<ContainerActivity> toFinish = new ArrayList<>();
-        synchronized (SLOT_LOCK) {
-            for (int i = 0; i < SLOT_CLASSES.length; i++) {
-                if (i == mySlot) continue;
-                if (slotActivities[i] != null && slotActivities[i] != this) {
-                    toFinish.add(slotActivities[i]);
+        synchronized (SESSION_LOCK) {
+            List<String> keys = new ArrayList<>(sessions.keySet());
+            for (String key : keys) {
+                if (key.equals(sessionBundleId)) continue;
+                SessionRecord rec = sessions.remove(key);
+                if (rec != null && rec.activity != null && rec.activity != this) {
+                    toFinish.add(rec.activity);
                 }
-                slotActivities[i] = null;
-                slotBundles[i] = null;
-                slotNames[i] = null;
-                slotIcons[i] = null;
             }
         }
         for (ContainerActivity act : toFinish) {
@@ -1248,36 +1308,66 @@ public class ContainerActivity extends Activity {
                 act.finishAndRemoveTask();
             }
         }
+        ActivityManager am = getSystemService(ActivityManager.class);
+        if (am != null) {
+            int myTaskId = getTaskId();
+            try {
+                List<ActivityManager.AppTask> tasks = am.getAppTasks();
+                if (tasks != null) {
+                    for (ActivityManager.AppTask task : tasks) {
+                        ActivityManager.RecentTaskInfo info = task.getTaskInfo();
+                        if (info != null && isContainerTaskIntent(info.baseIntent) && taskIdOf(info) != myTaskId) {
+                            task.finishAndRemoveTask();
+                        }
+                    }
+                }
+            } catch (Exception ignored) { }
+        }
     }
 
-    private void closeSlot(int slotIdx) {
-        if (slotIdx < 0 || slotIdx >= SLOT_CLASSES.length || slotIdx == mySlot) return;
-        ContainerActivity victim;
-        String closedName;
-        synchronized (SLOT_LOCK) {
-            String bundle = slotBundles[slotIdx];
-            if (bundle == null || bundle.equals(sessionBundleId)) return;
-            victim = slotActivities[slotIdx];
-            closedName = slotNames[slotIdx] != null ? slotNames[slotIdx] : bundle;
-            slotActivities[slotIdx] = null;
-            slotBundles[slotIdx] = null;
-            slotNames[slotIdx] = null;
-            slotIcons[slotIdx] = null;
+    private void closeSession(String targetBundleId) {
+        if (targetBundleId == null || targetBundleId.equals(sessionBundleId)) return;
+        ContainerActivity victim = null;
+        String closedName = targetBundleId;
+        synchronized (SESSION_LOCK) {
+            SessionRecord rec = sessions.remove(targetBundleId);
+            if (rec != null) {
+                victim = rec.activity;
+                if (rec.name != null && !rec.name.isEmpty()) closedName = rec.name;
+            }
         }
         if (victim != null && victim != this && !victim.isFinishing() && !victim.isDestroyed()) {
             victim.finishAndRemoveTask();
+        }
+        ActivityManager am = getSystemService(ActivityManager.class);
+        if (am != null) {
+            int myTaskId = getTaskId();
+            try {
+                List<ActivityManager.AppTask> tasks = am.getAppTasks();
+                if (tasks != null) {
+                    for (ActivityManager.AppTask task : tasks) {
+                        ActivityManager.RecentTaskInfo info = task.getTaskInfo();
+                        if (info == null || !isContainerTaskIntent(info.baseIntent) || taskIdOf(info) == myTaskId) {
+                            continue;
+                        }
+                        if (targetBundleId.equals(extractBundleId(info.baseIntent))) {
+                            task.finishAndRemoveTask();
+                        }
+                    }
+                }
+            } catch (Exception ignored) { }
         }
         Toast.makeText(this, getString(R.string.overlay_closed_app, closedName), Toast.LENGTH_SHORT).show();
         refreshFloatingSwitcher();
     }
 
     private void removeAppTask() {
-        if (mySlot >= 0) {
-            synchronized (SLOT_LOCK) {
-                if (slotActivities[mySlot] == this) slotActivities[mySlot] = null;
-                slotBundles[mySlot] = null;
-                slotNames[mySlot] = null;
-                slotIcons[mySlot] = null;
+        if (sessionBundleId != null) {
+            synchronized (SESSION_LOCK) {
+                SessionRecord rec = sessions.get(sessionBundleId);
+                if (rec != null && rec.activity == this) {
+                    sessions.remove(sessionBundleId);
+                }
             }
         }
         finishAndRemoveTask();
@@ -1288,21 +1378,20 @@ public class ContainerActivity extends Activity {
         if (activeSession == this) {
             detachSession();
         }
-        if (mySlot >= 0) {
-            synchronized (SLOT_LOCK) {
-                if (slotActivities[mySlot] == this) {
-                    slotActivities[mySlot] = null;
-                    slotBundles[mySlot] = null;
-                    slotNames[mySlot] = null;
-                    slotIcons[mySlot] = null;
+        if (sessionBundleId != null) {
+            synchronized (SESSION_LOCK) {
+                SessionRecord rec = sessions.get(sessionBundleId);
+                if (rec != null && rec.activity == this) {
+                    sessions.remove(sessionBundleId);
                 }
             }
         }
         boolean anyAlive;
-        synchronized (SLOT_LOCK) {
+        synchronized (SESSION_LOCK) {
             anyAlive = activeSession != null;
             if (!anyAlive) {
-                for (ContainerActivity act : slotActivities) {
+                for (SessionRecord rec : sessions.values()) {
+                    ContainerActivity act = rec.activity;
                     if (act != null && !act.isFinishing() && !act.isDestroyed()) {
                         anyAlive = true;
                         break;
@@ -1522,13 +1611,9 @@ public class ContainerActivity extends Activity {
     private void handleIosForegroundSwitch(String otherBundle) {
         handingOffBundleId = otherBundle;
         String cachedName = null;
-        synchronized (SLOT_LOCK) {
-            for (int i = 0; i < SLOT_CLASSES.length; i++) {
-                if (otherBundle.equals(slotBundles[i])) {
-                    cachedName = slotNames[i];
-                    break;
-                }
-            }
+        synchronized (SESSION_LOCK) {
+            SessionRecord rec = sessions.get(otherBundle);
+            if (rec != null) cachedName = rec.name;
         }
         if (cachedName != null && !cachedName.isEmpty()) {
             completeIosForegroundSwitch(otherBundle, cachedName);
@@ -1804,7 +1889,7 @@ public class ContainerActivity extends Activity {
         stopBtn.setOnClickListener(v -> {
             if (panel != null) panel.setAppRevealAllowed(false);
             new Thread(Kernel::shutdown, "overlay-stop").start();
-            finishOtherSlots();
+            finishOtherSessions();
             removeAppTask();
         });
         topRow.addView(stopBtn, btnLp);
@@ -1917,13 +2002,12 @@ public class ContainerActivity extends Activity {
 
     private void refreshFloatingSwitcher() {
         if (switcherContainer == null || switcherScroll == null || switcherDivider == null) return;
-        List<SlotEntry> entries = new ArrayList<>();
-        synchronized (SLOT_LOCK) {
-            for (int i = 0; i < SLOT_CLASSES.length; i++) {
-                String bundle = slotBundles[i];
-                if (bundle == null) continue;
-                String name = slotNames[i] != null ? slotNames[i] : bundle;
-                entries.add(new SlotEntry(i, bundle, name, slotIcons[i], slotLastUsed[i]));
+        syncSessionsFromAppTasks(this);
+        List<SessionEntry> entries = new ArrayList<>();
+        synchronized (SESSION_LOCK) {
+            for (SessionRecord rec : sessions.values()) {
+                String name = (rec.name != null && !rec.name.isEmpty()) ? rec.name : rec.bundleId;
+                entries.add(new SessionEntry(rec.bundleId, name, rec.icon, rec.lastUsed));
             }
         }
         if (entries.size() < 2) {
@@ -1940,7 +2024,7 @@ public class ContainerActivity extends Activity {
 
         switcherContainer.removeAllViews();
         for (int i = 0; i < entries.size(); i++) {
-            SlotEntry entry = entries.get(i);
+            SessionEntry entry = entries.get(i);
             boolean active = entry.bundleId.equals(sessionBundleId);
 
             LinearLayout chip = new LinearLayout(this);
@@ -2001,7 +2085,7 @@ public class ContainerActivity extends Activity {
             });
             chip.setOnLongClickListener(v -> {
                 if (active) return false;
-                closeSlot(entry.slot);
+                closeSession(entry.bundleId);
                 return true;
             });
 

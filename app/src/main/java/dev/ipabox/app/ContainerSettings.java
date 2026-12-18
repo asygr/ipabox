@@ -34,6 +34,7 @@ public final class ContainerSettings {
     public static final int REFRESH_AUTO = 0;
     public static final int REFRESH_60 = 60;
     public static final int REFRESH_30 = 30;
+    public static final String DEVICE_MODEL_DEFAULT = "iPhone14,7";
 
     private static final String PREFS = "ipabox_settings";
     private static final String KEY_GPU = "gpu_enabled";
@@ -41,6 +42,7 @@ public final class ContainerSettings {
     private static final String KEY_TURNIP_MODE = "turnip_mode";
     private static final String KEY_HZ = "high_refresh_enabled";
     private static final String KEY_REFRESH_MODE = "refresh_mode";
+    private static final String KEY_DEVICE_MODEL = "device_model";
     private static final String KEY_DISPLAY_POINTS = "display_points";
     private static final String KEY_DISPLAY_SCALE = "display_scale";
     private static final String KEY_DISPLAY_BOOT_SCALE = "display_boot_scale";
@@ -467,5 +469,53 @@ public final class ContainerSettings {
 
     static void setFastAppSwitchEnabled(Context c, boolean enabled) {
         prefs(c).edit().putBoolean(KEY_FAST_APP_SWITCH, enabled).apply();
+    }
+
+    public static String normalizeDeviceModel(String raw) {
+        if (raw == null) return null;
+        String s = raw.trim();
+        if (!s.startsWith("iPhone")) return null;
+        String rest = s.substring(6);
+        int comma = rest.indexOf(',');
+        if (comma <= 0 || comma == rest.length() - 1) return null;
+        String majorStr = rest.substring(0, comma);
+        String minorStr = rest.substring(comma + 1);
+        if (majorStr.length() > 2 || minorStr.length() > 2) return null;
+        for (int i = 0; i < majorStr.length(); i++) {
+            if (!Character.isDigit(majorStr.charAt(i))) return null;
+        }
+        for (int i = 0; i < minorStr.length(); i++) {
+            if (!Character.isDigit(minorStr.charAt(i))) return null;
+        }
+        int major = Integer.parseInt(majorStr);
+        int minor = Integer.parseInt(minorStr);
+        if (major < 1 || minor < 1) return null;
+        String canon = "iPhone" + major + "," + minor;
+        return canon.equals(s) ? canon : null;
+    }
+
+    public static String getDeviceModel(Context c) {
+        String norm = normalizeDeviceModel(prefs(c).getString(KEY_DEVICE_MODEL, DEVICE_MODEL_DEFAULT));
+        return norm != null ? norm : DEVICE_MODEL_DEFAULT;
+    }
+
+    public static void setDeviceModel(Context c, String model) {
+        String norm = normalizeDeviceModel(model);
+        prefs(c).edit().putString(KEY_DEVICE_MODEL, norm != null ? norm : DEVICE_MODEL_DEFAULT).apply();
+    }
+
+    public static String deviceModelDisplayName(String model) {
+        if (model == null) return "iPhone 14";
+        switch (model) {
+            case "iPhone14,7": return "iPhone 14";
+            case "iPhone15,2": return "iPhone 14 Pro";
+            case "iPhone15,3": return "iPhone 14 Pro Max";
+            case "iPhone16,1": return "iPhone 15 Pro";
+            case "iPhone16,2": return "iPhone 15 Pro Max";
+            case "iPhone17,1": return "iPhone 16 Pro";
+            case "iPhone17,2": return "iPhone 16 Pro Max";
+            case "iPhone18,2": return "iPhone 17 Pro Max";
+            default: return model;
+        }
     }
 }

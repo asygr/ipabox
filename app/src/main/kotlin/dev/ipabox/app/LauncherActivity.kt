@@ -870,6 +870,14 @@ private fun LauncherScreen(
                                 )
                             }
                             IconButton(onClick = {
+                                context.startActivity(Intent(context, RepoStoreActivity::class.java))
+                            }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.ShoppingBag,
+                                    contentDescription = stringResource(R.string.repo_store_title),
+                                )
+                            }
+                            IconButton(onClick = {
                                 context.startActivity(Intent(context, FilesActivity::class.java))
                             }) {
                                 Icon(
@@ -1144,6 +1152,11 @@ private fun LauncherScreen(
     if (showInstallSheet) {
         InstallAppBottomSheet(
             onDismiss = { showInstallSheet = false },
+            onOpenRepoStore = {
+                showInstallSheet = false
+                ensureKeepAliveNotificationPermission()
+                context.startActivity(Intent(context, RepoStoreActivity::class.java))
+            },
             onImportIpa = {
                 showInstallSheet = false
                 ensureKeepAliveNotificationPermission()
@@ -1892,6 +1905,7 @@ private fun OtaInstallDialog(
 @Composable
 private fun InstallAppBottomSheet(
     onDismiss: () -> Unit,
+    onOpenRepoStore: () -> Unit,
     onImportIpa: () -> Unit,
     onInstallUrl: () -> Unit,
 ) {
@@ -1912,6 +1926,14 @@ private fun InstallAppBottomSheet(
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(bottom = 4.dp),
+            )
+            InstallMethodRow(
+                icon = Icons.Outlined.ShoppingBag,
+                iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                title = stringResource(R.string.btn_open_repo_store),
+                subtitle = stringResource(R.string.install_repo_desc),
+                onClick = onOpenRepoStore,
             )
             InstallMethodRow(
                 icon = Icons.Outlined.FileOpen,

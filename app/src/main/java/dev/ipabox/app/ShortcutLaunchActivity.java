@@ -9,7 +9,7 @@ import android.widget.Toast;
 
 /**
  * Translucent shortcut trampoline that dispatches pinned/dynamic Home Screen iOS app shortcuts
- * straight into their dedicated singleTask ContainerActivity slot without surfacing LauncherActivity.
+ * straight into their dedicated ContainerActivity document task without surfacing LauncherActivity.
  */
 public final class ShortcutLaunchActivity extends Activity {
     @Override

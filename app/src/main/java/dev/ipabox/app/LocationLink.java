@@ -11,15 +11,19 @@ import android.location.LocationListener;
 import android.location.LocationManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
- * Bridges Android LocationManager fixes to ikernel as 'IDLC' records over battery.sock
- * while IpaBox is in the foreground so guest apps see CLLocationManager updates.
+ * Bridges Android LocationManager fixes (or built-in virtual coordinates) to ikernel as
+ * 'IDLC' records over battery.sock while IpaBox is in the foreground so guest apps see
+ * CLLocationManager updates.
  */
 final class LocationLink {
     private static final String TAG = "IpaBox";
@@ -29,11 +33,14 @@ final class LocationLink {
     private static final String ASKED = "location-asked";
 
     private static LocationListener listener;
+    private static boolean foregroundActive;
+    private static Handler mockHandler;
+    private static Runnable mockTicker;
 
     private LocationLink() {}
 
     static void ask(Activity a) {
-        if (granted(a)) return;
+        if (MockLocationStore.isEnabled(a) || granted(a)) return;
         android.content.SharedPreferences prefs = a.getSharedPreferences("panel", Context.MODE_PRIVATE);
         if (prefs.getBoolean(ASKED, false)) return;
         prefs.edit().putBoolean(ASKED, true).apply();
@@ -47,14 +54,27 @@ final class LocationLink {
     }
 
     static synchronized void start(Context c) {
-        if (listener != null || !granted(c)) return;
+        foregroundActive = true;
         Context app = c.getApplicationContext();
+        if (MockLocationStore.isEnabled(app)) {
+            stopReal(app);
+            startMockTicker(app);
+            return;
+        }
+        stopMockTicker();
+        startReal(app);
+    }
+
+    private static void startReal(Context app) {
+        if (listener != null || !granted(app)) return;
         LocationManager lm = app.getSystemService(LocationManager.class);
         if (lm == null) return;
         LocationListener l = new LocationListener() {
             @Override
             public void onLocationChanged(Location loc) {
-                send(app, loc);
+                if (!MockLocationStore.isEnabled(app)) {
+                    send(app, loc);
+                }
             }
 
             @Override
@@ -87,15 +107,87 @@ final class LocationLink {
         if (any) listener = l;
     }
 
+    private static void stopReal(Context app) {
+        if (listener == null) return;
+        LocationManager lm = app.getSystemService(LocationManager.class);
+        if (lm != null) lm.removeUpdates(listener);
+        listener = null;
+    }
+
+    private static void startMockTicker(Context app) {
+        if (mockHandler == null) {
+            mockHandler = new Handler(Looper.getMainLooper());
+        }
+        stopMockTicker();
+        sendMock(app);
+        mockTicker = new Runnable() {
+            @Override
+            public void run() {
+                synchronized (LocationLink.class) {
+                    if (!foregroundActive || !MockLocationStore.isEnabled(app) || mockTicker != this) {
+                        return;
+                    }
+                    sendMock(app);
+                    mockHandler.postDelayed(this, INTERVAL_MS);
+                }
+            }
+        };
+        mockHandler.postDelayed(mockTicker, INTERVAL_MS);
+    }
+
+    private static void stopMockTicker() {
+        if (mockHandler != null && mockTicker != null) {
+            mockHandler.removeCallbacks(mockTicker);
+        }
+        mockTicker = null;
+    }
+
     static synchronized void startIfGranted(Context c) {
         start(c);
     }
 
     static synchronized void stop(Context c) {
-        if (listener == null) return;
-        LocationManager lm = c.getApplicationContext().getSystemService(LocationManager.class);
-        if (lm != null) lm.removeUpdates(listener);
-        listener = null;
+        foregroundActive = false;
+        stopReal(c.getApplicationContext());
+        stopMockTicker();
+    }
+
+    public static synchronized void refresh(Context c) {
+        Context app = c.getApplicationContext();
+        if (MockLocationStore.isEnabled(app)) {
+            stopReal(app);
+            sendMock(app);
+            if (foregroundActive) {
+                startMockTicker(app);
+            }
+        } else {
+            stopMockTicker();
+            if (foregroundActive) {
+                startReal(app);
+            }
+        }
+    }
+
+    private static void sendMock(Context app) {
+        double lat = MockLocationStore.getLatitude(app);
+        double lng = MockLocationStore.getLongitude(app);
+        float alt = MockLocationStore.getAltitude(app);
+        if (MockLocationStore.isJitterEnabled(app)) {
+            ThreadLocalRandom rnd = ThreadLocalRandom.current();
+            lat = MockLocationStore.clampLat(lat + (rnd.nextDouble() - 0.5) * 0.000024);
+            lng = MockLocationStore.clampLng(lng + (rnd.nextDouble() - 0.5) * 0.000024);
+        }
+        ByteBuffer b = ByteBuffer.allocate(48).order(ByteOrder.LITTLE_ENDIAN);
+        b.putInt(MAGIC);
+        b.putDouble(lat);
+        b.putDouble(lng);
+        b.putFloat(alt);
+        b.putFloat(8.0f);
+        b.putFloat(5.0f);
+        b.putFloat(0f);
+        b.putFloat(0f);
+        b.putLong(SystemClock.elapsedRealtimeNanos());
+        BatteryLink.post(app, b.array());
     }
 
     private static void send(Context app, Location loc) {

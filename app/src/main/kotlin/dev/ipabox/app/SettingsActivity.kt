@@ -54,11 +54,14 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.ShoppingBag
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.SystemUpdate
@@ -76,6 +79,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
@@ -162,6 +166,7 @@ class SettingsActivity : ComponentActivity() {
                 s.append(", Turnip: ").append(ContainerSettings.turnipModeName(c))
             }
             s.append(", Refresh: ").append(ContainerSettings.refreshModeName(c))
+                .append(", Model: ").append(ContainerSettings.getDeviceModel(c))
                 .append(", Display: ").append(ContainerSettings.getDisplayPoints(c)).append("pt@")
                 .append(if (ContainerSettings.getDisplayScale(c) == PhoneDisplay.AUTO) "auto" else ContainerSettings.getDisplayScale(c))
                 .append(if (ContainerSettings.isPixelPerfectEnabled(c)) "/1:1" else "")
@@ -279,6 +284,8 @@ private fun SettingsScreen(
     var turnipMode by remember { mutableStateOf(ContainerSettings.getTurnipMode(context)) }
     var showTurnipDialog by remember { mutableStateOf(false) }
     var refreshMode by remember { mutableStateOf(ContainerSettings.getRefreshMode(context)) }
+    var deviceModel by remember { mutableStateOf(ContainerSettings.getDeviceModel(context)) }
+    var showDeviceModelDialog by remember { mutableStateOf(false) }
     var disableBackdrop by remember { mutableStateOf(ContainerSettings.isDisableBackdropCompute(context)) }
     var hwVideoDecode by remember { mutableStateOf(ContainerSettings.isHwVideoDecodeEnabled(context)) }
     var cameraEnabled by remember { mutableStateOf(ContainerSettings.isCameraEnabled(context)) }
@@ -324,6 +331,10 @@ private fun SettingsScreen(
     var showHiddenAppsDialog by remember { mutableStateOf(false) }
     var hiddenDialogUserApps by remember { mutableStateOf<List<AppRegistry.AppInfo>>(emptyList()) }
     var hiddenDialogSystemApps by remember { mutableStateOf<List<AppRegistry.AppInfo>>(emptyList()) }
+    var mockLocEnabled by remember { mutableStateOf(MockLocationStore.isEnabled(appContext)) }
+    var mockLocLabel by remember { mutableStateOf(MockLocationStore.getLabel(appContext)) }
+    var repoCount by remember { mutableIntStateOf(RepoStore.getRepoUrls(appContext).size) }
+    var tweakCounts by remember { mutableStateOf(0 to 0) }
 
     val markRestartNeeded: () -> Unit = {
         if (Kernel.isRunning(appContext)) pendingRestart = true
@@ -376,11 +387,17 @@ private fun SettingsScreen(
                 devEndpoint = DevBridgeService.bindSummary(context)
                 micOptedIn = MicLink.optedIn(context)
                 micEnabled = MicLink.enabled(context)
+                mockLocEnabled = MockLocationStore.isEnabled(appContext)
+                mockLocLabel = MockLocationStore.getLabel(appContext)
+                repoCount = RepoStore.getRepoUrls(appContext).size
                 hasSharedFolder = AndroidFolder.savedUri(appContext) != null
                 scope.launch(Dispatchers.IO) {
                     val label = AndroidFolder.queryLabel(appContext)
+                    val tweaks = TweakManager.listTweaks(appContext)
+                    val enabledTweaks = tweaks.count { it.enabled }
                     withContext(Dispatchers.Main) {
                         sharedFolderLabel = label
+                        tweakCounts = enabledTweaks to tweaks.size
                     }
                 }
             }
@@ -396,6 +413,10 @@ private fun SettingsScreen(
         hasSharedFolder = AndroidFolder.savedUri(appContext) != null
         sharedFolderLabel = withContext(Dispatchers.IO) {
             AndroidFolder.queryLabel(appContext)
+        }
+        tweakCounts = withContext(Dispatchers.IO) {
+            val tweaks = TweakManager.listTweaks(appContext)
+            tweaks.count { it.enabled } to tweaks.size
         }
         if (ContainerSettings.isDevBridgeEnabled(context) && !DevBridgeService.isRunning()) {
             DevBridgeService.start(context)
@@ -655,6 +676,55 @@ private fun SettingsScreen(
                                 title = stringResource(R.string.settings_cat_storage),
                                 detail = storageSummary,
                                 onClick = { onNavigate(SettingsActivity.Page.STORAGE, null) },
+                            )
+                        }
+
+                        SettingsSectionLabel(stringResource(R.string.settings_section_toolbox))
+                        SettingsGroupCard {
+                            SettingsCategoryRow(
+                                icon = Icons.Outlined.ShoppingBag,
+                                iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                title = stringResource(R.string.repo_store_title),
+                                detail = stringResource(R.string.settings_summary_repos, repoCount),
+                                onClick = {
+                                    context.startActivity(Intent(context, RepoStoreActivity::class.java))
+                                },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
+                            SettingsCategoryRow(
+                                icon = Icons.Outlined.LocationOn,
+                                iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                title = stringResource(R.string.mock_loc_title),
+                                detail = if (mockLocEnabled) {
+                                    stringResource(R.string.settings_summary_mock_loc_on, mockLocLabel)
+                                } else {
+                                    stringResource(R.string.settings_summary_mock_loc_off)
+                                },
+                                detailColor = if (mockLocEnabled) {
+                                    IpaBoxThemeTokens.status.ok
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                onClick = {
+                                    context.startActivity(Intent(context, MockLocationActivity::class.java))
+                                },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
+                            SettingsCategoryRow(
+                                icon = Icons.Outlined.Extension,
+                                iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                title = stringResource(R.string.tweak_mgr_title),
+                                detail = if (tweakCounts.second > 0) {
+                                    stringResource(R.string.settings_summary_tweaks_mgr, tweakCounts.first, tweakCounts.second)
+                                } else {
+                                    stringResource(R.string.settings_summary_tweaks_mgr_empty)
+                                },
+                                onClick = {
+                                    context.startActivity(Intent(context, TweakManagerActivity::class.java))
+                                },
                             )
                         }
 
@@ -1130,6 +1200,18 @@ private fun SettingsScreen(
                                         }
                                     },
                                 )
+                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                SettingsClickRow(
+                                    title = stringResource(R.string.tweak_mgr_title),
+                                    detail = if (tweakCounts.second > 0) {
+                                        stringResource(R.string.settings_summary_tweaks_mgr, tweakCounts.first, tweakCounts.second)
+                                    } else {
+                                        stringResource(R.string.settings_summary_tweaks_mgr_empty)
+                                    },
+                                    onClick = {
+                                        context.startActivity(Intent(context, TweakManagerActivity::class.java))
+                                    },
+                                )
                             }
                         }
 
@@ -1327,6 +1409,12 @@ private fun SettingsScreen(
                                     }
                                 }
                             }
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            SettingsClickRow(
+                                title = stringResource(R.string.settings_device_model),
+                                detail = "${ContainerSettings.deviceModelDisplayName(deviceModel)} ($deviceModel) · ${stringResource(R.string.phone_next_boot)}",
+                                onClick = { showDeviceModelDialog = true },
+                            )
                             HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
                             SettingsSwitchRow(
                                 title = stringResource(R.string.settings_backdrop_disable),
@@ -2037,6 +2125,110 @@ private fun SettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showDisplayZoomDialog = false }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (showDeviceModelDialog) {
+        val modelPresets = listOf(
+            "iPhone14,7" to "A15",
+            "iPhone15,2" to "A16 · 120Hz",
+            "iPhone15,3" to "A16 · 120Hz",
+            "iPhone16,1" to "A17 Pro · 120Hz",
+            "iPhone16,2" to "A17 Pro · 120Hz",
+            "iPhone17,1" to "A18 Pro · 120Hz",
+            "iPhone17,2" to "A18 Pro · 120Hz",
+            "iPhone18,2" to "A19 Pro · 120Hz",
+        )
+        var customInput by remember(showDeviceModelDialog) { mutableStateOf(deviceModel) }
+        var customError by remember(showDeviceModelDialog) { mutableStateOf(false) }
+        val defaultTag = stringResource(R.string.settings_device_model_default_tag)
+        AlertDialog(
+            onDismissRequest = { showDeviceModelDialog = false },
+            title = { Text(stringResource(R.string.settings_device_model)) },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        text = stringResource(R.string.settings_device_model_detail),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    modelPresets.forEach { (id, chip) ->
+                        val label = buildString {
+                            append(ContainerSettings.deviceModelDisplayName(id))
+                            append(" (").append(id).append(" · ").append(chip)
+                            if (id == ContainerSettings.DEVICE_MODEL_DEFAULT) {
+                                append(" · ").append(defaultTag)
+                            }
+                            append(')')
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    if (deviceModel != id) {
+                                        deviceModel = id
+                                        ContainerSettings.setDeviceModel(context, id)
+                                        markRestartNeeded()
+                                    }
+                                    showDeviceModelDialog = false
+                                }
+                                .padding(vertical = 8.dp),
+                        ) {
+                            RadioButton(selected = deviceModel == id, onClick = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    HorizontalDivider()
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = customInput,
+                        onValueChange = {
+                            customInput = it
+                            customError = false
+                        },
+                        singleLine = true,
+                        isError = customError,
+                        label = { Text(stringResource(R.string.settings_device_model_custom_hint)) },
+                        supportingText = if (customError) {
+                            { Text(stringResource(R.string.settings_device_model_invalid)) }
+                        } else {
+                            null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val norm = ContainerSettings.normalizeDeviceModel(customInput)
+                        if (norm == null) {
+                            customError = true
+                        } else {
+                            if (deviceModel != norm) {
+                                deviceModel = norm
+                                ContainerSettings.setDeviceModel(context, norm)
+                                markRestartNeeded()
+                            }
+                            showDeviceModelDialog = false
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.settings_device_model_apply))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeviceModelDialog = false }) {
                     Text(stringResource(android.R.string.cancel))
                 }
             },

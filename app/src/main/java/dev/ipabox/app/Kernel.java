@@ -180,6 +180,12 @@ final class Kernel {
             cmd.add("--phone-display");
             cmd.add(display.spec());
         }
+        String deviceModel = ContainerSettings.getDeviceModel(c);
+        if (!safe && !ContainerSettings.DEVICE_MODEL_DEFAULT.equals(deviceModel)
+                && !extra.contains("--device-model")) {
+            cmd.add("--device-model");
+            cmd.add(deviceModel);
+        }
         MicLink.prepare(c, home);
         File root = new File(home, "root");
         boolean sileo = !safe && ContainerSettings.isSileoEnabled(c);

@@ -21,6 +21,12 @@
     public java.lang.String device(android.content.Context);
 }
 
+# Keep WebView JavaScript bridge callbacks
+-keepattributes *Annotation*
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
 # Keep readable stack traces
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile

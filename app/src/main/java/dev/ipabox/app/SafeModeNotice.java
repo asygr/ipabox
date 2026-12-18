@@ -78,13 +78,25 @@ final class SafeModeNotice {
         }
 
         postNotification(app, title, message);
+        final String culpritFinal = culprit;
         activity.runOnUiThread(() -> {
             if (activity.isFinishing() || activity.isDestroyed()) return;
-            new AlertDialog.Builder(activity)
+            AlertDialog.Builder dlg = new AlertDialog.Builder(activity)
                     .setTitle(title)
                     .setMessage(message)
                     .setPositiveButton(android.R.string.ok, null)
-                    .show();
+                    .setNeutralButton(R.string.safemode_open_manager, (d, w) ->
+                            activity.startActivity(new Intent(activity, TweakManagerActivity.class)));
+            if (!culpritFinal.isEmpty() && !"unknown".equals(culpritFinal)) {
+                dlg.setNegativeButton(R.string.safemode_disable_tweak, (d, w) -> {
+                    String disabledId = TweakManager.disableByCulpritName(app, culpritFinal);
+                    String toastText = disabledId != null
+                            ? app.getString(R.string.safemode_disabled_toast, disabledId)
+                            : app.getString(R.string.safemode_disable_not_found);
+                    android.widget.Toast.makeText(activity, toastText, android.widget.Toast.LENGTH_LONG).show();
+                });
+            }
+            dlg.show();
         });
     }
 
