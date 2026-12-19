@@ -230,7 +230,7 @@ final class Kernel {
         boolean sileoSetting = !safe && ContainerSettings.isSileoEnabled(c);
         String defaultSer = defaultSerial(c);
         String bootSerial = safe ? defaultSer : resolveBootSerial(defaultSer, customSerial, extra);
-        String bootModel = (safe ? device.model : deviceModel) + "\t2";
+        String bootModel = (safe ? device.model : deviceModel) + "\t3";
         Runnable guestPrep = () -> {
             if (!safe) {
                 syncAppliedSerial(home, bootSerial);
@@ -721,6 +721,7 @@ final class Kernel {
         Path base = root.toPath();
         if (!Files.isDirectory(base, LinkOption.NOFOLLOW_LINKS)) return;
         deleteGuestRegularFile(base, "private", "var", "mobile", "Library", "Caches", "com.apple.MobileGestalt.plist");
+        deleteGuestRegularFile(base, "private", "var", "root", "Library", "Caches", "com.apple.MobileGestalt.plist");
         Path sg = walkRealDirs(base, "private", "var", "containers", "Shared", "SystemGroup");
         if (sg == null) return;
         try (DirectoryStream<Path> groups = Files.newDirectoryStream(sg)) {
