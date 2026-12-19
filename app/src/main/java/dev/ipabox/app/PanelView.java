@@ -73,6 +73,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private boolean surfaceReady;
     private boolean surfaceCleared;
     private volatile boolean panelOn = true;
+    private volatile float askedModeHz;
     private volatile boolean appRevealAllowed = true;
     private boolean connected;
     private ReadyRedraw readyRedraw;
@@ -990,9 +991,20 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         setPreferredDisplay(modeId, rate, false);
     }
 
+    /** The refresh rate of the display mode this window last asked for; 0 before any ask (#3529). */
+    float askedModeHz() {
+        return askedModeHz;
+    }
+
+    /** Whether the guest panel is currently on. */
+    boolean isPanelOn() {
+        return panelOn;
+    }
+
     private void setPreferredDisplay(int modeId, float rate, boolean force) {
         if (!(getContext() instanceof Activity)) return;
         modeIdle = (modeId == 0 && rate == 0f && hasActiveDisplayTarget());
+        if (!modeIdle && rate > 0f) askedModeHz = rate;
         Window window = ((Activity) getContext()).getWindow();
         WindowManager.LayoutParams attrs = window.getAttributes();
         if (!force && attrs.preferredDisplayModeId == modeId && attrs.preferredRefreshRate == rate) return;

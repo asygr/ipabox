@@ -142,9 +142,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -219,8 +221,14 @@ import kotlin.math.roundToInt
  * IPA import/install, container start/stop, per-app launch/pin/clear-data/uninstall.
  */
 class LauncherActivity : ComponentActivity() {
+    companion object {
+        const val EXTRA_OPEN_TAB = "dev.ipabox.app.OPEN_TAB"
+        const val TAB_TOOLBOX = "toolbox"
+    }
+
     private val refreshSignal = mutableIntStateOf(0)
     private val pendingOtaUrl = mutableStateOf<String?>(null)
+    private val pendingTab = mutableStateOf<String?>(null)
     private var appliedLangGen = AppLanguage.generation
 
     override fun attachBaseContext(newBase: Context) {
@@ -256,6 +264,8 @@ class LauncherActivity : ComponentActivity() {
                     version = versionName(),
                     incomingOtaUrl = pendingOtaUrl.value,
                     onConsumeIncomingOta = { pendingOtaUrl.value = null },
+                    incomingTab = pendingTab.value,
+                    onConsumeIncomingTab = { pendingTab.value = null },
                     onTriggerRefresh = { refreshSignal.intValue++ },
                 )
             }
@@ -291,6 +301,12 @@ class LauncherActivity : ComponentActivity() {
             pendingOtaUrl.value = raw ?: ""
         } else if (HomeShortcuts.ACTION_LAUNCH_APP == action) {
             handleShortcutLaunch(incoming)
+        } else {
+            val openTab = incoming.getStringExtra(EXTRA_OPEN_TAB)
+            if (!openTab.isNullOrEmpty()) {
+                incoming.removeExtra(EXTRA_OPEN_TAB)
+                pendingTab.value = openTab
+            }
         }
     }
 
@@ -496,6 +512,8 @@ private fun LauncherScreen(
     version: String,
     incomingOtaUrl: String?,
     onConsumeIncomingOta: () -> Unit,
+    incomingTab: String?,
+    onConsumeIncomingTab: () -> Unit,
     onTriggerRefresh: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -838,6 +856,16 @@ private fun LauncherScreen(
     )
     var visitedTabs by remember { mutableStateOf(setOf(selectedTab)) }
 
+    LaunchedEffect(incomingTab) {
+        if (incomingTab == LauncherActivity.TAB_TOOLBOX) {
+            settingsReturnTab = null
+            settingsPage = SettingsActivity.Page.MAIN
+            settingsTextAsset = null
+            selectedTab = MainTab.TOOLBOX
+            onConsumeIncomingTab()
+        }
+    }
+
     LaunchedEffect(selectedTab) {
         visitedTabs = visitedTabs + selectedTab
         if (selectedTab != MainTab.APPS && searchActive) {
@@ -860,7 +888,9 @@ private fun LauncherScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
             if (showBottomBar) {
-                NavigationBar {
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                ) {
                     val navItems = listOf(
                         Triple(MainTab.APPS, Icons.Outlined.Apps, R.string.tab_apps),
                         Triple(MainTab.STORE, Icons.Outlined.ShoppingBag, R.string.tab_store),
@@ -913,7 +943,13 @@ private fun LauncherScreen(
                 if (pageTab !in visitedTabs) return@HorizontalPager
                 when (pageTab) {
                 MainTab.APPS -> {
+                    val appsScrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
                     Scaffold(
+                        modifier = if (searchActive) {
+                            Modifier
+                        } else {
+                            Modifier.nestedScroll(appsScrollBehavior.nestedScrollConnection)
+                        },
                         contentWindowInsets = WindowInsets(0, 0, 0, 0),
                         topBar = {
             if (searchActive) {
@@ -974,13 +1010,17 @@ private fun LauncherScreen(
                     ),
                 )
             } else {
-                TopAppBar(
+                LargeTopAppBar(
+                    scrollBehavior = appsScrollBehavior,
                     title = {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
                             Text(
                                 text = stringResource(R.string.app_name),
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -997,7 +1037,7 @@ private fun LauncherScreen(
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                 ) {
                                     Box(
                                         modifier = Modifier
@@ -1037,6 +1077,7 @@ private fun LauncherScreen(
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = MaterialTheme.colorScheme.surface,
+                        scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
                     ),
                 )
             }
@@ -1045,7 +1086,7 @@ private fun LauncherScreen(
             if (state.loaded && !state.setupNeeded) {
                 FloatingActionButton(
                     onClick = { showInstallSheet = true },
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(20.dp),
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 ) {
@@ -1347,6 +1388,7 @@ private fun LauncherScreen(
                 }
                 MainTab.TOOLBOX -> {
                     ToolboxTab(
+                        version = version,
                         setupNeeded = state.setupNeeded,
                         containerRunning = containerRunning,
                         statusText = statusText,

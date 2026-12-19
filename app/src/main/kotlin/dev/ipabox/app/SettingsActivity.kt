@@ -78,6 +78,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -91,8 +92,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -118,6 +119,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.ipabox.app.ui.theme.AppThemeState
+import dev.ipabox.app.ui.theme.ExpressiveGroupItem
+import dev.ipabox.app.ui.theme.ExpressiveListGroup
 import dev.ipabox.app.ui.theme.IpaBoxTheme
 import dev.ipabox.app.ui.theme.IpaBoxThemeTokens
 import kotlinx.coroutines.Dispatchers
@@ -266,20 +269,6 @@ internal fun SettingsScreen(
     var autoPrewarm by remember { mutableStateOf(ContainerSettings.isAutoPrewarmEnabled(context)) }
     var liteMode by remember { mutableStateOf(ContainerSettings.isLiteModeEnabled(context)) }
     var fastSwitch by remember { mutableStateOf(ContainerSettings.isFastAppSwitchEnabled(context)) }
-    var sileoThere by remember {
-        mutableStateOf(
-            SileoBootstrap.isInstalled(File(Kernel.home(context), "root"))
-                || SileoDownload.ready(SileoDownload.dir(Kernel.home(context))),
-        )
-    }
-    var sileoEnabled by remember { mutableStateOf(sileoThere && ContainerSettings.isSileoEnabled(context)) }
-    var tweaksEnabled by remember { mutableStateOf(sileoEnabled && ContainerSettings.isTweaksEnabled(context)) }
-    var showSileoConfirm by remember { mutableStateOf(false) }
-    var showTweaksConfirm by remember { mutableStateOf(false) }
-    var sileoDownloading by remember { mutableStateOf(false) }
-    var sileoDownloadPercent by remember { mutableStateOf(0) }
-    var sileoDownloadError by remember { mutableStateOf<String?>(null) }
-    var sileoDownloadCancel by remember { mutableStateOf<java.util.concurrent.atomic.AtomicBoolean?>(null) }
     var showSystemTools by remember { mutableStateOf(ContainerSettings.isShowSystemToolsEnabled(context)) }
     var storageStats by remember { mutableStateOf<AppRegistry.StorageStats?>(null) }
     var showDeleteSystemConfirm by remember { mutableStateOf(false) }
@@ -591,19 +580,21 @@ internal fun SettingsScreen(
         )
     }
 
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+
     Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         contentWindowInsets = if (embedded && page == SettingsActivity.Page.MAIN) {
             WindowInsets(0, 0, 0, 0)
         } else {
             ScaffoldDefaults.contentWindowInsets
         },
         topBar = {
-            TopAppBar(
+            LargeTopAppBar(
+                scrollBehavior = scrollBehavior,
                 title = {
                     Text(
                         text = title,
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -611,15 +602,25 @@ internal fun SettingsScreen(
                 navigationIcon = {
                     if (!embedded || page != SettingsActivity.Page.MAIN) {
                         IconButton(onClick = handleBack) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                                contentDescription = stringResource(R.string.back),
-                            )
+                            Surface(
+                                shape = androidx.compose.foundation.shape.CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                        contentDescription = stringResource(R.string.back),
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface,
+                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
                 ),
             )
         },
@@ -755,42 +756,47 @@ internal fun SettingsScreen(
                         } ?: stringResource(R.string.settings_storage_calculating)
 
                         SettingsSectionLabel(stringResource(R.string.settings_section_core))
-                        SettingsGroupCard {
-                            SettingsCategoryRow(
-                                icon = Icons.Outlined.Palette,
-                                iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                title = stringResource(R.string.settings_cat_appearance),
-                                detail = appearanceSummary,
-                                onClick = { onNavigate(SettingsActivity.Page.APPEARANCE, null) },
-                            )
-                            HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
-                            SettingsCategoryRow(
-                                icon = Icons.Outlined.Memory,
-                                iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                title = stringResource(R.string.settings_cat_container),
-                                detail = containerSummary,
-                                onClick = { onNavigate(SettingsActivity.Page.CONTAINER, null) },
-                            )
-                            HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
-                            SettingsCategoryRow(
-                                icon = Icons.Outlined.Tune,
-                                iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
-                                title = stringResource(R.string.settings_cat_graphics),
-                                detail = graphicsSummary,
-                                onClick = { onNavigate(SettingsActivity.Page.GRAPHICS, null) },
-                            )
-                            HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
-                            SettingsCategoryRow(
-                                icon = Icons.Outlined.Storage,
-                                iconContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                title = stringResource(R.string.settings_cat_storage),
-                                detail = storageSummary,
-                                onClick = { onNavigate(SettingsActivity.Page.STORAGE, null) },
-                            )
+                        ExpressiveListGroup {
+                            ExpressiveGroupItem(index = 0, count = 4) {
+                                SettingsCategoryRow(
+                                    icon = Icons.Outlined.Palette,
+                                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    title = stringResource(R.string.settings_cat_appearance),
+                                    detail = appearanceSummary,
+                                    onClick = { onNavigate(SettingsActivity.Page.APPEARANCE, null) },
+                                )
+                            }
+                            ExpressiveGroupItem(index = 1, count = 4) {
+                                SettingsCategoryRow(
+                                    icon = Icons.Outlined.Memory,
+                                    iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    title = stringResource(R.string.settings_cat_container),
+                                    detail = containerSummary,
+                                    onClick = { onNavigate(SettingsActivity.Page.CONTAINER, null) },
+                                )
+                            }
+                            ExpressiveGroupItem(index = 2, count = 4) {
+                                SettingsCategoryRow(
+                                    icon = Icons.Outlined.Tune,
+                                    iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                    iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    title = stringResource(R.string.settings_cat_graphics),
+                                    detail = graphicsSummary,
+                                    onClick = { onNavigate(SettingsActivity.Page.GRAPHICS, null) },
+                                )
+                            }
+                            ExpressiveGroupItem(index = 3, count = 4) {
+                                SettingsCategoryRow(
+                                    icon = Icons.Outlined.Storage,
+                                    iconContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    title = stringResource(R.string.settings_cat_storage),
+                                    detail = storageSummary,
+                                    onClick = { onNavigate(SettingsActivity.Page.STORAGE, null) },
+                                )
+                            }
                         }
 
                         if (!embedded) {
@@ -927,33 +933,37 @@ internal fun SettingsScreen(
                         )
 
                         SettingsSectionLabel(stringResource(R.string.settings_section_more))
-                        SettingsGroupCard {
-                            SettingsCategoryRow(
-                                icon = Icons.Outlined.SystemUpdate,
-                                iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                title = stringResource(R.string.settings_cat_updates),
-                                detail = updateSummary,
-                                onClick = { onNavigate(SettingsActivity.Page.UPDATES, null) },
-                            )
-                            HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
-                            SettingsCategoryRow(
-                                icon = Icons.Outlined.Groups,
-                                iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
-                                title = stringResource(R.string.settings_qq_group),
-                                detail = stringResource(R.string.settings_qq_group_detail),
-                                onClick = { openQqGroup(context) },
-                            )
-                            HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
-                            SettingsCategoryRow(
-                                icon = Icons.Outlined.Info,
-                                iconContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                title = stringResource(R.string.settings_cat_about),
-                                detail = stringResource(R.string.settings_summary_about, version),
-                                onClick = { onNavigate(SettingsActivity.Page.ABOUT, null) },
-                            )
+                        ExpressiveListGroup {
+                            ExpressiveGroupItem(index = 0, count = 3) {
+                                SettingsCategoryRow(
+                                    icon = Icons.Outlined.SystemUpdate,
+                                    iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    title = stringResource(R.string.settings_cat_updates),
+                                    detail = updateSummary,
+                                    onClick = { onNavigate(SettingsActivity.Page.UPDATES, null) },
+                                )
+                            }
+                            ExpressiveGroupItem(index = 1, count = 3) {
+                                SettingsCategoryRow(
+                                    icon = Icons.Outlined.Groups,
+                                    iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                    iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    title = stringResource(R.string.settings_qq_group),
+                                    detail = stringResource(R.string.settings_qq_group_detail),
+                                    onClick = { openQqGroup(context) },
+                                )
+                            }
+                            ExpressiveGroupItem(index = 2, count = 3) {
+                                SettingsCategoryRow(
+                                    icon = Icons.Outlined.Info,
+                                    iconContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    title = stringResource(R.string.settings_cat_about),
+                                    detail = stringResource(R.string.settings_summary_about, version),
+                                    onClick = { onNavigate(SettingsActivity.Page.ABOUT, null) },
+                                )
+                            }
                         }
                     }
 
@@ -1339,54 +1349,6 @@ internal fun SettingsScreen(
                                     markRestartNeeded()
                                 },
                             )
-                        }
-
-                        SettingsSectionLabel(stringResource(R.string.settings_sileo_group))
-                        SettingsGroupCard {
-                            SettingsSwitchRow(
-                                title = stringResource(R.string.settings_sileo),
-                                detail = "${stringResource(R.string.settings_sileo_detail)} · ${stringResource(R.string.phone_next_boot)}",
-                                checked = sileoEnabled,
-                                onCheckedChange = { on ->
-                                    if (!on) {
-                                        sileoEnabled = false
-                                        tweaksEnabled = false
-                                        ContainerSettings.setSileoEnabled(context, false)
-                                        markRestartNeeded()
-                                    } else {
-                                        showSileoConfirm = true
-                                    }
-                                },
-                            )
-                            if (sileoEnabled) {
-                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                                SettingsSwitchRow(
-                                    title = stringResource(R.string.settings_tweaks),
-                                    detail = stringResource(R.string.settings_tweaks_detail),
-                                    checked = tweaksEnabled,
-                                    onCheckedChange = { on ->
-                                        if (!on) {
-                                            tweaksEnabled = false
-                                            ContainerSettings.setTweaksEnabled(context, false)
-                                            markRestartNeeded()
-                                        } else {
-                                            showTweaksConfirm = true
-                                        }
-                                    },
-                                )
-                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                                SettingsClickRow(
-                                    title = stringResource(R.string.tweak_mgr_title),
-                                    detail = if (tweakCounts.second > 0) {
-                                        stringResource(R.string.settings_summary_tweaks_mgr, tweakCounts.first, tweakCounts.second)
-                                    } else {
-                                        stringResource(R.string.settings_summary_tweaks_mgr_empty)
-                                    },
-                                    onClick = {
-                                        context.startActivity(Intent(context, TweakManagerActivity::class.java))
-                                    },
-                                )
-                            }
                         }
 
                         SettingsSectionLabel(stringResource(R.string.settings_container_permissions_group))
@@ -2782,128 +2744,6 @@ internal fun SettingsScreen(
         )
     }
 
-    if (showSileoConfirm) {
-        AlertDialog(
-            onDismissRequest = { showSileoConfirm = false },
-            title = { Text(stringResource(R.string.settings_sileo_confirm)) },
-            text = { Text(stringResource(R.string.settings_sileo_warning)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showSileoConfirm = false
-                        if (sileoThere) {
-                            sileoEnabled = true
-                            ContainerSettings.setSileoEnabled(context, true)
-                            markRestartNeeded()
-                        } else if (!sileoDownloading) {
-                            val cancelFlag = java.util.concurrent.atomic.AtomicBoolean(false)
-                            sileoDownloadCancel = cancelFlag
-                            sileoDownloadPercent = 0
-                            sileoDownloading = true
-                            scope.launch(Dispatchers.IO) {
-                                var err: String? = null
-                                try {
-                                    val home = Kernel.home(appContext)
-                                    val fwprep = File(appContext.applicationInfo.nativeLibraryDir, "libfwprep.so")
-                                    var shown = 0
-                                    SileoDownload.fetch(
-                                        SileoDownload.items(fwprep),
-                                        SileoDownload.dir(home),
-                                        SileoDownload.https("IpaBox/$version"),
-                                        { done, total ->
-                                            val pct = if (total > 0L) ((done * 100L) / total).toInt().coerceIn(0, 100) else 0
-                                            if (pct != shown) {
-                                                shown = pct
-                                                activity.runOnUiThread {
-                                                    sileoDownloadPercent = pct
-                                                }
-                                            }
-                                        },
-                                        cancelFlag,
-                                    )
-                                } catch (e: IOException) {
-                                    err = e.message ?: e.toString()
-                                }
-                                withContext(Dispatchers.Main) {
-                                    sileoDownloading = false
-                                    sileoDownloadCancel = null
-                                    if (err == null) {
-                                        sileoThere = true
-                                        sileoEnabled = true
-                                        ContainerSettings.setSileoEnabled(context, true)
-                                        markRestartNeeded()
-                                    } else if (!cancelFlag.get()) {
-                                        sileoDownloadError = err
-                                    }
-                                }
-                            }
-                        }
-                    },
-                ) {
-                    Text(stringResource(R.string.settings_sileo_enable))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSileoConfirm = false }) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-            },
-        )
-    }
-
-    if (showTweaksConfirm) {
-        AlertDialog(
-            onDismissRequest = { showTweaksConfirm = false },
-            title = { Text(stringResource(R.string.settings_tweaks_confirm)) },
-            text = { Text(stringResource(R.string.settings_tweaks_warning)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showTweaksConfirm = false
-                        tweaksEnabled = true
-                        ContainerSettings.setTweaksEnabled(context, true)
-                        markRestartNeeded()
-                    },
-                ) {
-                    Text(stringResource(R.string.settings_tweaks_enable))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showTweaksConfirm = false }) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-            },
-        )
-    }
-
-    if (sileoDownloading) {
-        AlertDialog(
-            onDismissRequest = {},
-            title = { Text(stringResource(R.string.settings_sileo)) },
-            text = { Text(stringResource(R.string.settings_sileo_downloading, sileoDownloadPercent)) },
-            confirmButton = {
-                TextButton(
-                    onClick = { sileoDownloadCancel?.set(true) },
-                ) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-            },
-        )
-    }
-
-    sileoDownloadError?.let { err ->
-        AlertDialog(
-            onDismissRequest = { sileoDownloadError = null },
-            title = { Text(stringResource(R.string.settings_sileo)) },
-            text = { Text(stringResource(R.string.settings_sileo_download_failed, err)) },
-            confirmButton = {
-                TextButton(onClick = { sileoDownloadError = null }) {
-                    Text(stringResource(android.R.string.ok))
-                }
-            },
-        )
-    }
-
     if (showHiddenAppsDialog) {
         ManageHiddenAppsDialog(
             userApps = hiddenDialogUserApps,
@@ -3315,13 +3155,14 @@ internal fun SettingsSectionLabel(label: String) {
         text = label,
         style = MaterialTheme.typography.labelLarge,
         color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 6.dp, top = 6.dp),
+        modifier = Modifier.padding(start = 12.dp, top = 10.dp, bottom = 2.dp),
     )
 }
 
 @Composable
 internal fun SettingsGroupCard(content: @Composable () -> Unit) {
     Card(
+        shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -3350,8 +3191,8 @@ internal fun SettingsCategoryRow(
     ) {
         Surface(
             color = iconContainerColor,
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier.size(38.dp),
+            shape = androidx.compose.foundation.shape.CircleShape,
+            modifier = Modifier.size(40.dp),
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
@@ -3384,7 +3225,7 @@ internal fun SettingsCategoryRow(
 }
 
 @Composable
-private fun SettingsClickRow(
+internal fun SettingsClickRow(
     title: String,
     detail: String?,
     titleColor: Color = MaterialTheme.colorScheme.onSurface,
@@ -3415,7 +3256,7 @@ private fun SettingsClickRow(
 }
 
 @Composable
-private fun SettingsSwitchRow(
+internal fun SettingsSwitchRow(
     title: String,
     detail: String,
     checked: Boolean,

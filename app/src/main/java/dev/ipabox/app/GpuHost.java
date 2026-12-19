@@ -259,7 +259,42 @@ final class GpuHost {
     }
 
     static List<String> hostFlags(File home) {
-        return Kernel.lines(new File(home, "gpu-host.args"));
+        List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
+        if (new File(home, TRACE_FRAMES).exists() && !flags.contains(TRACE_FRAMES_FLAG)) {
+            flags.add(TRACE_FRAMES_FLAG);
+        }
+        return flags;
+    }
+
+    /** Marker beside the guest root enabling --trace-frames for gpu-host.log timing diagnostics (#3532). */
+    private static final String TRACE_FRAMES = "trace-frames";
+    private static final String TRACE_FRAMES_FLAG = "--trace-frames";
+
+    static boolean traceFrames(Context c) {
+        return new File(Kernel.home(c), TRACE_FRAMES).exists();
+    }
+
+    static void setTraceFrames(Context c, boolean on) {
+        File marker = new File(Kernel.home(c), TRACE_FRAMES);
+        try {
+            if (on) marker.createNewFile();
+            else marker.delete();
+        } catch (IOException e) {
+            Log.w("IpaBox", "cannot keep the frame timing trace setting", e);
+        }
+    }
+
+    private static final String SYSTEM_REFRESH_LIMIT = "refresh_system_limit";
+
+    /** Last refresh rate (Hz) Android held the screen at below the asked mode (#3529), or 0. */
+    static int systemRefreshLimit(Context c) {
+        return c.getSharedPreferences("panel", Context.MODE_PRIVATE).getInt(SYSTEM_REFRESH_LIMIT, 0);
+    }
+
+    static void saveSystemRefreshLimit(Context c, int hz) {
+        android.content.SharedPreferences prefs = c.getSharedPreferences("panel", Context.MODE_PRIVATE);
+        if (prefs.getInt(SYSTEM_REFRESH_LIMIT, 0) == hz) return;
+        prefs.edit().putInt(SYSTEM_REFRESH_LIMIT, hz).apply();
     }
 
     /** Short GPU probe log summary for SetupActivity failure diagnosis. */

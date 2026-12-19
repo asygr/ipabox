@@ -700,8 +700,8 @@
 
     <string name="tweak_mgr_title">Tweak Manager</string>
     <string name="tweak_mgr_import">Import .dylib / .deb</string>
-    <string name="tweak_mgr_disabled_banner">Tweak injection is currently disabled in Container Settings.</string>
-    <string name="tweak_mgr_open_settings">Settings</string>
+    <string name="tweak_mgr_disabled_banner">Tweak injection is currently disabled in Tools → Packages &amp; tweaks.</string>
+    <string name="tweak_mgr_open_settings">Tools</string>
     <string name="tweak_mgr_empty_title">No tweaks installed</string>
     <string name="tweak_mgr_empty_detail">Install tweaks via Sileo or tap + to import a .dylib or .deb tweak.</string>
     <string name="tweak_mgr_state_on">Enabled</string>
@@ -821,4 +821,7 @@
     <string name="settings_identity_busy">Finish the active download or installation before regenerating the device identity.</string>
     <string name="settings_identity_restart">Restart %1$s now?</string>
     <string name="settings_identity_restart_detail">A new device identity will be generated on the next boot. Restarting %1$s powers off the running session.</string>
+    <string name="refresh_system_limit">Android is keeping IpaBox at %1$d Hz. For smoother motion, raise the refresh rate in Android\'s display settings.</string>
+    <string name="settings_trace_frames">Frame timing trace</string>
+    <string name="settings_trace_frames_detail">Records when each frame is drawn and shown in gpu-host.log (--trace-frames). Takes effect on next boot.</string>
 </resources>

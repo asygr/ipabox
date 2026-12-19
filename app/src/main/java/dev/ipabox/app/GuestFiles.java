@@ -285,7 +285,9 @@ final class GuestFiles {
             }
             java.util.List<String> cmd = new java.util.ArrayList<>(
                     Arrays.asList(fwprep.getPath(), "job", "-root", root.getPath()));
-            if (ContainerSettings.isLiteModeEnabled(c)) cmd.add("-lite");
+            if (ContainerSettings.isLiteModeEnabled(c) && fwprepJobSupportsLite(fwprep)) {
+                cmd.add("-lite");
+            }
             if (packages) cmd.add("-packages");
             Process p = new ProcessBuilder(cmd)
                     .redirectErrorStream(true)
@@ -298,6 +300,31 @@ final class GuestFiles {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    private static volatile String cachedFwprepKey;
+    private static volatile boolean cachedFwprepLite;
+
+    private static synchronized boolean fwprepJobSupportsLite(File fwprep) {
+        String key = fwprep.getPath() + ":" + fwprep.length() + ":" + fwprep.lastModified();
+        if (key.equals(cachedFwprepKey)) return cachedFwprepLite;
+        boolean supported = false;
+        try {
+            Process p = new ProcessBuilder(fwprep.getPath(), "job", "-h")
+                    .redirectErrorStream(true)
+                    .start();
+            byte[] out = readAll(p.getInputStream());
+            if (!BootWait.exited(p, 5)) p.destroy();
+            String help = new String(out, StandardCharsets.UTF_8);
+            supported = help.contains("  -lite");
+        } catch (IOException ignored) {
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        cachedFwprepKey = key;
+        cachedFwprepLite = supported;
+        if (!supported) Log.w(TAG, "libfwprep.so job lacks -lite; skipping");
+        return supported;
     }
 
     private static byte[] readApkAsset(Context c, String entryName) {

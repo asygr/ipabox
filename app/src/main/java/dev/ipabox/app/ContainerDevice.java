@@ -29,11 +29,13 @@ public enum ContainerDevice {
             11435790353L,
             new String[]{
                     "Firmware/all_flash/DeviceTree.d27ap.im4p",
+                    "141-08824-252.dmg",
                     "141-09773-235.dmg.aea",
                     "141-10327-223.dmg.aea",
             },
-            new long[]{51588L, 2415919104L, 8388608000L},
-            new long[]{51568L},
+            // The App cryptex (141-08824-252.dmg) inflates to 16777216 bytes.
+            new long[]{51588L, 8965061L, 2415919104L, 8388608000L},
+            new long[]{51568L, 16777216L},
             new long[]{14_487_942_246L, 6_388_701_698L, 10_000_000L, 10_000_000L, 300_000_000L},
             50_000_000_000L,
             1170f / 2532f,
@@ -53,11 +55,13 @@ public enum ContainerDevice {
             11076975641L,
             new String[]{
                     "Firmware/all_flash/DeviceTree.j310ap.im4p",
+                    "141-08824-252.dmg",
                     "141-09336-234.dmg.aea",
                     "141-10472-224.dmg.aea",
             },
-            new long[]{40094L, 2415919104L, 8053063680L},
-            new long[]{40079L},
+            // The App cryptex is the phone's image, stored in 8965061 bytes here too.
+            new long[]{40094L, 8965061L, 2415919104L, 8053063680L},
+            new long[]{40079L, 16777216L},
             new long[]{14_487_942_246L, 6_388_701_698L, 10_000_000L, 10_000_000L, 300_000_000L},
             50_000_000_000L,
             1488f / 2266f,

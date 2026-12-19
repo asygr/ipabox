@@ -700,8 +700,8 @@
 
     <string name="tweak_mgr_title">插件管家</string>
     <string name="tweak_mgr_import">导入 .dylib / .deb</string>
-    <string name="tweak_mgr_disabled_banner">当前未开启「加载越狱插件」，请在容器设置中开启后重启容器生效。</string>
-    <string name="tweak_mgr_open_settings">前往设置</string>
+    <string name="tweak_mgr_disabled_banner">当前未开启「加载越狱插件」，请在「工具 → 软件包与插件」中开启后重启容器生效。</string>
+    <string name="tweak_mgr_open_settings">前往工具</string>
     <string name="tweak_mgr_empty_title">暂无已安装插件</string>
     <string name="tweak_mgr_empty_detail">可通过 Sileo 安装插件，或点击右下角 + 直接导入 .dylib / .deb 插件。</string>
     <string name="tweak_mgr_state_on">已启用</string>
@@ -821,4 +821,7 @@
     <string name="settings_identity_busy">请先等待当前固件下载或应用安装完成，再重置设备标识。</string>
     <string name="settings_identity_restart">立即重启 %1$s？</string>
     <string name="settings_identity_restart_detail">下次启动将生成新的设备标识。立即重启将会关闭当前运行中的 %1$s 会话。</string>
+    <string name="refresh_system_limit">Android 当前将 IpaBox 限制在 %1$d Hz。如需更流畅的画面，请在系统显示设置中提高刷新率。</string>
+    <string name="settings_trace_frames">帧时间追踪</string>
+    <string name="settings_trace_frames_detail">在 gpu-host.log 中记录每帧绘制与显示耗时（--trace-frames），下次启动生效。</string>
 </resources>

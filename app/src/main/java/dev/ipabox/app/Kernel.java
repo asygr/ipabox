@@ -192,11 +192,20 @@ final class Kernel {
         cmd.add(BatteryLink.socketPath(c).getPath());
         cmd.add("--wifi-socket");
         cmd.add(WifiLink.socketPath(c).getPath());
-        cmd.add("--torch-socket");
-        cmd.add(TorchLink.socketPath(c).getPath());
+        File ikernelFile = new File(ikernel);
+        if (binaryContainsCString(ikernelFile, "--torch-socket")) {
+            cmd.add("--torch-socket");
+            cmd.add(TorchLink.socketPath(c).getPath());
+        } else {
+            Log.w(TAG, "libikernel.so lacks --torch-socket; skipping");
+        }
         if (device.isPhone() && !safe && BluetoothLink.supported(c)) {
-            cmd.add("--bluetooth-socket");
-            cmd.add(BluetoothLink.path(c).getPath());
+            if (binaryContainsCString(ikernelFile, "--bluetooth-socket")) {
+                cmd.add("--bluetooth-socket");
+                cmd.add(BluetoothLink.path(c).getPath());
+            } else {
+                Log.w(TAG, "libikernel.so lacks --bluetooth-socket; skipping");
+            }
         }
         if (display != null && !extra.contains("--phone-display")) {
             cmd.add("--phone-display");
@@ -205,8 +214,12 @@ final class Kernel {
         String deviceModel = ContainerSettings.getDeviceModel(c);
         if (!safe && !device.model.equals(deviceModel)
                 && !extra.contains("--device-model")) {
-            cmd.add("--device-model");
-            cmd.add(deviceModel);
+            if (binaryContainsCString(ikernelFile, "--device-model")) {
+                cmd.add("--device-model");
+                cmd.add(deviceModel);
+            } else {
+                Log.w(TAG, "libikernel.so lacks --device-model; skipping " + deviceModel);
+            }
         }
         String customSerial = safe ? null : serial(c);
         if (customSerial != null && !extra.contains("--serial")) {
@@ -725,5 +738,46 @@ final class Kernel {
                 Log.w(TAG, "cannot remove MobileGestalt cache " + target, e);
             }
         }
+    }
+
+    private static volatile String cachedBinaryKey;
+    private static final java.util.Map<String, Boolean> cachedBinaryFlags = new java.util.HashMap<>();
+
+    private static synchronized boolean binaryContainsCString(File binary, String flag) {
+        if (binary == null || !binary.isFile()) return false;
+        String key = binary.getPath() + ":" + binary.length() + ":" + binary.lastModified();
+        if (!key.equals(cachedBinaryKey)) {
+            cachedBinaryFlags.clear();
+            cachedBinaryKey = key;
+        }
+        Boolean hit = cachedBinaryFlags.get(flag);
+        if (hit != null) return hit;
+        byte[] needle = (flag + "\0").getBytes(StandardCharsets.US_ASCII);
+        boolean found = false;
+        try (java.io.FileInputStream in = new java.io.FileInputStream(binary)) {
+            byte[] buf = new byte[65536];
+            int carry = 0;
+            int n;
+            while ((n = in.read(buf, carry, buf.length - carry)) > 0) {
+                int len = carry + n;
+                int limit = len - needle.length;
+                for (int i = 0; i <= limit; i++) {
+                    int j = 0;
+                    while (j < needle.length && buf[i + j] == needle[j]) j++;
+                    if (j == needle.length) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (found) break;
+                carry = Math.min(needle.length - 1, len);
+                System.arraycopy(buf, len - carry, buf, 0, carry);
+            }
+        } catch (IOException e) {
+            Log.w(TAG, "cannot probe binary flags in " + binary, e);
+            return false;
+        }
+        cachedBinaryFlags.put(flag, found);
+        return found;
     }
 }

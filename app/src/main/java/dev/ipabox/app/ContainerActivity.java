@@ -571,8 +571,12 @@ public class ContainerActivity extends Activity {
         syncDisplayRefreshRate(currentDisplay());
     }
 
+    private final RefreshLimit refreshLimit = new RefreshLimit();
+    private final Runnable refreshLimitCheck = this::checkRefreshLimit;
+
     private void syncDisplayRefreshRate(android.view.Display d) {
         if (d == null) return;
+        checkRefreshLimit();
         android.view.Display.Mode mode = d.getMode();
         float modeHz = mode != null ? mode.getRefreshRate() : 0f;
         float liveHz = d.getRefreshRate();
@@ -593,6 +597,26 @@ public class ContainerActivity extends Activity {
         lastRefreshLiveHz = liveHz;
         lastRefreshCapped = capped;
         DisplayLink.displayRefreshRate(displayId, modeHz, liveHz, capped);
+    }
+
+    /** Reports when Android holds the display mode below the asked rate for SUSTAIN_MS (#3529). */
+    private void checkRefreshLimit() {
+        if (panel == null) return;
+        panel.removeCallbacks(refreshLimitCheck);
+        boolean showing = resumed && !isInPictureInPictureMode() && panel.isPanelOn();
+        android.view.Display d = currentDisplay();
+        android.view.Display.Mode mode = d != null ? d.getMode() : null;
+        float modeHz = mode != null ? mode.getRefreshRate() : 0f;
+        int verdict = refreshLimit.update(android.os.SystemClock.elapsedRealtime(), panel.askedModeHz(),
+                modeHz, showing, isDisplayRateCapped());
+        if (verdict == RefreshLimit.FULL) {
+            GpuHost.saveSystemRefreshLimit(this, 0);
+        } else if (verdict > 0 && verdict != GpuHost.systemRefreshLimit(this)) {
+            GpuHost.saveSystemRefreshLimit(this, verdict);
+            android.widget.Toast.makeText(this, getString(R.string.refresh_system_limit, verdict),
+                    android.widget.Toast.LENGTH_LONG).show();
+        }
+        if (showing) panel.postDelayed(refreshLimitCheck, RefreshLimit.SUSTAIN_MS);
     }
     private Thread bootWatch;
     private PanelView panel;
@@ -1127,6 +1151,8 @@ public class ContainerActivity extends Activity {
     @Override
     protected void onPause() {
         fpsHandler.removeCallbacks(sampleDiag);
+        refreshLimit.reset();
+        if (panel != null) panel.removeCallbacks(refreshLimitCheck);
         if (mic != null) mic.focus(false);
         resumed = false;
         bluetooth.focus(false);
