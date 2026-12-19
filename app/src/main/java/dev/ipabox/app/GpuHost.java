@@ -472,6 +472,9 @@ final class GpuHost {
         b.environment().put("MESA_SHADER_CACHE_MAX_SIZE", "512M");
         b.environment().put("TMPDIR", new File(dir, "tmp").getPath());
         b.environment().put(ShaderPrecompile.ENV, ShaderPrecompile.dir(dir).getPath());
+        // App-launched gpu-host connects directly to this app's display socket (SO_PEERCRED
+        // verified), avoiding the extra relay process and double socket hop per frame.
+        b.environment().put("IDROID_DISPLAY_DIRECT", "1");
         if (small) b.environment().put("M2V_SMALL_FLOOR", "1");
         return b.start();
     }

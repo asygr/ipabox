@@ -596,7 +596,8 @@ final class WifiLink {
         }
         new Thread(() -> {
             try {
-                while (s.getInputStream().read() >= 0) {
+                java.io.InputStream in = new LocalSocketInput(s.getInputStream());
+                while (in.read() >= 0) {
                 }
             } catch (IOException ignored) {
             }

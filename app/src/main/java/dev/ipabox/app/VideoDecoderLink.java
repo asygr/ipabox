@@ -343,7 +343,7 @@ final class VideoDecoderLink implements Closeable {
         private boolean outputEos, fullRange, semiPlanar;
 
         void run(LocalSocket socket, int offer) throws IOException, ErrnoException {
-            stream = new AvcProtocol(new DataInputStream(socket.getInputStream()));
+            stream = new AvcProtocol(new DataInputStream(new LocalSocketInput(socket.getInputStream())));
             int type = stream.hevc ? AvcProtocol.HEVC : AvcProtocol.AVC;
             if ((offer & type) == 0) throw new IOException("Unsupported video codec");
             DataOutputStream out = new DataOutputStream(socket.getOutputStream());

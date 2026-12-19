@@ -1927,35 +1927,38 @@ public class ContainerActivity extends Activity {
                     String label = (activeLaunchAppName != null && !activeLaunchAppName.isEmpty()) ? activeLaunchAppName : launchTarget;
                     Log.w("IpaBox", launchTarget + " timed out waiting for foreground after launch ok, returning to IpaBox");
                     if (launchMetric != null) launchMetric.markDone(SystemClock.uptimeMillis(), "fg_timeout");
-                    sessionBundleId = null;
                     if (panel != null) panel.setAppRevealAllowed(false);
                     hideLaunchOverlayImmediate();
                     Toast.makeText(ContainerActivity.this,
                             getString(R.string.app_launch_timed_out, label), Toast.LENGTH_LONG).show();
+                    markRemovalSuppressed(launchTarget);
                     removeAppTask();
+                    sessionBundleId = null;
                     return;
                 }
             } else if (result != null && (result.equals(failPrefix) || result.startsWith(failPrefix + " "))) {
                 String reason = result.length() > failPrefix.length() ? result.substring(failPrefix.length()).trim() : "unknown";
                 String label = (activeLaunchAppName != null && !activeLaunchAppName.isEmpty()) ? activeLaunchAppName : launchTarget;
                 if (launchMetric != null) launchMetric.markDone(SystemClock.uptimeMillis(), "fail:" + reason);
-                sessionBundleId = null;
                 if (panel != null) panel.setAppRevealAllowed(false);
                 hideLaunchOverlayImmediate();
                 Toast.makeText(ContainerActivity.this,
                         getString(R.string.direct_launch_failed, label, reason), Toast.LENGTH_LONG).show();
+                markRemovalSuppressed(launchTarget);
                 removeAppTask();
+                sessionBundleId = null;
                 return;
-            } else if (launchDispatchedAtMs > 0 && SystemClock.uptimeMillis() - launchDispatchedAtMs >= 25000L) {
+            } else if (launchDispatchedAtMs > 0 && SystemClock.uptimeMillis() - launchDispatchedAtMs >= 90000L) {
                 String label = (activeLaunchAppName != null && !activeLaunchAppName.isEmpty()) ? activeLaunchAppName : launchTarget;
                 Log.w("IpaBox", launchTarget + " launch timed out waiting for daemon response, returning to IpaBox");
                 if (launchMetric != null) launchMetric.markDone(SystemClock.uptimeMillis(), "daemon_timeout");
-                sessionBundleId = null;
                 if (panel != null) panel.setAppRevealAllowed(false);
                 hideLaunchOverlayImmediate();
                 Toast.makeText(ContainerActivity.this,
                         getString(R.string.app_launch_timed_out, label), Toast.LENGTH_LONG).show();
+                markRemovalSuppressed(launchTarget);
                 removeAppTask();
+                sessionBundleId = null;
                 return;
             }
         }

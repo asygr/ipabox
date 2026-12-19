@@ -101,6 +101,11 @@ final class DisplayLink {
         if (LOADED && view == owner) setFrameRate(hz, force);
     }
 
+    /** Finger down on the panel: wake ADPF sessions before frame 1 begins. */
+    static void touchBoost(PanelView view) {
+        if (LOADED && view == owner) touchBoostNative();
+    }
+
     static synchronized void press(PanelView view, int guestHz) {
         if (!LOADED || view != owner || Build.VERSION.SDK_INT < 31) return;
         Display d = view.getDisplay();
@@ -138,6 +143,7 @@ final class DisplayLink {
     private static native void setCursorPos(
             int x, int y, int w, int h, int panelW, int panelH, boolean visible);
     private static native void setDisplayRefreshRate(int displayId, float modeHz, float liveHz, boolean capped);
+    private static native void touchBoostNative();
 
     private DisplayLink() { }
 }

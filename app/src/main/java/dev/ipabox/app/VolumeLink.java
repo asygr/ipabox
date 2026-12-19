@@ -75,7 +75,7 @@ final class VolumeLink {
                 w = new Thread(() -> write(s), "volume-link-out");
                 writer = w;
                 w.start();
-                DataInputStream in = new DataInputStream(s.getInputStream());
+                DataInputStream in = new DataInputStream(new LocalSocketInput(s.getInputStream()));
                 while (running) {
                     in.readFully(record);
                     ByteBuffer b = ByteBuffer.wrap(record).order(ByteOrder.LITTLE_ENDIAN);

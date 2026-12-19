@@ -2,6 +2,7 @@
 
 package dev.ipabox.app;
 
+import android.app.UiModeManager;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.os.LocaleList;
@@ -64,10 +65,12 @@ final class Locales {
         }
         cmd.add("-hour24");
         cmd.add(DateFormat.is24HourFormat(c) ? "yes" : "no");
-        int night = c.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-        if (night != Configuration.UI_MODE_NIGHT_UNDEFINED) {
-            cmd.add("-dark");
-            cmd.add(night == Configuration.UI_MODE_NIGHT_YES ? "yes" : "no");
+        cmd.add("-dark");
+        UiModeManager uiMode = c.getSystemService(UiModeManager.class);
+        switch (uiMode != null ? uiMode.getNightMode() : UiModeManager.MODE_NIGHT_AUTO) {
+            case UiModeManager.MODE_NIGHT_YES: cmd.add("yes"); break;
+            case UiModeManager.MODE_NIGHT_NO: cmd.add("no"); break;
+            default: cmd.add("auto"); break;
         }
         accessibility(c, cmd);
         try {

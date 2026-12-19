@@ -194,11 +194,12 @@ final class AudioLink {
                 in.readFully(header);
                 ByteBuffer h = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
                 int magic = h.getInt(), rate = h.getInt(), channels = h.getInt(), bits = h.getInt();
-                if (magic != FORMAT || bits != 16 || channels < 1 || channels > 2 || rate < 8000 || rate > 192000)
+                if (magic != FORMAT || (bits != 16 && bits != 32) || channels < 1 || channels > 2 || rate < 8000 || rate > 192000)
                     throw new IOException("unexpected format");
-                int frame = channels * 2;
+                int encoding = bits == 32 ? AudioFormat.ENCODING_PCM_FLOAT : AudioFormat.ENCODING_PCM_16BIT;
+                int frame = channels * (bits / 8);
                 int mask = channels == 1 ? AudioFormat.CHANNEL_OUT_MONO : AudioFormat.CHANNEL_OUT_STEREO;
-                int minBytes = AudioTrack.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT);
+                int minBytes = AudioTrack.getMinBufferSize(rate, mask, encoding);
                 if (minBytes <= 0) throw new IOException("AudioTrack.getMinBufferSize: " + minBytes);
                 int bufBytes = Math.max(minBytes, rate * BUFFER_MS / 1000 * frame);
                 bufBytes += (frame - bufBytes % frame) % frame;
@@ -208,7 +209,7 @@ final class AudioLink {
                         .setAudioAttributes(attrs)
                         .setAudioFormat(new AudioFormat.Builder()
                                 .setSampleRate(rate).setChannelMask(mask)
-                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+                                .setEncoding(encoding).build())
                         .setBufferSizeInBytes(bufBytes)
                         .setTransferMode(AudioTrack.MODE_STREAM);
                 if (app == null || !ContainerSettings.isAudioEffectsEnabled(app)) {
@@ -222,6 +223,7 @@ final class AudioLink {
                 int keepBytes = (target + rate * 15 / 1000) * frame;
                 byte[] buf = new byte[Math.max(frame, rate / 100 * frame)];
                 byte[] cushion = new byte[target * frame];
+                ByteBuffer pcm = ByteBuffer.allocateDirect(Math.max(buf.length, cushion.length));
                 int carry = 0;
                 float level = 0;
                 long written = 0;
@@ -266,7 +268,7 @@ final class AudioLink {
                             if (Build.VERSION.SDK_INT < 31 && written < bufFrames) {
                                 while (written < bufFrames) {
                                     int pad = (int) Math.min(target, bufFrames - written);
-                                    writeFully(track, cushion, pad * frame);
+                                    writeFully(track, pcm, cushion, pad * frame);
                                     written += pad;
                                 }
                             }
@@ -325,12 +327,12 @@ final class AudioLink {
                         lastHead = track.getPlaybackHeadPosition();
                         written = 0;
                         played = 0;
-                        int cw = writeFully(track, cushion, cushion.length);
+                        int cw = writeFully(track, pcm, cushion, cushion.length);
                         written += cw / frame;
                         latencyMs = clampSyncMs(halLatencyMs + target * 1000 / rate);
                         track.play();
                         trackActive = true;
-                        int w = writeFully(track, buf, usable);
+                        int w = writeFully(track, pcm, buf, usable);
                         written += w / frame;
                         level = target;
                         latencyMs = clampSyncMs(halLatencyMs + (int) (written * 1000L / rate));
@@ -344,7 +346,7 @@ final class AudioLink {
                         }
                         long ahead = written - played;
                         if (ahead <= 0) {
-                            int cw = writeFully(track, cushion, cushion.length);
+                            int cw = writeFully(track, pcm, cushion, cushion.length);
                             written += cw / frame;
                             ahead = cw / frame;
                             level = target;
@@ -362,7 +364,7 @@ final class AudioLink {
                                 }
                             }
                         }
-                        int w = writeFully(track, buf, usable);
+                        int w = writeFully(track, pcm, buf, usable);
                         written += w / frame;
                         long queuedFrames = Math.max(0L, written - played);
                         int queuedMs = (int) (queuedFrames * 1000L / rate);
@@ -395,14 +397,15 @@ final class AudioLink {
         }
     }
 
-    private static int writeFully(AudioTrack track, byte[] samples, int length) throws IOException {
-        int offset = 0;
-        while (offset < length) {
-            int n = track.write(samples, offset, length - offset);
+    private static int writeFully(AudioTrack track, ByteBuffer pcm, byte[] samples, int length) throws IOException {
+        pcm.clear();
+        pcm.put(samples, 0, length);
+        pcm.flip();
+        while (pcm.hasRemaining()) {
+            int n = track.write(pcm, pcm.remaining(), AudioTrack.WRITE_BLOCKING);
             if (n <= 0) throw new IOException("AudioTrack write: " + n);
-            offset += n;
         }
-        return offset;
+        return length;
     }
 
     private static int measureLatencyMs(AudioTrack track, AudioTimestamp ts, long written, int rate, int queuedMs) {

@@ -230,8 +230,12 @@ final class Kernel {
         boolean sileoSetting = !safe && ContainerSettings.isSileoEnabled(c);
         String defaultSer = defaultSerial(c);
         String bootSerial = safe ? defaultSer : resolveBootSerial(defaultSer, customSerial, extra);
+        String bootModel = (safe ? device.model : deviceModel) + "\t2";
         Runnable guestPrep = () -> {
-            if (!safe) syncAppliedSerial(home, bootSerial);
+            if (!safe) {
+                syncAppliedSerial(home, bootSerial);
+                syncAppliedModel(home, bootModel);
+            }
             MicLink.prepare(c, home);
             GuestFiles.install(c, root, !safe, sileoSetting);
             Locales.apply(c, root);
@@ -676,6 +680,22 @@ final class Kernel {
             writeLineAtomic(stamp, want);
         } catch (IOException e) {
             Log.w(TAG, "cannot record applied serial", e);
+        }
+    }
+
+    private static File appliedModelFile(File home) {
+        return new File(home, "device-model.applied");
+    }
+
+    static void syncAppliedModel(File home, String want) {
+        File stamp = appliedModelFile(home);
+        List<String> prev = lines(stamp);
+        if (!prev.isEmpty() && want.equals(prev.get(0))) return;
+        clearMobileGestaltCache(new File(home, "root"));
+        try {
+            writeLineAtomic(stamp, want);
+        } catch (IOException e) {
+            Log.w(TAG, "cannot record applied device model", e);
         }
     }
 

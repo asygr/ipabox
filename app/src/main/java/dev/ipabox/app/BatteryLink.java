@@ -169,7 +169,8 @@ final class BatteryLink {
         }
         new Thread(() -> {
             try {
-                while (s.getInputStream().read() >= 0) {
+                java.io.InputStream in = new LocalSocketInput(s.getInputStream());
+                while (in.read() >= 0) {
                 }
             } catch (IOException ignored) {
             }
@@ -186,6 +187,8 @@ final class BatteryLink {
             lock.notifyAll();
         }
         if (s != null) {
+            try { s.shutdownInput(); } catch (IOException ignored) { }
+            try { s.shutdownOutput(); } catch (IOException ignored) { }
             try {
                 s.close();
             } catch (IOException ignored) {
