@@ -2,17 +2,18 @@
 
 [简体中文](README.zh-CN.md) | [English](README.md)
 
-> **最新版本**：[`v0.16.0`](https://github.com/wkbin/IpaBox/releases/latest) · **交流 QQ 群**：`1078522768` · **开源协议**：`GPL-3.0-or-later`
+> **最新版本**：[`v0.25.0`](https://github.com/wkbin/IpaBox/releases/latest) · **交流 QQ 群**：`1078522768` · **开源协议**：`GPL-3.0-or-later`
 
-**IpaBox** 是一个以应用为中心的 Android（`arm64-v8a`）iOS `.ipa` 容器，支持在原生 Material 3 启动器或 Android 桌面快捷方式中直接导入、管理和启动未加密（已砸壳）的 iOS 应用。
+**IpaBox** 是一个以应用为中心的 Android（`arm64-v8a`）iOS / iPadOS `.ipa` 容器，支持在原生 Material You（Material 3）启动器或 Android 桌面快捷方式中直接导入、管理和启动未加密（已砸壳）的 iOS 应用。
 
 ## 核心特性
 
-- **直启应用与独立任务栈**：点击应用或桌面快捷方式即可直启目标 iOS 应用，支持 Android 多任务独立卡片、悬浮切换条以及 iOS 内部跨应用跳转时自动同步对应任务栈。
-- **灵活安装与初始化**：支持本地导入或系统分享安装 `.ipa`、通过 `itms-services://` OTA 链接安装，以及在线下载或本地 IPSW 初始化运行时。
-- **单应用独立设置与管理**：支持按应用单独配置显示缩放、刷新率上限与快速切换；支持置顶分区、搜索、导出纯净 `.ipa`、清理沙盒数据与彻底卸载。
-- **文件互通**：内置应用沙盒文件管理、Android `DocumentsProvider` 系统文件选择器接入，以及可选的只读安卓共享目录。
-- **Vulkan GPU 加速与系统桥接**：支持 `自动 / Turnip / 系统驱动` 切换、硬件视频解码、容器精简模式、安全模式重启、麦克风/相机/定位/触感桥接与启动分段诊断。
+- **直启应用与独立任务栈**：点击应用或桌面快捷方式即可直启目标 iOS/iPadOS 应用，支持 Android 多任务独立卡片、划掉卡片同步终止应用、悬浮切换条以及 iOS 内部跨应用跳转时自动同步对应任务栈。
+- **iPhone / iPadOS 双容器与机型伪装**：支持独立运行 iPhone 与 iPadOS 双容器；支持模拟多种 iPhone / iPad 机型（同步 `sysctl`、DeviceTree `/product` 与 `MobileGestalt` 缓存）并自定义设备序列号与标识。
+- **灵活安装与 IPA 软件源商店**：支持本地导入或系统分享安装 `.ipa`、通过 `itms-services://` OTA 链接安装，或浏览内置/自定义软件源商店；支持在线下载或本地 IPSW 初始化运行时。
+- **工具箱、插件与文件互通**：内置工具箱，集成 Sileo 与插件注入管理、虚拟 GPS 定位、应用沙盒文件管理、直接导入 iOS 相册、Android `DocumentsProvider` 系统文件选择器接入以及可选的只读安卓共享目录。
+- **Material You 启动器与单应用管理**：采用底部标签页 Material You 界面，支持 A–Z 首字母索引、自定义网格列数/纯图标模式、隐藏应用、置顶分区、按应用独立配置显示缩放与刷新率上限、导出纯净 `.ipa`、清理沙盒数据与彻底卸载。
+- **Vulkan GPU 加速与系统桥接**：支持 `自动 / Turnip / PanVK / 系统驱动` 切换、Turnip 模式、着色器预编译、硬件视频解码、容器精简模式、安全模式重启、挖孔遮罩，以及 Float32 音频、麦克风（回声消除）、GPU/虚拟相机、蓝牙、手电筒、代理同步、定位与 RichTap/系统触感桥接。
 - **开发者调试桥**：内置网页控制台（`http://127.0.0.1:8765`）与 `ipabox-dev` 命令行工具，支持通过 ADB 或局域网装包与实时查看日志。
 
 ## 运行要求
@@ -55,4 +56,4 @@ ipabox-dev logs -f
 
 ## 开源协议与致谢
 
-基于 **GPL-3.0-or-later** 开源（[`LICENSE`](LICENSE)）。感谢 **[tiann/iDroid](https://github.com/tiann/iDroid)**、**[steelbrain/reims-vgpu](https://github.com/steelbrain/reims-vgpu)**、**[steelbrain/metal2vulkan](https://github.com/steelbrain/metal2vulkan)** 与 **Mesa Turnip**。
+基于 **GPL-3.0-or-later** 开源（[`LICENSE`](LICENSE)）。感谢 **[tiann/iDroid](https://github.com/tiann/iDroid)**、**[steelbrain/reims-vgpu](https://github.com/steelbrain/reims-vgpu)**、**[steelbrain/metal2vulkan](https://github.com/steelbrain/metal2vulkan)** 与 **Mesa Turnip / PanVK**。

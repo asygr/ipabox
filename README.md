@@ -2,17 +2,18 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-> **Latest Release**: [`v0.16.0`](https://github.com/wkbin/IpaBox/releases/latest) · **QQ Group**: `1078522768` · **License**: `GPL-3.0-or-later`
+> **Latest Release**: [`v0.25.0`](https://github.com/wkbin/IpaBox/releases/latest) · **QQ Group**: `1078522768` · **License**: `GPL-3.0-or-later`
 
-**IpaBox** is an app-centric iOS `.ipa` container for Android (`arm64-v8a`) that lets you import, manage, and launch decrypted iOS apps directly from a Material 3 launcher or Android Home Screen shortcuts.
+**IpaBox** is an app-centric iOS / iPadOS `.ipa` container for Android (`arm64-v8a`) that lets you import, manage, and launch decrypted iOS apps directly from a Material You (Material 3) launcher or Android Home Screen shortcuts.
 
 ## Features
 
-- **Direct Launch & Independent Task Stacks**: Launch iOS apps straight from IpaBox or Home Screen shortcuts with separate Android Recents cards, floating quick-switcher controls, and automatic task-stack sync on in-iOS app switches.
-- **Flexible Installation**: Import local decrypted `.ipa` files, share `.ipa` archives into IpaBox, or install via `itms-services://` OTA links; supports online runtime download or local IPSW setup.
-- **Per-App Settings & Management**: Configure per-app display zoom, refresh rate cap, and fast app switching; pin favorites, search, export clean `.ipa` packages, inspect/clear sandbox data, or uninstall completely.
-- **File Sharing**: Built-in container file manager, Android `DocumentsProvider` integration, and an optional read-only Android shared folder.
-- **Vulkan GPU Acceleration & Tuning**: Metal-to-Vulkan rendering with selectable GPU drivers (`Auto / Turnip / System`), Turnip modes, hardware video decode, Container Lite Mode, Safe Mode, audio/mic/camera/location/haptics bridges, and launch/crash diagnostics.
+- **Direct Launch & Independent Task Stacks**: Launch iOS/iPadOS apps directly from IpaBox or Home Screen shortcuts with separate Android Recents cards, recents swipe-to-kill sync, floating quick-switcher controls, and automatic task-stack sync on in-iOS app switches.
+- **iPhone & iPadOS Dual-Container & Device Spoofing**: Run separate iPhone and iPadOS containers; simulate iPhone/iPad device models (with `sysctl`, DeviceTree `/product`, and `MobileGestalt` cache sync) and customize device serial/identity.
+- **Flexible Installation & IPA Repo Store**: Import local decrypted `.ipa` files, share `.ipa` archives into IpaBox, install via `itms-services://` OTA links, or browse built-in/custom IPA repositories; supports online runtime download or local IPSW setup.
+- **Toolbox, Tweaks & File Sharing**: Built-in Toolbox with Sileo & tweak injection management, virtual GPS location, container file manager, direct iOS Photos import, Android `DocumentsProvider` integration, and an optional read-only Android shared folder.
+- **Material You Launcher & Per-App Controls**: Bottom-tab Material You UI with A–Z index, customizable grid/icon-only layout, app hiding, favorites, per-app display zoom and refresh rate cap, clean `.ipa` export, sandbox data inspection/cleanup, and complete uninstall.
+- **Vulkan GPU Acceleration & Hardware Bridges**: Metal-to-Vulkan rendering with selectable GPU drivers (`Auto / Turnip / PanVK / System`), Turnip modes, shader precompilation, hardware video decode, Container Lite Mode, Safe Mode, cutout mask, plus Float32 audio, mic (echo cancellation), GPU/virtual camera, Bluetooth, torch, proxy sync, location, and RichTap/system haptics bridges.
 - **Developer Debug Bridge**: Built-in Web Console (`http://127.0.0.1:8765`) and `ipabox-dev` CLI for installing apps and streaming logs from Mac/Linux/Windows.
 
 ## Requirements
@@ -55,4 +56,4 @@ ipabox-dev logs -f
 
 ## License & Credits
 
-Licensed under **GPL-3.0-or-later** ([`LICENSE`](LICENSE)). Built upon **[tiann/iDroid](https://github.com/tiann/iDroid)**, **[steelbrain/reims-vgpu](https://github.com/steelbrain/reims-vgpu)**, **[steelbrain/metal2vulkan](https://github.com/steelbrain/metal2vulkan)**, and **Mesa Turnip**.
+Licensed under **GPL-3.0-or-later** ([`LICENSE`](LICENSE)). Built upon **[tiann/iDroid](https://github.com/tiann/iDroid)**, **[steelbrain/reims-vgpu](https://github.com/steelbrain/reims-vgpu)**, **[steelbrain/metal2vulkan](https://github.com/steelbrain/metal2vulkan)**, and **Mesa Turnip / PanVK**.
