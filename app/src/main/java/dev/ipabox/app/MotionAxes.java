@@ -99,4 +99,17 @@ final class MotionAxes {
         double d = Math.abs(a - b) % 360;
         return d > 180 ? 360 - d : d;
     }
+
+    static float filterSpeed(boolean hasSpeed, float speedMetersPerSec) {
+        if (!hasSpeed || !(speedMetersPerSec >= 0f) || !Float.isFinite(speedMetersPerSec)) return -1f;
+        return speedMetersPerSec;
+    }
+
+    static float filterCourse(boolean hasBearing, float bearingDeg, boolean hasSpeed, float speedMetersPerSec) {
+        if (!hasBearing || !hasSpeed || !(speedMetersPerSec >= 1.0f) || !Float.isFinite(bearingDeg)) {
+            return -1f;
+        }
+        float c = bearingDeg % 360f;
+        return c < 0f ? c + 360f : (c >= 360f ? 0f : c);
+    }
 }
