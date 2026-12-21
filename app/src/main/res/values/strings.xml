@@ -63,6 +63,9 @@
     <string name="status_failed">Container runtime did not start</string>
     <string name="status_failed_detail">Check files/ikernel.log</string>
     <string name="status_failed_phantom">Likely stopped by Android\'s 32 child-process limit. Lift it in Developer options or with ADB.</string>
+    <string name="gpu_lost_restart">The graphics driver failed. iOS is restarting.</string>
+    <string name="gpu_lost">The graphics driver failed again</string>
+    <string name="gpu_lost_detail">Leave IpaBox and open it again to start iOS. The log is files/gpu-host.lost.log</string>
 
     <!-- The first-run guide (SetupActivity). -->
     <string name="setup_step">Step %1$d of %2$d</string>
@@ -608,6 +611,8 @@
     <string name="crashes_failed">Could not read this log. Try again later.</string>
     <string name="crashes_app">App · %1$s\n%2$s × %3$d</string>
     <string name="crashes_extension">Extension · %1$s\n%2$s × %3$d</string>
+    <string name="rebuild_icons">Rebuild app icons</string>
+    <string name="rebuild_icons_detail">For blank or incorrect icons. On the next full GPU startup, the system clears its icon cache and redraws icons on the CPU once. Allow several minutes. Apps and their data are kept.</string>
     <string name="settings_sileo_group">Packages &amp; tweaks</string>
     <string name="settings_sileo">Sileo and rootless bootstrap</string>
     <string name="settings_sileo_detail">Download and install Procursus CLI tools, dpkg/apt, and Sileo under /var/jb</string>

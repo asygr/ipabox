@@ -244,7 +244,7 @@ final class SurfaceTextureCameraSource implements CameraFrameSource {
                                 + VirtualCameraConfig.UNIFIED_HEIGHT
                                 + " sensorOrientation=" + sensorOrientation);
                         configured.setRepeatingRequest(previewReq, null, handler);
-                        if (hasFlash) TorchLink.cameraStreaming(camera.getId(), torch);
+                        TorchLink.cameraStreaming(camera.getId(), hasFlash, torch);
                     } catch (CameraAccessException | IllegalStateException e) {
                         Log.w(TAG, "Repeating request failed", e);
                         releaseCameraOnly();

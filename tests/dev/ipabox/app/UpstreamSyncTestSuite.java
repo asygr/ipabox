@@ -30,7 +30,10 @@ public final class UpstreamSyncTestSuite {
         testUpstreamD10d0d8fAdditions();
         testResourceSavingsOptimizations();
         testDeviceModelDisplayNames();
-        System.out.println("PASS: UpstreamSyncTestSuite (d10d0d8f sync + active PRs verified)");
+        testUpstream2a991cbcAdditions();
+        testTier1Pr4024AndPr4188();
+        testRefreshLimit();
+        System.out.println("PASS: UpstreamSyncTestSuite (2a991cbc + Tier-1 PRs verified)");
     }
 
     private static void testBootStatsPr3470() {
@@ -350,6 +353,215 @@ public final class UpstreamSyncTestSuite {
         assertEq("iPad Pro 13-inch (M5)", ContainerSettings.deviceModelDisplayName("iPad17,3"), "iPad17,3 display name");
         assertEq("iPad Mini 8 (A20 Pro)", ContainerSettings.deviceModelDisplayName("iPad19,1"), "iPad19,1 display name");
         assertEq("iPod Touch 7", ContainerSettings.deviceModelDisplayName("iPod9,1"), "iPod9,1 display name");
+    }
+
+    private static void testUpstream2a991cbcAdditions() throws Exception {
+        // #4116: PhoneDisplay.surfaceScale maps view pixels to drawing pixels across rotation
+        float shortAxis = PhoneDisplay.surfaceScale(2400, 1080);
+        float longAxis = PhoneDisplay.surfaceScale(1080, 2400);
+        assertEq(170, Math.round(378 * shortAxis), "#4116 shortAxis left edge");
+        assertEq(910, Math.round(2022 * shortAxis), "#4116 shortAxis right edge");
+        assertEq(2400, Math.round(1080 * longAxis), "#4116 longAxis edge");
+        assertEq(-90, Math.round(-200 * shortAxis), "#4116 zoomed negative edge");
+        assertEq(1f, PhoneDisplay.surfaceScale(2400, 2400), "#4116 settled surface");
+        assertEq(1f, PhoneDisplay.surfaceScale(0, 1080), "#4116 zero view");
+        assertEq(1f, PhoneDisplay.surfaceScale(1080, 0), "#4116 zero surface");
+
+        // #4126: IconCache.eligible and IconCache.prepare
+        List<String> normal = Arrays.asList("--gpu", "socket", "--gpu-not", "cameracaptured");
+        List<String> empty = new ArrayList<>();
+        assertTrue(IconCache.eligible(true, empty, normal, empty), "#4126 eligible normal boot");
+        assertTrue(!IconCache.eligible(false, empty, normal, empty), "#4126 ineligible non-ios");
+        assertTrue(!IconCache.eligible(true, Arrays.asList("/bin/test"), normal, empty), "#4126 ineligible custom program");
+        assertTrue(!IconCache.eligible(true, empty, empty, empty), "#4126 ineligible no gpu");
+        assertTrue(!IconCache.eligible(true, empty, Arrays.asList("--gpu-only", "CollectionsPoster"), empty),
+                "#4126 ineligible --gpu-only in gpu args");
+        assertTrue(!IconCache.eligible(true, empty, Arrays.asList("--gpu-not", "backboardd"), empty),
+                "#4126 ineligible --gpu-not backboardd in gpu args");
+        assertTrue(!IconCache.eligible(true, empty, normal, Arrays.asList("--gpu-only", "CollectionsPoster")),
+                "#4126 ineligible --gpu-only in extra");
+        assertTrue(!IconCache.eligible(true, empty, normal, Arrays.asList("--home-cores", "--gpu-not", "backboardd")),
+                "#4126 ineligible --gpu-not backboardd in extra");
+        assertTrue(!IconCache.eligible(true, empty, normal, Arrays.asList("--gpu-not")),
+                "#4126 ineligible dangling --gpu-not");
+        assertTrue(!IconCache.eligible(true, empty, normal, Arrays.asList("/bin/test")),
+                "#4126 ineligible positional extra");
+        assertTrue(IconCache.eligible(true, empty, normal, Arrays.asList("--only", "backboardd",
+                "--serial", "--gpu-only", "--gpu-not", "cameracaptured")),
+                "#4126 ignores flag-like values");
+        assertTrue(IconCache.eligible(true, empty, normal, Arrays.asList("--mouse", "1", "--gpu-not",
+                "backboardd", "4", "5", "6")),
+                "#4126 ignores --gpu-not inside --mouse values");
+
+        Path home = Files.createTempDirectory("icon-test").toRealPath();
+        try {
+            Path cache = home.resolve("root").resolve(IconCache.CACHE);
+            Path pad = home.resolve("pad/root").resolve(IconCache.CACHE);
+            Files.createDirectories(pad);
+            Files.createDirectories(cache.resolve("store"));
+            Path sibling = Files.createFile(cache.resolveSibling("other"));
+            Files.createFile(cache.resolve("store/store-source-registry.map"));
+            Files.createFile(cache.resolve("store/shared.isdata"));
+            List<String> cmd = new ArrayList<>(Arrays.asList("--gpu-not", "cameracaptured"));
+            java.io.File old = IconCache.prepare(home.toFile(), cmd);
+            assertEq(Arrays.asList("--gpu-not", "cameracaptured", "--gpu-not", "iconservicesagent"), cmd,
+                    "#4126 prepare appends --gpu-not iconservicesagent");
+            assertTrue(!Files.exists(cache) && Files.isDirectory(pad) && Files.exists(sibling),
+                    "#4126 prepare moves only target cache");
+            assertEq(home, old.toPath().getParent(), "#4126 temp dir under home");
+            assertTrue(Files.exists(old.toPath().resolve("cache/store/store-source-registry.map")),
+                    "#4126 moved index intact");
+            assertTrue(Files.exists(old.toPath().resolve("cache/store/shared.isdata")),
+                    "#4126 moved bitmap store intact");
+
+            cmd.clear();
+            assertEq(null, IconCache.prepare(home.toFile(), cmd), "#4126 prepare on cold cache returns null");
+            assertEq(Arrays.asList("--gpu-not", "iconservicesagent"), cmd, "#4126 cold cache still disables icon gpu");
+
+            Files.createFile(cache);
+            assertIconCacheRejected(home, "#4126 rejects regular file cache");
+            Files.delete(cache);
+
+            boolean symlinkTested = false;
+            try {
+                Files.createSymbolicLink(cache, pad);
+                symlinkTested = true;
+            } catch (UnsupportedOperationException | java.nio.file.FileSystemException ignored) { }
+            if (symlinkTested) {
+                assertIconCacheRejected(home, "#4126 rejects symlink cache");
+                Files.delete(cache);
+                Files.move(home.resolve("root"), home.resolve("saved"));
+                Files.createSymbolicLink(home.resolve("root"), home.resolve("pad/root"));
+                assertIconCacheRejected(home, "#4126 rejects symlink root");
+                assertTrue(Files.isDirectory(pad), "#4126 pad cache untouched");
+            }
+        } finally {
+            deleteRec(home);
+        }
+    }
+
+    private static void assertIconCacheRejected(Path home, String label) {
+        List<String> cmd = new ArrayList<>();
+        boolean threw = false;
+        try {
+            IconCache.prepare(home.toFile(), cmd);
+        } catch (IOException expected) {
+            threw = true;
+        }
+        assertTrue(threw && cmd.isEmpty(), label);
+    }
+
+    private static void testTier1Pr4024AndPr4188() throws Exception {
+        // #4188: TorchLinkState.routesToCamera
+        assertTrue(TorchLinkState.routesToCamera("0", "2", true), "#4188 alternate rear camera has flash");
+        assertTrue(!TorchLinkState.routesToCamera("0", "2", false), "#4188 alternate rear camera without flash");
+        assertTrue(TorchLinkState.routesToCamera("1", "1", false), "#4188 exact match preserved");
+        assertTrue(!TorchLinkState.routesToCamera(null, "2", true), "#4188 null probe id rejected");
+
+        // #4024: GpuLoss.restarts boundary
+        assertEq(180_000L, GpuLoss.AGAIN_MS, "#4024 AGAIN_MS is 180 s");
+        assertTrue(GpuLoss.restarts(false, 0), "#4024 first loss restarts");
+        assertTrue(!GpuLoss.restarts(true, GpuLoss.AGAIN_MS - 1), "#4024 quick second loss does not restart");
+        assertTrue(GpuLoss.restarts(true, GpuLoss.AGAIN_MS), "#4024 second loss after window restarts");
+
+        // #4024: GpuLoss.seen + LogShare.keepTail
+        Path dir = Files.createTempDirectory("gpu-loss-suite");
+        try {
+            java.io.File log = dir.resolve("gpu-host.log").toFile();
+            Files.write(log.toPath(), "boot ok\n".getBytes(StandardCharsets.ISO_8859_1));
+            GpuLoss loss = new GpuLoss(log, log.length());
+            assertTrue(!loss.seen(), "#4024 clean log");
+            Files.write(log.toPath(), "err (rt-device-lost) fatal\n".getBytes(StandardCharsets.ISO_8859_1),
+                    java.nio.file.StandardOpenOption.APPEND);
+            assertTrue(loss.seen(), "#4024 detects rt-device-lost");
+
+            java.io.File vk = dir.resolve("gpu-vk.log").toFile();
+            Files.write(vk.toPath(), ("old " + GpuLoss.VULKAN).getBytes(StandardCharsets.ISO_8859_1));
+            GpuLoss vkLoss = new GpuLoss(vk, vk.length());
+            assertTrue(!vkLoss.seen(), "#4024 ignores vulkan marker ending before start offset");
+            Files.write(vk.toPath(), " benign\n".getBytes(StandardCharsets.ISO_8859_1),
+                    java.nio.file.StandardOpenOption.APPEND);
+            assertTrue(!vkLoss.seen(), "#4024 ignores marker completed before start offset");
+            Files.write(vk.toPath(), "vkWaitSemaphores failed: The logical device has been lost.\n"
+                    .getBytes(StandardCharsets.ISO_8859_1), java.nio.file.StandardOpenOption.APPEND);
+            assertTrue(vkLoss.seen(), "#4024 detects vulkan device-lost");
+
+            java.io.File split = dir.resolve("gpu-split.log").toFile();
+            Files.write(split.toPath(), new byte[0]);
+            GpuLoss splitLoss = new GpuLoss(split, 0);
+            Files.write(split.toPath(), "(rt-device-".getBytes(StandardCharsets.ISO_8859_1));
+            assertTrue(!splitLoss.seen(), "#4024 partial marker");
+            Files.write(split.toPath(), "lost)\n".getBytes(StandardCharsets.ISO_8859_1),
+                    java.nio.file.StandardOpenOption.APPEND);
+            assertTrue(splitLoss.seen(), "#4024 split marker across reads");
+
+            java.io.File chunk = dir.resolve("gpu-chunk.log").toFile();
+            byte[] pad = new byte[65536 - 5];
+            Arrays.fill(pad, (byte) 'a');
+            Files.write(chunk.toPath(), pad);
+            Files.write(chunk.toPath(), (GpuLoss.MARKER + "\n").getBytes(StandardCharsets.ISO_8859_1),
+                    java.nio.file.StandardOpenOption.APPEND);
+            assertTrue(new GpuLoss(chunk, 0).seen(), "#4024 marker across 64 KiB boundary");
+
+            java.io.File dst = dir.resolve("gpu-host.lost.log").toFile();
+            Files.write(log.toPath(), "first line\nsecond\nthird\n".getBytes(StandardCharsets.UTF_8));
+            LogShare.keepTail(dir.toFile(), "gpu-host.log", "gpu-host.lost.log", 10);
+            assertEq("third\n", new String(Files.readAllBytes(dst.toPath()), StandardCharsets.UTF_8),
+                    "#4024 keepTail keeps whole lines only");
+            Files.write(log.toPath(), "0123456789\n".getBytes(StandardCharsets.UTF_8));
+            LogShare.keepTail(dir.toFile(), "gpu-host.log", "gpu-host.lost.log", 4);
+            assertTrue(!dst.exists(), "#4024 keepTail deletes stale dst on overlong line");
+        } finally {
+            deleteRec(dir);
+        }
+    }
+
+    private static void testRefreshLimit() {
+        long s = RefreshLimit.SUSTAIN_MS;
+        RefreshLimit rl = new RefreshLimit();
+
+        // 144 Hz and 165 Hz asks held at 120 Hz (or ~119.5 Hz within slack) count as FULL.
+        assertEq(RefreshLimit.NONE, rl.update(0, 144f, 120f, true, false), "144/120 initial NONE");
+        assertEq(RefreshLimit.NONE, rl.update(s - 1, 144f, 120f, true, false), "144/120 before sustain");
+        assertEq(RefreshLimit.FULL, rl.update(s, 144f, 120f, true, false), "144/120 at sustain is FULL");
+
+        rl.reset();
+        assertEq(RefreshLimit.NONE, rl.update(0, 165f, 119.5f, true, false), "165/119.5 initial NONE");
+        assertEq(RefreshLimit.FULL, rl.update(s, 165f, 119.5f, true, false), "165/119.5 at sustain is FULL");
+
+        // 144 Hz held at 60 Hz reports 60 after sustain.
+        rl.reset();
+        assertEq(RefreshLimit.NONE, rl.update(0, 144f, 60f, true, false), "144/60 initial NONE");
+        assertEq(RefreshLimit.NONE, rl.update(s - 1, 144f, 60f, true, false), "144/60 before sustain");
+        assertEq(60, rl.update(s, 144f, 60f, true, false), "144/60 at sustain is 60");
+
+        // 120 Hz held at 60 Hz reports 60 after sustain.
+        rl.reset();
+        assertEq(RefreshLimit.NONE, rl.update(0, 120f, 60f, true, false), "120/60 initial NONE");
+        assertEq(60, rl.update(s, 120f, 60f, true, false), "120/60 at sustain is 60");
+
+        // 90 Hz asked: 90 Hz is FULL, 60 Hz is 60.
+        rl.reset();
+        assertEq(RefreshLimit.NONE, rl.update(0, 90f, 90f, true, false), "90/90 initial NONE");
+        assertEq(RefreshLimit.FULL, rl.update(s, 90f, 90f, true, false), "90/90 at sustain is FULL");
+        rl.reset();
+        assertEq(RefreshLimit.NONE, rl.update(0, 90f, 60f, true, false), "90/60 initial NONE");
+        assertEq(60, rl.update(s, 90f, 60f, true, false), "90/60 at sustain is 60");
+
+        // Idle (askedHz = 0) resets state and returns NONE even past sustain.
+        rl.reset();
+        assertEq(RefreshLimit.NONE, rl.update(0, 144f, 60f, true, false), "idle prep");
+        assertEq(RefreshLimit.NONE, rl.update(1000, 0f, 60f, true, false), "idle resets");
+        assertEq(RefreshLimit.NONE, rl.update(1000 + s * 2, 0f, 60f, true, false), "idle stays NONE");
+        assertEq(RefreshLimit.NONE, rl.update(2000 + s * 2, 144f, 60f, true, false), "post-idle restarts timer");
+
+        // capped=true or showing=false returns NONE.
+        rl.reset();
+        assertEq(RefreshLimit.NONE, rl.update(0, 144f, 60f, true, true), "capped initial NONE");
+        assertEq(RefreshLimit.NONE, rl.update(s * 2, 144f, 60f, true, true), "capped stays NONE");
+        rl.reset();
+        assertEq(RefreshLimit.NONE, rl.update(0, 144f, 60f, false, false), "hidden initial NONE");
+        assertEq(RefreshLimit.NONE, rl.update(s * 2, 144f, 60f, false, false), "hidden stays NONE");
     }
 
     private static void testCameraSelectionPr2529() {

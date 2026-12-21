@@ -63,6 +63,9 @@
     <string name="status_failed">容器运行时未能启动</string>
     <string name="status_failed_detail">日志位于 files/ikernel.log</string>
     <string name="status_failed_phantom">可能被 Android 的 32 子进程限制终止。请在开发者选项或用 ADB 解除限制。</string>
+    <string name="gpu_lost_restart">图形驱动异常，正在自动重启 iOS…</string>
+    <string name="gpu_lost">图形驱动再次异常</string>
+    <string name="gpu_lost_detail">退出 IpaBox 后重新打开以启动 iOS。日志已保存在 files/gpu-host.lost.log</string>
 
     <!-- 首次引导（SetupActivity）。 -->
     <string name="setup_step">第 %1$d 步，共 %2$d 步</string>
@@ -608,6 +611,8 @@
     <string name="crashes_failed">暂时无法读取日志，请稍后重试。</string>
     <string name="crashes_app">应用 · %1$s\n%2$s × %3$d</string>
     <string name="crashes_extension">扩展 · %1$s\n%2$s × %3$d</string>
+    <string name="rebuild_icons">重建应用图标</string>
+    <string name="rebuild_icons_detail">图标空白或错乱时使用。下次以完整 GPU 模式启动时，系统会清除图标缓存并用 CPU 重绘图标，仅执行一次。请等待几分钟。应用及其数据会保留。</string>
     <string name="settings_sileo_group">软件包与插件</string>
     <string name="settings_sileo">Sileo 与 rootless 环境</string>
     <string name="settings_sileo_detail">下载并在 /var/jb 下安装 Procursus 命令行工具、dpkg/apt 与 Sileo</string>

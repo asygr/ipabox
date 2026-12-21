@@ -43,9 +43,14 @@ class Haptics implements HapticDetector.Sink {
             if (makers == null) makers = RichTapHaptics.create(c);
             if (makers != null) h = makers;
         }
-        Log.i(TAG, "played by " + h.getClass().getSimpleName());
+        Log.i(TAG, "played by " + h.backendName()
+                + " (hasVibrator=" + (h.vibrator != null && h.vibrator.hasVibrator())
+                + ", amplitude=" + h.amplitude
+                + ", primitives=" + h.primitives + ")");
         return h;
     }
+
+    String backendName() { return "Haptics"; }
 
     Haptics(Context c) {
         vibrator = (Vibrator) c.getSystemService(Context.VIBRATOR_SERVICE);

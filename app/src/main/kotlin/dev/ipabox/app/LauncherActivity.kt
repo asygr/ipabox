@@ -606,7 +606,6 @@ private fun LauncherScreen(
     }
 
     LaunchedEffect(Unit) {
-        if (!ContainerSettings.isAutoCheckUpdateEnabled(appContext)) return@LaunchedEffect
         delay(800)
         val info = withContext(Dispatchers.IO) {
             if (!UpdateChecker.shouldAutoCheck(appContext)) return@withContext null

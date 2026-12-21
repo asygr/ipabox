@@ -41,13 +41,14 @@ final class LocationLink {
 
     private LocationLink() {}
 
-    static void ask(Activity a) {
-        if (!ContainerSettings.isRealLocationEnabled(a) || MockLocationStore.isEnabled(a) || granted(a)) return;
+    static boolean ask(Activity a) {
+        if (MockLocationStore.isEnabled(a) || granted(a)) return false;
         android.content.SharedPreferences prefs = a.getSharedPreferences("panel", Context.MODE_PRIVATE);
-        if (prefs.getBoolean(ASKED, false)) return;
+        if (prefs.getBoolean(ASKED, false)) return false;
         prefs.edit().putBoolean(ASKED, true).apply();
         a.requestPermissions(new String[] {Manifest.permission.ACCESS_FINE_LOCATION,
                 Manifest.permission.ACCESS_COARSE_LOCATION}, REQUEST);
+        return true;
     }
 
     static boolean granted(Context c) {
@@ -68,7 +69,7 @@ final class LocationLink {
     }
 
     private static void startReal(Context app) {
-        if (listener != null || !ContainerSettings.isRealLocationEnabled(app) || !granted(app)) return;
+        if (listener != null || !granted(app)) return;
         LocationManager lm = app.getSystemService(LocationManager.class);
         if (lm == null) return;
         LocationListener l = new LocationListener() {
@@ -164,9 +165,7 @@ final class LocationLink {
             }
         } else {
             stopMockTicker();
-            if (!ContainerSettings.isRealLocationEnabled(app)) {
-                stopReal(app);
-            } else if (foregroundActive) {
+            if (foregroundActive) {
                 startReal(app);
             }
         }

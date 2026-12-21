@@ -88,7 +88,6 @@ import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -275,7 +274,6 @@ internal fun SettingsScreen(
     var keepAlive by remember { mutableStateOf(ContainerSettings.isKeepAliveEnabled(context)) }
     var autoPrewarm by remember { mutableStateOf(ContainerSettings.isAutoPrewarmEnabled(context)) }
     var liteMode by remember { mutableStateOf(ContainerSettings.isLiteModeEnabled(context)) }
-    var fastSwitch by remember { mutableStateOf(ContainerSettings.isFastAppSwitchEnabled(context)) }
     var showSystemTools by remember { mutableStateOf(ContainerSettings.isShowSystemToolsEnabled(context)) }
     var storageStats by remember { mutableStateOf<AppRegistry.StorageStats?>(null) }
     var showDeleteSystemConfirm by remember { mutableStateOf(false) }
@@ -293,7 +291,6 @@ internal fun SettingsScreen(
     var customSerial by remember { mutableStateOf(Kernel.serial(appContext)) }
     var defaultSerial by remember { mutableStateOf(Kernel.defaultSerial(appContext)) }
     var showSerialDialog by remember { mutableStateOf(false) }
-    var disableBackdrop by remember { mutableStateOf(ContainerSettings.isDisableBackdropCompute(context)) }
     var hwVideoDecode by remember { mutableStateOf(ContainerSettings.isHwVideoDecodeEnabled(context)) }
     var cameraEnabled by remember { mutableStateOf(ContainerSettings.isCameraEnabled(context)) }
     var cameraMode by remember { mutableIntStateOf(VirtualCameraConfig.getMode(appContext)) }
@@ -303,10 +300,7 @@ internal fun SettingsScreen(
     var cameraMirror by remember { mutableIntStateOf(VirtualCameraConfig.getMirror(appContext)) }
     var cameraScaleMode by remember { mutableIntStateOf(VirtualCameraConfig.getScaleMode(appContext)) }
     var showCameraConfigDialog by remember { mutableStateOf(false) }
-    var micOptedIn by remember { mutableStateOf(MicLink.optedIn(context)) }
     var micEnabled by remember { mutableStateOf(MicLink.enabled(context)) }
-    var showMicDeniedDialog by remember { mutableStateOf(false) }
-    var audioEffects by remember { mutableStateOf(ContainerSettings.isAudioEffectsEnabled(context)) }
     var backgroundAudio by remember { mutableStateOf(ContainerSettings.isBackgroundAudioEnabled(context)) }
     var floatingBar by remember { mutableStateOf(ContainerSettings.isFloatingBarEnabled(context)) }
     var displayPoints by remember { mutableStateOf(ContainerSettings.getDisplayPoints(context)) }
@@ -320,12 +314,7 @@ internal fun SettingsScreen(
     var keepNavBar by remember { mutableStateOf(ContainerSettings.isKeepNavBarEnabled(context)) }
     var bottomRoom by remember { mutableStateOf(ContainerSettings.isBottomRoomEnabled(context)) }
     var rightEdgeHome by remember { mutableStateOf(ContainerSettings.isRightEdgeHomeEnabled(context)) }
-    var followSystemBrightness by remember { mutableStateOf(WindowBrightness.followsSystem(context)) }
-    var customBrightness by remember { mutableIntStateOf(WindowBrightness.getCustomBrightness(context)) }
-    var guestBrightness by remember { mutableStateOf(WindowBrightness.isGuestBrightnessEnabled(context)) }
     var cameraPreferWide by remember { mutableStateOf(ContainerSettings.isCameraPreferWideEnabled(context)) }
-    var downloadConnections by remember { mutableIntStateOf(ContainerSettings.getDownloadConnections(context)) }
-    var realLocationEnabled by remember { mutableStateOf(ContainerSettings.isRealLocationEnabled(context)) }
     var showShutdownConfirm by remember { mutableStateOf(false) }
     var shuttingDown by remember { mutableStateOf(false) }
     var restartingContainer by remember { mutableStateOf(false) }
@@ -341,6 +330,9 @@ internal fun SettingsScreen(
     var exitReportSnapshot by remember { mutableStateOf<ExitReport.Snapshot?>(null) }
     var showCrashesDialog by remember { mutableStateOf(false) }
     var crashesText by remember { mutableStateOf<String?>(null) }
+    var rebuildIcons by remember {
+        mutableStateOf(ContainerSettings.isRebuildIconsRequested(appContext, activeDevice.model))
+    }
     var collectingLogs by remember { mutableStateOf(false) }
     var logError by remember { mutableStateOf<String?>(null) }
     var devBridgeEnabled by remember {
@@ -354,7 +346,6 @@ internal fun SettingsScreen(
     var updateDetail by remember { mutableStateOf<String?>(null) }
     var updateError by remember { mutableStateOf<String?>(null) }
     var availableUpdate by remember { mutableStateOf<UpdateChecker.ReleaseInfo?>(null) }
-    var autoCheckUpdate by remember { mutableStateOf(ContainerSettings.isAutoCheckUpdateEnabled(context)) }
     var hiddenApps by remember { mutableStateOf(ContainerSettings.getHiddenApps(context)) }
     var showHiddenAppsDialog by remember { mutableStateOf(false) }
     var hiddenDialogUserApps by remember { mutableStateOf<List<AppRegistry.AppInfo>>(emptyList()) }
@@ -371,22 +362,6 @@ internal fun SettingsScreen(
     val notifLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { }
-
-    val micPermLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        val wasOptedIn = MicLink.optedIn(context)
-        val wasEnabled = MicLink.enabled(context)
-        ContainerSettings.setMicEnabled(context, granted)
-        micOptedIn = MicLink.optedIn(context)
-        micEnabled = MicLink.enabled(context)
-        if (micOptedIn != wasOptedIn || micEnabled != wasEnabled) {
-            markRestartNeeded()
-        }
-        if (!granted && !activity.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
-            showMicDeniedDialog = true
-        }
-    }
 
     val virtualImagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -467,7 +442,6 @@ internal fun SettingsScreen(
                 devBridgeEnabled = ContainerSettings.isDevBridgeEnabled(context) || DevBridgeService.isRunning()
                 devRunning = DevBridgeService.isRunning()
                 devEndpoint = DevBridgeService.bindSummary(context)
-                micOptedIn = MicLink.optedIn(context)
                 micEnabled = MicLink.enabled(context)
                 cameraMode = VirtualCameraConfig.getMode(appContext)
                 virtualImageName = VirtualCameraConfig.getImageName(appContext)
@@ -479,6 +453,7 @@ internal fun SettingsScreen(
                 mockLocLabel = MockLocationStore.getLabel(appContext)
                 repoCount = RepoStore.getRepoUrls(appContext).size
                 cutoutStyle = ContainerSettings.getCutoutStyle(context)
+                rebuildIcons = ContainerSettings.isRebuildIconsRequested(appContext, activeDevice.model)
                 hasSharedFolder = AndroidFolder.savedUri(appContext) != null
                 scope.launch(Dispatchers.IO) {
                     val label = AndroidFolder.queryLabel(appContext)
@@ -513,6 +488,10 @@ internal fun SettingsScreen(
         }
         devRunning = DevBridgeService.isRunning()
         devEndpoint = DevBridgeService.bindSummary(context)
+    }
+
+    LaunchedEffect(activeDevice) {
+        rebuildIcons = ContainerSettings.isRebuildIconsRequested(appContext, activeDevice.model)
     }
 
     LaunchedEffect(showBootDiagDialog) {
@@ -943,7 +922,7 @@ internal fun SettingsScreen(
                         }
 
                         val updateSummary = updateDetail ?: stringResource(
-                            if (autoCheckUpdate) R.string.settings_summary_update_auto else R.string.settings_summary_update_manual,
+                            R.string.settings_summary_update_auto,
                             version,
                         )
 
@@ -1373,54 +1352,6 @@ internal fun SettingsScreen(
                                 }
                             }
                         }
-
-                        SettingsSectionLabel(stringResource(R.string.settings_brightness_group))
-                        SettingsGroupCard {
-                            SettingsSwitchRow(
-                                title = stringResource(R.string.panel_brightness_follow),
-                                detail = stringResource(R.string.panel_brightness_follow_detail),
-                                checked = followSystemBrightness,
-                                onCheckedChange = {
-                                    followSystemBrightness = it
-                                    WindowBrightness.setFollowSystem(context, it)
-                                },
-                            )
-                            if (!followSystemBrightness) {
-                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.panel_brightness_custom, customBrightness),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                    Slider(
-                                        value = customBrightness.toFloat(),
-                                        onValueChange = { v ->
-                                            val pct = v.toInt().coerceIn(5, 100)
-                                            customBrightness = pct
-                                            WindowBrightness.setCustomBrightness(context, pct)
-                                        },
-                                        valueRange = 5f..100f,
-                                    )
-                                }
-                            }
-                            if (activeDevice.isPhone()) {
-                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                                SettingsSwitchRow(
-                                    title = stringResource(R.string.panel_guest),
-                                    detail = stringResource(R.string.panel_guest_detail),
-                                    checked = guestBrightness,
-                                    onCheckedChange = {
-                                        guestBrightness = it
-                                        WindowBrightness.setGuestBrightnessEnabled(context, it)
-                                    },
-                                )
-                            }
-                        }
                     }
 
                     SettingsActivity.Page.CONTAINER -> {
@@ -1474,54 +1405,6 @@ internal fun SettingsScreen(
                                     markRestartNeeded()
                                 },
                             )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                            SettingsSwitchRow(
-                                title = stringResource(R.string.settings_fast_switch),
-                                detail = stringResource(R.string.settings_fast_switch_detail),
-                                checked = fastSwitch,
-                                onCheckedChange = { on ->
-                                    fastSwitch = on
-                                    ContainerSettings.setFastAppSwitchEnabled(context, on)
-                                    markRestartNeeded()
-                                },
-                            )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                            val connOptions = listOf(2, 4, 6, 8)
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.settings_download_connections),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                )
-                                Text(
-                                    text = stringResource(R.string.settings_download_connections_detail),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                    connOptions.forEachIndexed { index, count ->
-                                        SegmentedButton(
-                                            selected = downloadConnections == count,
-                                            onClick = {
-                                                if (downloadConnections != count) {
-                                                    downloadConnections = count
-                                                    ContainerSettings.setDownloadConnections(context, count)
-                                                }
-                                            },
-                                            shape = SegmentedButtonDefaults.itemShape(
-                                                index = index,
-                                                count = connOptions.size,
-                                            ),
-                                        ) {
-                                            Text(text = count.toString(), maxLines = 1)
-                                        }
-                                    }
-                                }
-                            }
                         }
 
                         SettingsSectionLabel(stringResource(R.string.settings_container_permissions_group))
@@ -1739,17 +1622,6 @@ internal fun SettingsScreen(
                             )
                             HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
                             SettingsSwitchRow(
-                                title = stringResource(R.string.settings_backdrop_disable),
-                                detail = stringResource(R.string.settings_backdrop_disable_detail),
-                                checked = disableBackdrop,
-                                onCheckedChange = {
-                                    disableBackdrop = it
-                                    ContainerSettings.setDisableBackdropCompute(context, it)
-                                    markRestartNeeded()
-                                },
-                            )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                            SettingsSwitchRow(
                                 title = stringResource(R.string.settings_hw_video_decode),
                                 detail = stringResource(R.string.settings_hw_video_decode_detail),
                                 checked = hwVideoDecode,
@@ -1807,46 +1679,6 @@ internal fun SettingsScreen(
                             }
                             HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
                             SettingsSwitchRow(
-                                title = stringResource(R.string.settings_mic),
-                                detail = stringResource(
-                                    when {
-                                        !micOptedIn -> R.string.settings_mic_disabled
-                                        micEnabled -> R.string.settings_mic_enabled
-                                        else -> R.string.settings_mic_revoked
-                                    },
-                                ),
-                                checked = micOptedIn,
-                                onCheckedChange = { on ->
-                                    if (on && context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                                        micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                    } else {
-                                        ContainerSettings.setMicEnabled(context, on)
-                                        micOptedIn = MicLink.optedIn(context)
-                                        micEnabled = MicLink.enabled(context)
-                                        markRestartNeeded()
-                                    }
-                                },
-                            )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                            SettingsSwitchRow(
-                                title = stringResource(R.string.settings_audio_effects),
-                                detail = stringResource(
-                                    if (audioEffects) R.string.settings_audio_effects_on
-                                    else R.string.settings_audio_effects_off,
-                                ),
-                                checked = audioEffects,
-                                onCheckedChange = {
-                                    audioEffects = it
-                                    ContainerSettings.setAudioEffectsEnabled(context, it)
-                                    if (backgroundAudio) {
-                                        scope.launch(Dispatchers.IO) {
-                                            AudioLink.reapplyEffects(appContext)
-                                        }
-                                    }
-                                },
-                            )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                            SettingsSwitchRow(
                                 title = stringResource(R.string.settings_bg_audio),
                                 detail = stringResource(
                                     if (backgroundAudio) R.string.settings_bg_audio_on
@@ -1862,23 +1694,6 @@ internal fun SettingsScreen(
                                             AudioLink.stopLive()
                                         }
                                     }
-                                },
-                            )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                            SettingsSwitchRow(
-                                title = stringResource(R.string.settings_real_location),
-                                detail = stringResource(
-                                    when {
-                                        !realLocationEnabled -> R.string.settings_real_location_off
-                                        !LocationLink.granted(context) -> R.string.settings_real_location_no_perm
-                                        else -> R.string.settings_real_location_on
-                                    },
-                                ),
-                                checked = realLocationEnabled,
-                                onCheckedChange = { enabled ->
-                                    realLocationEnabled = enabled
-                                    ContainerSettings.setRealLocationEnabled(context, enabled)
-                                    LocationLink.refresh(appContext)
                                 },
                             )
                         }
@@ -2138,6 +1953,16 @@ internal fun SettingsScreen(
                                 },
                             )
                             HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.rebuild_icons),
+                                detail = stringResource(R.string.rebuild_icons_detail),
+                                checked = rebuildIcons,
+                                onCheckedChange = { checked ->
+                                    rebuildIcons = checked
+                                    ContainerSettings.setRebuildIconsRequested(appContext, activeDevice.model, checked)
+                                },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
                             SettingsClickRow(
                                 title = stringResource(R.string.crashes_title),
                                 detail = stringResource(R.string.crashes_detail),
@@ -2184,16 +2009,6 @@ internal fun SettingsScreen(
 
                     SettingsActivity.Page.UPDATES -> {
                         SettingsGroupCard {
-                            SettingsSwitchRow(
-                                title = stringResource(R.string.settings_auto_check_update),
-                                detail = stringResource(R.string.settings_auto_check_update_detail),
-                                checked = autoCheckUpdate,
-                                onCheckedChange = {
-                                    autoCheckUpdate = it
-                                    ContainerSettings.setAutoCheckUpdateEnabled(context, it)
-                                },
-                            )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
                             val updDetail = when {
                                 checkingUpdate -> stringResource(R.string.update_checking)
                                 updateError != null -> stringResource(R.string.update_check_failed, updateError ?: "")
@@ -2348,38 +2163,6 @@ internal fun SettingsScreen(
             currentVersion = version,
             allowSkip = false,
             onDismiss = { availableUpdate = null },
-        )
-    }
-
-    if (showMicDeniedDialog) {
-        AlertDialog(
-            onDismissRequest = { showMicDeniedDialog = false },
-            title = { Text(stringResource(R.string.settings_mic)) },
-            text = { Text(stringResource(R.string.settings_mic_denied)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showMicDeniedDialog = false
-                        try {
-                            context.startActivity(
-                                Intent(
-                                    AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                    Uri.fromParts("package", context.packageName, null),
-                                ),
-                            )
-                        } catch (_: RuntimeException) {
-                            context.startActivity(Intent(AndroidSettings.ACTION_SETTINGS))
-                        }
-                    },
-                ) {
-                    Text(stringResource(R.string.settings_title))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showMicDeniedDialog = false }) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-            },
         )
     }
 

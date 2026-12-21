@@ -18,6 +18,8 @@ final class RefreshLimit {
     static final int FULL = 0;
 
     private static final float MIN_HZ = 30f;
+    /** 120 Hz on 144/165 Hz panels is sufficient and should not be flagged as system-limited. */
+    static final float SUFFICIENT_HZ = 120f;
     /** A mode within this of the ask counts as full (59.94 for 60, 90.0001 for 90). */
     private static final float SLACK_HZ = 1f;
 
@@ -42,7 +44,8 @@ final class RefreshLimit {
     private static int read(float askedHz, float modeHz, boolean showing, boolean capped) {
         if (!showing || capped) return NONE;
         if (!(askedHz >= MIN_HZ) || !(modeHz >= MIN_HZ)) return NONE;
-        if (modeHz >= askedHz - SLACK_HZ) return FULL;
+        float targetHz = Math.min(askedHz, SUFFICIENT_HZ);
+        if (modeHz >= targetHz - SLACK_HZ) return FULL;
         return Math.round(modeHz);
     }
 }

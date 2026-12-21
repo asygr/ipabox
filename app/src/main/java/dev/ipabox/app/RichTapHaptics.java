@@ -4,7 +4,6 @@ package dev.ipabox.app;
 
 import android.content.Context;
 import android.os.Build;
-import android.os.SystemClock;
 import android.util.Log;
 
 import org.lsposed.hiddenapibypass.HiddenApiBypass;
@@ -17,23 +16,16 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 
 /**
- * RichTap, which several makers build into their Android (android.os.HapticPlayer): events
- * with an intensity and a frequency of their own, as iOS's have, in RichTap's HE format. Calls
- * the vendor framework by name. Android's effects take over if a required method fails.
+ * RichTap transient effects, with intensity and frequency, via the vendor's HapticPlayer.
+ * Sustained vibration uses Android's public API so it can be cancelled as soon as iOS stops it.
  */
 final class RichTapHaptics extends Haptics {
     private static final int HE_1_MIN_MAJOR = 0x16;
-    private static final int LONGEST_MS = 5000;  // RichTap takes no longer event
-    private static final float RESTART = 0.2f;
 
     private final Method create, start, stop;
-    private final Method update;  // the strength of an event that plays; null where there is none (Xiaomi)
     private final Constructor<?> player;
     private final ExecutorService worker; // where MiHaptic's stop() queues its cancel, if found
     private Object tapPlayer;
-    private Object playing;  // the vibration's player
-    private long until;      // when it ends by itself
-    private float strengthNow;
     private boolean failed;
 
     /** Null where the device has no RichTap. */
@@ -61,11 +53,6 @@ final class RichTapHaptics extends Haptics {
         start = p.getMethod("start", int.class, int.class, int.class);
         stop = p.getMethod("stop");
         worker = workerOf(p);
-        Method m = null;
-        try {
-            m = p.getMethod("updateAmplitude", int.class);
-        } catch (NoSuchMethodException ignored) { }
-        update = m;
     }
 
     /** MiHaptic's HapticPlayer sends start and stop from one static executor of its own. */
@@ -98,6 +85,9 @@ final class RichTapHaptics extends Haptics {
     }
 
     @Override
+    String backendName() { return "RichTapHaptics"; }
+
+    @Override
     public boolean separateAttacks() { return true; }
 
     /**
@@ -113,13 +103,6 @@ final class RichTapHaptics extends Haptics {
                 "{\"Metadata\":{\"Version\":1},\"Pattern\":[{\"Event\":" + event + "}]}"));
     }
 
-    private void stopPlaying() throws ReflectiveOperationException {
-        if (playing == null) return;
-        stop.invoke(playing);
-        playing = null;
-        until = 0;
-    }
-
     private boolean stopTap() {
         if (tapPlayer == null) return false;
         try {
@@ -131,17 +114,6 @@ final class RichTapHaptics extends Haptics {
             tapPlayer = null;
         }
         return true;
-    }
-
-    private void disable(String action, Throwable error) {
-        Log.w(TAG, action, error);
-        failed = true;
-        stopTap();
-        try {
-            stopPlaying();
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-            Log.w(TAG, "RichTap stop", e);
-        }
     }
 
     @Override
@@ -156,13 +128,19 @@ final class RichTapHaptics extends Haptics {
                     Math.max(1, Math.round(100 * (float) Math.sqrt(strength))), frequency(hz)));
             start.invoke(tapPlayer, 1, 0, 255);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-            disable("RichTap tap", e);
+            Log.w(TAG, "RichTap tap", e);
+            failed = true;
+            stopTap();
             super.tap(strength, hz);
         }
     }
 
     @Override
     public void sustain(float strength, float hz) {
+        // The detector can emit a tap at the onset of a sustained waveform.
+        // stop() only queues the tap's cancel. HyperOS drops a vibration that reaches the
+        // service before it, in favour of the tap's effect (logcat: "Ignoring incoming
+        // vibration in favor of current Dynamic Effect").
         if (stopTap() && worker != null) {
             try {
                 worker.submit(() -> { }).get();
@@ -170,48 +148,6 @@ final class RichTapHaptics extends Haptics {
                 Log.w(TAG, "RichTap stop wait", e);
             }
         }
-        if (failed) {
-            super.sustain(strength, hz);
-            return;
-        }
-        long now = SystemClock.uptimeMillis();
-        try {
-            if (playing != null && until - now > 2 * HapticDetector.AGAIN_MS) {
-                if (update != null) {
-                    if (amplitude(strength) != amplitude(strengthNow)) {
-                        update.invoke(playing, amplitude(strength));
-                        strengthNow = strength;
-                    }
-                    return;
-                }
-                if (Math.abs(strength - strengthNow) < RESTART) return;
-            }
-            int d = LONGEST_MS;
-            // The curve must start and end at 0, or RichTap refuses the event.
-            Object next = newPlayer(String.format(Locale.ROOT, "{\"Type\":\"continuous\",\"RelativeTime\":0,\"Duration\":%d,"
-                    + "\"Parameters\":{\"Intensity\":100,\"Frequency\":%d,\"Curve\":["
-                    + "{\"Time\":0,\"Intensity\":0,\"Frequency\":0},{\"Time\":1,\"Intensity\":1,\"Frequency\":0},"
-                    + "{\"Time\":%d,\"Intensity\":1,\"Frequency\":0},{\"Time\":%d,\"Intensity\":0,\"Frequency\":0}]}}",
-                    d, frequency(hz), d - 1, d));
-            stopPlaying();
-            playing = next;
-            start.invoke(playing, 1, 0, amplitude(strength));
-            until = now + d;
-            strengthNow = strength;
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-            disable("RichTap vibration", e);
-            super.sustain(strength, hz);
-        }
-    }
-
-    @Override
-    public void sustainEnd() {
-        super.sustainEnd();
-        try {
-            stopPlaying();
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-            Log.w(TAG, "RichTap stop", e);
-            failed = true;
-        }
+        super.sustain(strength, hz);
     }
 }

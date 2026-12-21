@@ -31,26 +31,23 @@ final class MicLink {
     static final int REQUEST = 396;
     private static final String PCM = "mic-pcm.fifo";
     private static final String DEMAND = "mic-demand.fifo";
+    private static final String ASKED = "mic-asked";
     private final Context app;
     private volatile Thread worker;
     private final Object gate = new Object();
     private FileDescriptor wakeWriter;  // guarded by gate
 
-    static boolean optedIn(Context c) {
-        return ContainerSettings.isMicEnabled(c);
-    }
-
     static boolean enabled(Context c) {
-        return optedIn(c) &&
-                c.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+        return c.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
     }
 
-    static void toggle(Activity a, boolean on) {
-        if (on && a.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            a.requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST);
-            return;
-        }
-        ContainerSettings.setMicEnabled(a, on);
+    static boolean ask(Activity a) {
+        if (enabled(a)) return false;
+        android.content.SharedPreferences prefs = a.getSharedPreferences("panel", Context.MODE_PRIVATE);
+        if (prefs.getBoolean(ASKED, false)) return false;
+        prefs.edit().putBoolean(ASKED, true).apply();
+        a.requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST);
+        return true;
     }
 
     MicLink(Context context) {

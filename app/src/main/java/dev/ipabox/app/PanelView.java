@@ -71,6 +71,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private boolean portraitLocked;
     private int quarterTurns;
     private boolean surfaceReady;
+    private int surfaceWidth, surfaceHeight;
+    private int layoutWidth, layoutHeight;
     private boolean surfaceCleared;
     private volatile boolean panelOn = true;
     private volatile float askedModeHz;
@@ -460,9 +462,19 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
         synchronized (lock) {
             surfaceCleared = false;
+            surfaceWidth = width;
+            surfaceHeight = height;
         }
-        layoutScreen(width, height);
+        if (getWidth() > 0 && getHeight() > 0) layoutScreen(getWidth(), getHeight());
+        else layoutScreen(width, height);
         draw();
+        // On the window-backed path the layer inherits the last posted buffer's crop.
+        // A failed or stale clear gets one more chance even without CPU frames.
+        boolean retry;
+        synchronized (lock) {
+            retry = !surfaceCleared && frame == null && splashStart == 0;
+        }
+        if (retry) postOnAnimation(this::draw);
     }
 
     @Override
@@ -475,6 +487,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         synchronized (drawLock) {
             synchronized (lock) {
                 surfaceReady = false;
+                surfaceWidth = surfaceHeight = 0;
                 surfaceCleared = false;
             }
             DisplayLink.surface(this, null);
@@ -553,6 +566,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         if (!nativeSize && ratio <= MAX_FILL_STRETCH_RATIO) {
             synchronized (lock) {
                 nativeSizeLayout = false;
+                layoutWidth = width;
+                layoutHeight = height;
                 screen.set(0f, 0f, width, height);
                 updateCutoutLocked(width, height, 0f, 0f, width, height, q, hole);
             }
@@ -587,6 +602,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 b = Math.min(height, b);
             }
             nativeSizeLayout = nativeSize;
+            layoutWidth = width;
+            layoutHeight = height;
             screen.set(l, t, r, b);
             updateCutoutLocked(width, height, left, top, w, h, q, hole);
         }
@@ -647,10 +664,12 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         int l, t, w, h, q;
         float alpha;
         synchronized (lock) {
-            l = Math.round(screen.left);
-            t = Math.round(screen.top);
-            w = Math.round(screen.right) - l;
-            h = Math.round(screen.bottom) - t;
+            float sx = PhoneDisplay.surfaceScale(layoutWidth, surfaceWidth);
+            float sy = PhoneDisplay.surfaceScale(layoutHeight, surfaceHeight);
+            l = Math.round(screen.left * sx);
+            t = Math.round(screen.top * sy);
+            w = Math.round(screen.right * sx) - l;
+            h = Math.round(screen.bottom * sy) - t;
             q = quarterTurns;
             alpha = shown(SystemClock.uptimeMillis());
         }
@@ -698,11 +717,16 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             if (needCanvas) {
                 Canvas c = getHolder().lockHardwareCanvas();
                 if (c != null) {
+                    boolean cleared = false;
                     try {
                         synchronized (lock) {
                             c.drawColor(Color.BLACK);
                             if (allowReveal) {
                                 c.save();
+                                if (layoutWidth != c.getWidth() || layoutHeight != c.getHeight()) {
+                                    c.scale(PhoneDisplay.surfaceScale(layoutWidth, c.getWidth()),
+                                            PhoneDisplay.surfaceScale(layoutHeight, c.getHeight()));
+                                }
                                 c.clipRect(screen);
                                 if (frame != null && panelOn && shown > 0) {
                                     if (quarterTurns == 0) {
@@ -720,15 +744,21 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                                 }
                                 if (splashStart != 0) drawSplash(c, splashTime(now), frame != null ? 1 - shown : 1);
                                 c.restore();
-                                surfaceCleared = frame == null && splashStart == 0;
+                                cleared = frame == null && splashStart == 0;
                             } else {
-                                surfaceCleared = frame == null;
+                                cleared = frame == null;
                             }
                         }
                     } finally {
+                        int width = c.getWidth(), height = c.getHeight();
                         try {
                             getHolder().unlockCanvasAndPost(c);
-                        } catch (IllegalStateException | IllegalArgumentException ignored) { }
+                        } catch (IllegalStateException | IllegalArgumentException ignored) {
+                            cleared = false;
+                        }
+                        synchronized (lock) {
+                            surfaceCleared = cleared && width == surfaceWidth && height == surfaceHeight;
+                        }
                     }
                 }
             }
@@ -1078,9 +1108,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
     }
 
-    /** The refresh rate of the display mode this window last asked for; 0 before any ask (#3529). */
+    /** The refresh rate of the display mode this window last asked for; 0 before any ask or while idle (#3529). */
     float askedModeHz() {
-        return askedModeHz;
+        return modeIdle ? 0f : askedModeHz;
     }
 
     /** Whether the guest panel is currently on. */
@@ -1091,7 +1121,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private void setPreferredDisplay(int modeId, float rate) {
         if (!(getContext() instanceof Activity)) return;
         modeIdle = (modeId == 0 && rate == 0f && hasActiveDisplayTarget());
-        if (!modeIdle && rate > 0f) askedModeHz = rate;
+        if (!modeIdle) askedModeHz = rate > 0f ? rate : 0f;
         Window window = ((Activity) getContext()).getWindow();
         WindowManager.LayoutParams attrs = window.getAttributes();
         if (attrs.preferredDisplayModeId == modeId && attrs.preferredRefreshRate == rate) return;

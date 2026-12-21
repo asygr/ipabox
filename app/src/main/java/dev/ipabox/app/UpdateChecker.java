@@ -89,7 +89,6 @@ final class UpdateChecker {
     }
 
     static boolean shouldAutoCheck(Context c) {
-        if (!ContainerSettings.isAutoCheckUpdateEnabled(c)) return false;
         long last = prefs(c).getLong(KEY_LAST_CHECK, 0L);
         return System.currentTimeMillis() - last >= AUTO_CHECK_INTERVAL_MS;
     }

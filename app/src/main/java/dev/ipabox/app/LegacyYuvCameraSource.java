@@ -297,7 +297,7 @@ final class LegacyYuvCameraSource implements CameraFrameSource {
                             + " still " + still.getWidth() + "x" + still.getHeight()
                             + " copy rotation " + copyRotation);
                     configured.setRepeatingRequest(preview, null, handler);
-                    if (hasFlash) TorchLink.cameraStreaming(camera.getId(), torch);
+                    TorchLink.cameraStreaming(camera.getId(), hasFlash, torch);
                 } catch (CameraAccessException | IllegalStateException e) {
                     releaseCameraOnly();
                     sink.onError(true);

@@ -107,6 +107,11 @@ final class PhoneDisplay {
 
     String spec() { return mode() + "@" + scale; }
 
+    /** View pixels to drawing pixels on one axis, including a surface still at its old size. */
+    static float surfaceScale(int view, int surface) {
+        return view > 0 && surface > 0 && view != surface ? (float) surface / view : 1f;
+    }
+
     private static final class Args {
         boolean panel, display;
         String spec;

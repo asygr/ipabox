@@ -28,7 +28,7 @@ final class LogShare {
     private static final long LOG_TAIL = 16L << 20, LOGCAT_TAIL = 4L << 20, CRASH_TAIL = 1L << 20;
     private static final int CRASH_REPORTS = 30;
     private static final String[] LOGS = {
-        "ikernel.log", "gpu-host.log", "gpu-probe.log", "fwprep.log", "fwprep-job.log",
+        "ikernel.log", "gpu-host.log", "gpu-host.lost.log", "gpu-probe.log", "fwprep.log", "fwprep-job.log",
         "fwprep-registry.log", "fwprep-camera.log", "fwprep-locale.log",
     };
     private static final String[] SETTINGS = {"ikernel.args", "ikernel.run", "gpu-host.args", "gpu-driver"};
@@ -129,6 +129,38 @@ final class LogShare {
         out.putNextEntry(new ZipEntry(name));
         out.write(text.getBytes("UTF-8"));
         out.closeEntry();
+    }
+
+    /** Keeps the last bytes of a log, in whole lines, under another name. */
+    static void keepTail(File home, String log, String as, int bytes) {
+        File previous = new File(home, as);
+        File tmp = null;
+        try (RandomAccessFile in = new RandomAccessFile(new File(home, log), "r")) {
+            long end = in.length();
+            long start = Math.max(0, end - bytes);
+            in.seek(start == 0 ? 0 : start - 1);
+            int preceding = start == 0 ? '\n' : in.read();
+            byte[] data = new byte[(int) (end - start)];
+            in.readFully(data);
+            int at = 0;
+            if (preceding != '\n') {
+                while (at < data.length && data[at] != '\n') at++;
+                at++;
+            }
+            if (at >= data.length) {
+                previous.delete();
+                return;
+            }
+            tmp = File.createTempFile(as + ".", ".tmp", home);
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(data, at, data.length - at);
+            }
+            if (!tmp.renameTo(previous)) tmp.delete();
+            tmp = null;
+        } catch (IOException e) {
+            if (tmp != null) tmp.delete();
+            previous.delete();
+        }
     }
 
     private static void tail(ZipOutputStream out, String name, File f, long max) throws IOException {

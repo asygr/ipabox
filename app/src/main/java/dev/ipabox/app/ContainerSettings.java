@@ -55,18 +55,13 @@ public final class ContainerSettings {
     private static final String KEY_RIGHT_EDGE_HOME = "right_edge_home";
     private static final String KEY_PIN_SCREEN = "pin_screen";
     private static final String KEY_CAMERA_PREFER_WIDE = "iphone_prefer_ultra_wide";
-    private static final String KEY_DOWNLOAD_CONNECTIONS = "download_connections";
-    private static final String KEY_REAL_LOCATION = "real_location_enabled";
     static final int DEFAULT_DOWNLOAD_CONNECTIONS = 6;
     static final String KEY_CUTOUT_STYLE = "cutout_style";
     static final int CUTOUT_OFF = 0;
     static final int CUTOUT_ISLAND = 1;
     static final int CUTOUT_NOTCH = 2;
-    private static final String KEY_DISABLE_BACKDROP = "disable_backdrop_compute";
     private static final String KEY_HW_VIDEO_DECODE = "hw_video_decode_enabled";
     private static final String KEY_CAMERA = "iphone_camera_enabled";
-    private static final String KEY_MIC = "guest_microphone_enabled";
-    private static final String KEY_AUDIO_EFFECTS = "system_audio_effects";
     private static final String KEY_BACKGROUND_AUDIO = "background_audio";
     private static final String KEY_SILEO = "sileo_enabled";
     private static final String KEY_TWEAKS = "tweaks_enabled";
@@ -76,8 +71,6 @@ public final class ContainerSettings {
     private static final String KEY_KEEP_ALIVE = "container_keep_alive";
     private static final String KEY_AUTO_PREWARM = "auto_prewarm";
     private static final String KEY_LITE_MODE = "container_lite_mode";
-    private static final String KEY_FAST_APP_SWITCH = "fast_app_switch";
-    private static final String KEY_AUTO_CHECK_UPDATE = "auto_check_update";
     private static final String KEY_FLOATING_BAR = "container_floating_bar";
     private static final String KEY_SHOW_SYSTEM_TOOLS = "show_system_tools";
     private static final String KEY_THEME_MODE = "theme_mode";
@@ -245,11 +238,7 @@ public final class ContainerSettings {
     }
 
     static boolean isDisableBackdropCompute(Context c) {
-        return prefs(c).getBoolean(KEY_DISABLE_BACKDROP, true);
-    }
-
-    static void setDisableBackdropCompute(Context c, boolean disabled) {
-        prefs(c).edit().putBoolean(KEY_DISABLE_BACKDROP, disabled).apply();
+        return true;
     }
 
     static boolean isHwVideoDecodeEnabled(Context c) {
@@ -266,22 +255,6 @@ public final class ContainerSettings {
 
     static void setCameraEnabled(Context c, boolean enabled) {
         prefs(c).edit().putBoolean(KEY_CAMERA, enabled).apply();
-    }
-
-    static boolean isMicEnabled(Context c) {
-        return prefs(c).getBoolean(KEY_MIC, false);
-    }
-
-    static void setMicEnabled(Context c, boolean enabled) {
-        prefs(c).edit().putBoolean(KEY_MIC, enabled).apply();
-    }
-
-    static boolean isAudioEffectsEnabled(Context c) {
-        return prefs(c).getBoolean(KEY_AUDIO_EFFECTS, false);
-    }
-
-    static void setAudioEffectsEnabled(Context c, boolean enabled) {
-        prefs(c).edit().putBoolean(KEY_AUDIO_EFFECTS, enabled).apply();
     }
 
     static boolean isBackgroundAudioEnabled(Context c) {
@@ -350,14 +323,6 @@ public final class ContainerSettings {
 
     static void setLiteModeEnabled(Context c, boolean enabled) {
         prefs(c).edit().putBoolean(KEY_LITE_MODE, enabled).apply();
-    }
-
-    static boolean isAutoCheckUpdateEnabled(Context c) {
-        return prefs(c).getBoolean(KEY_AUTO_CHECK_UPDATE, true);
-    }
-
-    static void setAutoCheckUpdateEnabled(Context c, boolean enabled) {
-        prefs(c).edit().putBoolean(KEY_AUTO_CHECK_UPDATE, enabled).apply();
     }
 
     static boolean isFloatingBarEnabled(Context c) {
@@ -499,14 +464,6 @@ public final class ContainerSettings {
         return token;
     }
 
-    static boolean isFastAppSwitchEnabled(Context c) {
-        return prefs(c).getBoolean(KEY_FAST_APP_SWITCH, true);
-    }
-
-    static void setFastAppSwitchEnabled(Context c, boolean enabled) {
-        prefs(c).edit().putBoolean(KEY_FAST_APP_SWITCH, enabled).apply();
-    }
-
     public static String normalizeDeviceModel(String raw) {
         if (raw == null) return null;
         String s = raw.trim();
@@ -613,19 +570,7 @@ public final class ContainerSettings {
     }
 
     public static int getDownloadConnections(Context c) {
-        return clampDownloadConnections(prefs(c).getInt(KEY_DOWNLOAD_CONNECTIONS, DEFAULT_DOWNLOAD_CONNECTIONS));
-    }
-
-    public static void setDownloadConnections(Context c, int count) {
-        prefs(c).edit().putInt(KEY_DOWNLOAD_CONNECTIONS, clampDownloadConnections(count)).apply();
-    }
-
-    public static boolean isRealLocationEnabled(Context c) {
-        return prefs(c).getBoolean(KEY_REAL_LOCATION, true);
-    }
-
-    public static void setRealLocationEnabled(Context c, boolean enabled) {
-        prefs(c).edit().putBoolean(KEY_REAL_LOCATION, enabled).apply();
+        return DEFAULT_DOWNLOAD_CONNECTIONS;
     }
 
     public static String deviceModelDisplayName(String model) {
@@ -816,5 +761,17 @@ public final class ContainerSettings {
             case "iPod9,1": return "iPod Touch 7";
             default: return model;
         }
+    }
+
+    static boolean isRebuildIconsRequested(Context c, String model) {
+        return prefs(c).getBoolean(IconCache.REBUILD + model, false);
+    }
+
+    static void setRebuildIconsRequested(Context c, String model, boolean requested) {
+        prefs(c).edit().putBoolean(IconCache.REBUILD + model, requested).apply();
+    }
+
+    static boolean clearRebuildIconsRequested(Context c, String model) {
+        return prefs(c).edit().remove(IconCache.REBUILD + model).commit();
     }
 }

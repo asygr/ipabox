@@ -114,27 +114,6 @@ final class AudioLink {
         a.stop();
     }
 
-    /** Rebuilds the live link so an audio-effects change applies to the active stream immediately. */
-    static void reapplyEffects(Context app) {
-        if (app == null) return;
-        File path = socketPath(app);
-        AudioLink a;
-        synchronized (AudioLink.class) {
-            a = live;
-            if (a == null || !a.isRunning() || !path.equals(a.livePath)) {
-                Log.i(TAG, "reapplyEffects: no live reader to rebuild (live="
-                        + (a != null) + ", running=" + (a != null && a.isRunning()) + ")");
-                return;
-            }
-            live = null;
-            a.stop();
-        }
-        AudioLink next = obtain(app, path);
-        next.start(path);
-        Log.i(TAG, "reapplyEffects: rebuilt reader boot=" + next.boot
-                + " effects=" + ContainerSettings.isAudioEffectsEnabled(app));
-    }
-
     private boolean isRunning() {
         return running;
     }
@@ -334,18 +313,15 @@ final class AudioLink {
                 if (minBytes <= 0) throw new IOException("AudioTrack.getMinBufferSize: " + minBytes);
                 int bufBytes = Math.max(minBytes, rate * BUFFER_MS / 1000 * frame);
                 bufBytes += (frame - bufBytes % frame) % frame;
-                // Opt-in: normal mixer keeps OEM/system effects (Dolby, spatial audio) applied to
-                // this track. Default stays low latency so ringtone and haptic-sync stay tight.
+                // Always prefer low latency so ringtone and haptic-sync stay tight.
                 AudioTrack.Builder trackBuilder = new AudioTrack.Builder()
                         .setAudioAttributes(attrs)
                         .setAudioFormat(new AudioFormat.Builder()
                                 .setSampleRate(rate).setChannelMask(mask)
                                 .setEncoding(encoding).build())
                         .setBufferSizeInBytes(bufBytes)
-                        .setTransferMode(AudioTrack.MODE_STREAM);
-                if (app == null || !ContainerSettings.isAudioEffectsEnabled(app)) {
-                    trackBuilder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY);
-                }
+                        .setTransferMode(AudioTrack.MODE_STREAM)
+                        .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY);
                 track = trackBuilder.build();
                 appliedGain = -1f;
                 int bufFrames = Math.max(1, track.getBufferSizeInFrames());
