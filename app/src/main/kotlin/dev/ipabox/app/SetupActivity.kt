@@ -301,6 +301,7 @@ private fun SetupScreen(
     }
     var firstBootElapsedSec by remember { mutableIntStateOf(0) }
     var firstBootIconReady by remember { mutableStateOf(false) }
+    var firstBootPhantomKilled by remember { mutableStateOf(false) }
     var firstBootNeeded by remember { mutableStateOf(true) }
     var firstBootAttempt by remember { mutableIntStateOf(0) }
     val firstBootRunning = step == SetupActivity.Step.FIRST_BOOT && firstBootInitState == FirstBootInitState.RUNNING
@@ -365,11 +366,13 @@ private fun SetupScreen(
         }
         firstBootElapsedSec = 0
         firstBootIconReady = false
+        firstBootPhantomKilled = false
         val bootState = withContext(Dispatchers.IO) { Kernel.boot(appContext) }
         if (bootState != Kernel.State.RUNNING) {
             firstBootInitState = FirstBootInitState.FAILED
             return@LaunchedEffect
         }
+        val bootGen = Kernel.generation()
         val startMs = SystemClock.uptimeMillis()
         while (isActive) {
             val elapsedSec = ((SystemClock.uptimeMillis() - startMs) / 1000L).toInt()
@@ -386,6 +389,9 @@ private fun SetupScreen(
                 break
             }
             if (elapsedSec >= 5 && !running) {
+                firstBootPhantomKilled = withContext(Dispatchers.IO) {
+                    Kernel.awaitPhantomKill(bootGen, 1500L)
+                }
                 firstBootInitState = FirstBootInitState.FAILED
                 break
             }
@@ -775,7 +781,11 @@ private fun SetupScreen(
                                 StatusCheckRow(
                                     label = stringResource(R.string.first_boot_title),
                                     detail = stringResource(
-                                        if (isTimeout) R.string.first_boot_init_timeout else R.string.first_boot_init_failed,
+                                        when {
+                                            isTimeout -> R.string.first_boot_init_timeout
+                                            firstBootPhantomKilled -> R.string.status_failed_phantom
+                                            else -> R.string.first_boot_init_failed
+                                        },
                                     ),
                                     tone = if (isTimeout) CheckTone.WARNING else CheckTone.ERROR,
                                 )

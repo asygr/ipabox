@@ -19,12 +19,13 @@ final class NetworkSummary {
                 long bytes = in.length();
                 if (bytes == 0) return "no IPv4 records";
                 if (bytes % 16 != 0) return "invalid record";
-                in.seek(8);  // skip the address and mask
-                int gateway = in.readInt();
-                int hasDefault = in.readInt();
-                if (hasDefault == 0 && gateway == 0) return "none";
-                if (hasDefault != 1) return "invalid record";
-                return gateway == 0 ? "direct" : "via gateway";
+                for (long off = 0; off < bytes; off += 16) {
+                    in.seek(off + 8);  // skip address and mask
+                    int gateway = in.readInt();
+                    int flags = in.readInt();
+                    if ((flags & 1) != 0) return gateway == 0 ? "direct" : "via gateway";
+                }
+                return "none";
             }
         } catch (IOException | SecurityException e) {
             return "unavailable";

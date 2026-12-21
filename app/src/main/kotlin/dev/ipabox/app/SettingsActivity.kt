@@ -187,6 +187,12 @@ class SettingsActivity : ComponentActivity() {
                 .append(", Mic: ").append(if (MicLink.enabled(c)) "on" else "off").append('\n')
             s.append("- Setup: ").append(if (Setup.needed(c)) "not done" else "done")
                 .append(", runtime ").append(if (Kernel.hasFirmware(c)) "installed" else "not installed").append('\n')
+            if (Build.VERSION.SDK_INT >= 31) {
+                s.append("- Child process limit: ").append(Setup.phantomSummary(c)).append('\n')
+            }
+            ExitReport.read(c)?.let { snap ->
+                s.append("- Last unexpected exit: ").append(snap.text.replace('\n', ' ')).append('\n')
+            }
             return s.toString()
         }
 
