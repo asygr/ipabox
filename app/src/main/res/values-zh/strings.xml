@@ -674,6 +674,13 @@
     <string name="settings_summary_tweaks_mgr_empty">可视化启停插件、调整注入应用范围或导入插件</string>
     <string name="btn_open_repo_store">从软件源获取</string>
     <string name="install_repo_desc">浏览并一键下载安装软件源应用</string>
+    <string name="install_ios_store_title">从 iOS Store 获取</string>
+    <string name="install_ios_store_desc_installed">打开 iOS Store 搜索、下载并离线解密 App Store 应用</string>
+    <string name="install_ios_store_desc_install">安装开源工具 iOS Store，下载并离线解密 App Store 应用</string>
+    <string name="ios_store_dialog_title">安装 iOS Store</string>
+    <string name="ios_store_dialog_body">iOS Store（WindySha/iOSStore）是一款独立的开源 Android 应用，可在手机上搜索、下载 App Store 应用并借助 FairPlay 授权（Apple 芯片 Mac 或越狱 iPhone）离线解密。\n\n下载并解密完成后，点击「分享 → 安装到 IpaBox」（或待上游适配后一键安装）即可导入到 IpaBox 运行。</string>
+    <string name="ios_store_dialog_download">前往 GitHub 下载</string>
+    <string name="ios_store_open_failed">无法打开目标应用或浏览器</string>
 
     <string name="mock_loc_title">虚拟定位</string>
     <string name="mock_loc_default_label">北京</string>

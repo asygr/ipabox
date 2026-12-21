@@ -674,6 +674,13 @@
     <string name="settings_summary_tweaks_mgr_empty">Toggle dylibs, edit target apps, or import tweaks</string>
     <string name="btn_open_repo_store">IPA Repo Store</string>
     <string name="install_repo_desc">Browse and install IPAs from subscribed repositories</string>
+    <string name="install_ios_store_title">Get from iOS Store</string>
+    <string name="install_ios_store_desc_installed">Open iOS Store to download and decrypt App Store apps</string>
+    <string name="install_ios_store_desc_install">Install companion app iOS Store to download and decrypt App Store apps</string>
+    <string name="ios_store_dialog_title">Install iOS Store</string>
+    <string name="ios_store_dialog_body">iOS Store (WindySha/iOSStore) is a standalone open-source Android app for searching, downloading, and offline-decrypting App Store IPAs using FairPlay authorization (from an Apple Silicon Mac or jailbroken iPhone).\n\nOnce decrypted, tap Share → Install to IpaBox (or use one-tap install once supported upstream) to install into IpaBox.</string>
+    <string name="ios_store_dialog_download">Download on GitHub</string>
+    <string name="ios_store_open_failed">Could not open app or browser</string>
 
     <string name="mock_loc_title">Virtual Location</string>
     <string name="mock_loc_default_label">Beijing</string>

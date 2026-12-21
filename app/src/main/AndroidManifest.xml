@@ -33,6 +33,11 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="com.android.launcher.permission.INSTALL_SHORTCUT" />
 
+    <!-- Package visibility: detect companion iOS Store app for one-tap launch. -->
+    <queries>
+        <package android:name="com.wind.iosstore" />
+    </queries>
+
     <application
         android:label="IpaBox"
         android:icon="@mipmap/ic_launcher"

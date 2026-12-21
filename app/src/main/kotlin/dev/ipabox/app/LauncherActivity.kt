@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.icu.text.AlphabeticIndex
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.text.format.Formatter
@@ -122,6 +123,7 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ShoppingBag
 import androidx.compose.material.icons.outlined.ShowChart
+import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material.icons.outlined.Straighten
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Tune
@@ -539,6 +541,7 @@ private fun LauncherScreen(
     var searchQuery by remember { mutableStateOf("") }
     var searchActive by remember { mutableStateOf(false) }
     var showInstallSheet by remember { mutableStateOf(false) }
+    var showIosStoreDialog by remember { mutableStateOf(false) }
     var showContainerSheet by remember { mutableStateOf(false) }
     var containerActionBusy by remember { mutableStateOf(false) }
     var pendingConfirm by remember { mutableStateOf<Pair<AppRegistry.AppInfo, AppConfirmAction>?>(null) }
@@ -1471,7 +1474,9 @@ private fun LauncherScreen(
     }
 
     if (showInstallSheet) {
+        val iosStoreInstalled = remember(showInstallSheet) { IosStoreCompanion.isInstalled(context) }
         InstallAppBottomSheet(
+            iosStoreInstalled = iosStoreInstalled,
             onDismiss = { showInstallSheet = false },
             onOpenRepoStore = {
                 showInstallSheet = false
@@ -1487,6 +1492,41 @@ private fun LauncherScreen(
                 showInstallSheet = false
                 otaInitialUrl = ""
                 showOtaDialog = true
+            },
+            onOpenIosStore = {
+                showInstallSheet = false
+                if (IosStoreCompanion.isInstalled(context)) {
+                    if (!IosStoreCompanion.open(context)) {
+                        Toast.makeText(context, R.string.ios_store_open_failed, Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    showIosStoreDialog = true
+                }
+            },
+        )
+    }
+
+    if (showIosStoreDialog) {
+        AlertDialog(
+            onDismissRequest = { showIosStoreDialog = false },
+            title = { Text(stringResource(R.string.ios_store_dialog_title)) },
+            text = { Text(stringResource(R.string.ios_store_dialog_body)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showIosStoreDialog = false
+                        if (!IosStoreCompanion.openReleases(context)) {
+                            Toast.makeText(context, R.string.ios_store_open_failed, Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.ios_store_dialog_download))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showIosStoreDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
             },
         )
     }
@@ -2206,13 +2246,37 @@ private fun OtaInstallDialog(
     )
 }
 
+private object IosStoreCompanion {
+    const val PACKAGE = "com.wind.iosstore"
+    const val RELEASES_URL = "https://github.com/WindySha/iOSStore/releases/latest"
+
+    fun isInstalled(context: Context): Boolean =
+        context.packageManager.getLaunchIntentForPackage(PACKAGE) != null
+
+    fun open(context: Context): Boolean {
+        val intent = context.packageManager.getLaunchIntentForPackage(PACKAGE) ?: return false
+        return runCatching {
+            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess
+    }
+
+    fun openReleases(context: Context): Boolean = runCatching {
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES_URL))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    }.isSuccess
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun InstallAppBottomSheet(
+    iosStoreInstalled: Boolean,
     onDismiss: () -> Unit,
     onOpenRepoStore: () -> Unit,
     onImportIpa: () -> Unit,
     onInstallUrl: () -> Unit,
+    onOpenIosStore: () -> Unit,
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -2255,6 +2319,20 @@ private fun InstallAppBottomSheet(
                 title = stringResource(R.string.btn_install_url_short),
                 subtitle = stringResource(R.string.install_url_desc),
                 onClick = onInstallUrl,
+            )
+            InstallMethodRow(
+                icon = Icons.Outlined.Storefront,
+                iconContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                iconTint = MaterialTheme.colorScheme.primary,
+                title = stringResource(R.string.install_ios_store_title),
+                subtitle = stringResource(
+                    if (iosStoreInstalled) {
+                        R.string.install_ios_store_desc_installed
+                    } else {
+                        R.string.install_ios_store_desc_install
+                    },
+                ),
+                onClick = onOpenIosStore,
             )
         }
     }
