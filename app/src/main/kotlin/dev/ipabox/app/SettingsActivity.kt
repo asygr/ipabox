@@ -2993,12 +2993,22 @@ internal fun DeviceModelPickerDialog(
         "iPhone16,2" to "A17 Pro · 120Hz",
         "iPhone17,1" to "A18 Pro · 120Hz",
         "iPhone17,2" to "A18 Pro · 120Hz",
+        "iPhone18,1" to "A19 Pro · 120Hz",
         "iPhone18,2" to "A19 Pro · 120Hz",
+        "iPhone18,4" to "A19 Pro · 120Hz",
+        "iPhone18,5" to "A19",
+        "iPhone19,2" to "A20 Pro · 120Hz",
+        "iPhone19,3" to "A20 Pro · 120Hz",
+        "iPhone19,4" to "A20 Pro · 120Hz",
         "iPad14,1" to "A15",
         "iPad14,6" to "M2 · 120Hz",
         "iPad16,1" to "A17 Pro",
         "iPad16,3" to "M4 · 120Hz",
         "iPad16,6" to "M4 · 120Hz",
+        "iPad16,8" to "M4",
+        "iPad17,1" to "M5 · 120Hz",
+        "iPad17,3" to "M5 · 120Hz",
+        "iPad19,1" to "A20 Pro",
     )
     val context = LocalContext.current
     val defaultModel = remember(context) { ContainerSettings.defaultDeviceModel(context) }

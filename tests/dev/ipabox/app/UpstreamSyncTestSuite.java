@@ -29,6 +29,7 @@ public final class UpstreamSyncTestSuite {
         testFirmwareDownloadSizesPr2206();
         testUpstreamD10d0d8fAdditions();
         testResourceSavingsOptimizations();
+        testDeviceModelDisplayNames();
         System.out.println("PASS: UpstreamSyncTestSuite (d10d0d8f sync + active PRs verified)");
     }
 
@@ -337,6 +338,18 @@ public final class UpstreamSyncTestSuite {
                 "fast revealHomeMaxMs");
         assertEq(1300L, ContainerActivity.revealHomeMaxMs(false),
                 "default revealHomeMaxMs");
+    }
+
+    private static void testDeviceModelDisplayNames() {
+        assertEq("iPhone 17e", ContainerSettings.deviceModelDisplayName("iPhone18,5"), "iPhone18,5 display name");
+        assertEq("iPhone 18 Pro", ContainerSettings.deviceModelDisplayName("iPhone19,2"), "iPhone19,2 display name");
+        assertEq("iPhone 18 Pro Max", ContainerSettings.deviceModelDisplayName("iPhone19,3"), "iPhone19,3 display name");
+        assertEq("iPhone Duo", ContainerSettings.deviceModelDisplayName("iPhone19,4"), "iPhone19,4 display name");
+        assertEq("iPhone 18 Pro Max", ContainerSettings.deviceModelDisplayName("iPhone19,7"), "iPhone19,7 display name");
+        assertEq("iPad Air 11-inch (M4)", ContainerSettings.deviceModelDisplayName("iPad16,8"), "iPad16,8 display name");
+        assertEq("iPad Pro 13-inch (M5)", ContainerSettings.deviceModelDisplayName("iPad17,3"), "iPad17,3 display name");
+        assertEq("iPad Mini 8 (A20 Pro)", ContainerSettings.deviceModelDisplayName("iPad19,1"), "iPad19,1 display name");
+        assertEq("iPod Touch 7", ContainerSettings.deviceModelDisplayName("iPod9,1"), "iPod9,1 display name");
     }
 
     private static void testCameraSelectionPr2529() {
