@@ -34,6 +34,8 @@ final class MotionSensors implements SensorEventListener {
     private final int[] micros = new int[6];
     private final HandlerThread thread = new HandlerThread("motion-sensors");
     private final Handler handler;
+    private final Object postLock = new Object();
+    private boolean closed;
     private final DisplayManager.DisplayListener displayListener;
     // Read and written on `handler` only.
     private int cachedPortraitRotation = Surface.ROTATION_0;
@@ -79,7 +81,21 @@ final class MotionSensors implements SensorEventListener {
             @Override public void onDisplayChanged(int id) { cachedPortraitRotation = readPortraitSensorRotation(); }
         };
         if (displayManager != null) displayManager.registerDisplayListener(displayListener, handler);
-        handler.post(() -> cachedPortraitRotation = readPortraitSensorRotation());
+        post(() -> cachedPortraitRotation = readPortraitSensorRotation());
+    }
+
+    private void post(Runnable r) {
+        synchronized (postLock) {
+            if (closed) return;
+            handler.post(r);
+        }
+    }
+
+    private void postDelayed(Runnable r, long delayMs) {
+        synchronized (postLock) {
+            if (closed) return;
+            handler.postDelayed(r, delayMs);
+        }
     }
 
     private Sensor first(int type, int otherwise) {
@@ -87,9 +103,13 @@ final class MotionSensors implements SensorEventListener {
         return s != null ? s : manager.getDefaultSensor(otherwise);
     }
 
-    synchronized void rate(int sensor, int us) {
+    void rate(int sensor, int us) {
+        post(() -> rateOnHandler(sensor, us));
+    }
+
+    private void rateOnHandler(int sensor, int us) {
         if (manager == null || sensor < 1 || sensor > 5 || micros[sensor] == us) return;
-        if (us != 0) handler.post(() -> cachedPortraitRotation = readPortraitSensorRotation());
+        if (us != 0) cachedPortraitRotation = readPortraitSensorRotation();
         if (sensor == DEVICE_MOTION) {
             if (rotation == null) return;
             if (micros[sensor] != 0) manager.unregisterListener(motion);
@@ -104,6 +124,8 @@ final class MotionSensors implements SensorEventListener {
             micros[sensor] = us;
             held = 0;
             flatOrientation = 0;
+            handler.removeCallbacks(pulseFollowup);
+            reportOrientation = false;
             if (us != 0) {
                 if (gravity != null) manager.registerListener(orientation, gravity, Math.max(us, 50_000), handler);
                 if (pendingResync && displayOrientation != 1) {
@@ -123,7 +145,11 @@ final class MotionSensors implements SensorEventListener {
         }
     }
 
-    synchronized void off() {
+    void off() {
+        post(this::offOnHandler);
+    }
+
+    private void offOnHandler() {
         if (manager == null) {
             java.util.Arrays.fill(micros, 0);
             return;
@@ -139,7 +165,11 @@ final class MotionSensors implements SensorEventListener {
     }
 
     void quit() {
-        off();
+        synchronized (postLock) {
+            if (closed) return;
+            closed = true;
+            handler.post(this::offOnHandler);
+        }
         if (displayManager != null) displayManager.unregisterDisplayListener(displayListener);
         thread.quitSafely();
     }
@@ -218,7 +248,7 @@ final class MotionSensors implements SensorEventListener {
         }
     };
 
-    private synchronized void completeOrientationPulse() {
+    private void completeOrientationPulse() {
         if (micros[ORIENTATION] == 0) return;
         int target = displayOrientation;
         held = target;
@@ -229,11 +259,15 @@ final class MotionSensors implements SensorEventListener {
         return flatOrientation != 0 ? flatOrientation : displayOrientation;
     }
 
-    synchronized void seedHostOrientation() {
-        link.sensor(0, ORIENTATION, effectiveOrientation(), 0, 1);
+    void seedHostOrientation() {
+        post(() -> link.sensor(0, ORIENTATION, effectiveOrientation(), 0, 1));
     }
 
-    synchronized void setDisplayQuarterTurns(int q) {
+    void setDisplayQuarterTurns(int q) {
+        post(() -> setDisplayQuarterTurnsOnHandler(q));
+    }
+
+    private void setDisplayQuarterTurnsOnHandler(int q) {
         int orient;
         switch (q & 3) {
             case 1:  orient = 3; break;
@@ -253,7 +287,18 @@ final class MotionSensors implements SensorEventListener {
         }
     }
 
-    synchronized void resyncOrientation() {
+    void resyncOrientation() {
+        resyncOrientation(null);
+    }
+
+    void resyncOrientation(Runnable afterDispatch) {
+        post(() -> {
+            resyncOrientationOnHandler();
+            if (afterDispatch != null) afterDispatch.run();
+        });
+    }
+
+    private void resyncOrientationOnHandler() {
         if (displayOrientation == 1) return;
         if (micros[ORIENTATION] == 0) {
             pendingResync = true;
@@ -268,21 +313,19 @@ final class MotionSensors implements SensorEventListener {
         link.sensor(0, ORIENTATION, displayOrientation, 0, 1);
         held = 1;
         link.sensor(System.nanoTime(), ORIENTATION, 1, 1, 0);
-        handler.postDelayed(pulseFollowup, 200);
+        postDelayed(pulseFollowup, 200);
     }
 
     void refreshOrientation() {
-        handler.post(() -> {
-            synchronized (MotionSensors.this) {
-                if (gravity == null) {
-                    if (micros[ORIENTATION] != 0) {
-                        int cur = effectiveOrientation();
-                        held = cur;
-                        link.sensor(System.nanoTime(), ORIENTATION, cur, 0, 0);
-                    }
-                } else {
-                    reportOrientation = true;
+        post(() -> {
+            if (gravity == null) {
+                if (micros[ORIENTATION] != 0) {
+                    int cur = effectiveOrientation();
+                    held = cur;
+                    link.sensor(System.nanoTime(), ORIENTATION, cur, 0, 0);
                 }
+            } else {
+                reportOrientation = true;
             }
         });
     }
@@ -290,23 +333,22 @@ final class MotionSensors implements SensorEventListener {
     private final SensorEventListener orientation = new SensorEventListener() {
         @Override
         public void onSensorChanged(SensorEvent e) {
-            synchronized (MotionSensors.this) {
-                int fromG = MotionAxes.fromGravity(e.values, G, cachedPortraitRotation, effectiveOrientation());
-                int nextFlat = (fromG == 5 || fromG == 6) ? fromG : 0;
-                boolean unchanged = nextFlat == flatOrientation;
-                boolean forced = reportOrientation;
-                if (unchanged && !forced) return;
-                reportOrientation = false;
-                flatOrientation = nextFlat;
-                // First touch refreshes the last turn unless gravity actually changed.
-                int cur = unchanged && held == displayOrientation ? held : effectiveOrientation();
-                if (micros[ORIENTATION] != 0 && (cur != held || forced)) {
-                    held = cur;
-                    long nanos = e.timestamp - (SystemClock.elapsedRealtimeNanos() - System.nanoTime());
-                    link.sensor(nanos, ORIENTATION, cur, 0, 0);
-                } else {
-                    link.sensor(0, ORIENTATION, cur, 0, 1);
-                }
+            if (micros[ORIENTATION] == 0) return;
+            int fromG = MotionAxes.fromGravity(e.values, G, cachedPortraitRotation, effectiveOrientation());
+            int nextFlat = (fromG == 5 || fromG == 6) ? fromG : 0;
+            boolean unchanged = nextFlat == flatOrientation;
+            boolean forced = reportOrientation;
+            if (unchanged && !forced) return;
+            reportOrientation = false;
+            flatOrientation = nextFlat;
+            // First touch refreshes the last turn unless gravity actually changed.
+            int cur = unchanged && held == displayOrientation ? held : effectiveOrientation();
+            if (micros[ORIENTATION] != 0 && (cur != held || forced)) {
+                held = cur;
+                long nanos = e.timestamp - (SystemClock.elapsedRealtimeNanos() - System.nanoTime());
+                link.sensor(nanos, ORIENTATION, cur, 0, 0);
+            } else {
+                link.sensor(0, ORIENTATION, cur, 0, 1);
             }
         }
 

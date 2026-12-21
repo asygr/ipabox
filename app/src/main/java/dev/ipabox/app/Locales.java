@@ -88,6 +88,81 @@ final class Locales {
     }
 
     /**
+     * Returns "yes"/"no" when fwprep locale should update Reduce Transparency, or null when unchanged
+     * (never writing a first "no" over an opt-in made inside iOS Settings).
+     */
+    static String reduceTransparencyArg(boolean enable, String lastStamp) {
+        String want = enable ? "yes" : "no";
+        if (want.equals(lastStamp) || (!enable && !"yes".equals(lastStamp))) return null;
+        return want;
+    }
+
+    private static volatile String cachedLocaleFwprepKey;
+    private static volatile boolean cachedLocaleSupportsRT;
+
+    private static synchronized boolean fwprepLocaleSupportsReduceTransparency(File fwprep) {
+        String key = fwprep.getPath() + ":" + fwprep.length() + ":" + fwprep.lastModified();
+        if (key.equals(cachedLocaleFwprepKey)) return cachedLocaleSupportsRT;
+        boolean supported = false;
+        try {
+            Process p = new ProcessBuilder(fwprep.getPath(), "locale", "-h")
+                    .redirectErrorStream(true)
+                    .start();
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            try (java.io.InputStream in = p.getInputStream()) {
+                for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+            }
+            if (!BootWait.exited(p, 5)) p.destroy();
+            supported = out.toString(java.nio.charset.StandardCharsets.UTF_8.name())
+                    .contains("  -reducetransparency");
+        } catch (IOException ignored) {
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        cachedLocaleFwprepKey = key;
+        cachedLocaleSupportsRT = supported;
+        return supported;
+    }
+
+    /**
+     * Enables iOS Reduce Transparency on CPU compositing or Lite Mode to eliminate heavy backdrop
+     * blur passes and offscreen blur memory; undoes only our own toggle when disabled.
+     */
+    static void reduceTransparency(Context c, File root, boolean enable) {
+        File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
+        if (!fwprep.exists()) return;
+        String last = "";
+        try {
+            byte[] raw = java.nio.file.Files.readAllBytes(new File(root, "private/var/idroid/locale.json").toPath());
+            last = new org.json.JSONObject(new String(raw, java.nio.charset.StandardCharsets.UTF_8))
+                    .optString("reducetransparency", "");
+        } catch (IOException | org.json.JSONException ignored) {
+        }
+        String want = reduceTransparencyArg(enable, last);
+        if (want == null || !fwprepLocaleSupportsReduceTransparency(fwprep)) return;
+        List<String> cmd = new ArrayList<>();
+        cmd.add(fwprep.getPath());
+        cmd.add("locale");
+        cmd.add("-root");
+        cmd.add(root.getPath());
+        cmd.add("-reducetransparency");
+        cmd.add(want);
+        try {
+            Process p = new ProcessBuilder(cmd)
+                    .redirectErrorStream(true)
+                    .redirectOutput(ProcessBuilder.Redirect.appendTo(new File(root.getParentFile(), "fwprep-locale.log")))
+                    .start();
+            if (!BootWait.exited(p, 15)) p.destroy();
+            else if (p.exitValue() != 0) Log.w(TAG, "fwprep locale -reducetransparency failed (files/fwprep-locale.log)");
+        } catch (IOException e) {
+            Log.w(TAG, "cannot update Reduce Transparency", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
      * Android's font size, "Remove animations" (or animations scaled to off) and bold text, as
      * iOS's Text Size, Reduce Motion and Bold Text.
      */

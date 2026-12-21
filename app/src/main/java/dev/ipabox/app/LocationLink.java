@@ -29,7 +29,9 @@ final class LocationLink {
     private static final String TAG = "IpaBox";
     static final int MAGIC = 0x434c4449;          // 'IDLC'
     static final int REQUEST = 41;
-    private static final long INTERVAL_MS = 1000;
+    private static final long REAL_INTERVAL_MS = 3000;
+    private static final float REAL_MIN_DISTANCE_M = 5f;
+    private static final long MOCK_INTERVAL_MS = 1000;
     private static final String ASKED = "location-asked";
 
     private static LocationListener listener;
@@ -40,7 +42,7 @@ final class LocationLink {
     private LocationLink() {}
 
     static void ask(Activity a) {
-        if (MockLocationStore.isEnabled(a) || granted(a)) return;
+        if (!ContainerSettings.isRealLocationEnabled(a) || MockLocationStore.isEnabled(a) || granted(a)) return;
         android.content.SharedPreferences prefs = a.getSharedPreferences("panel", Context.MODE_PRIVATE);
         if (prefs.getBoolean(ASKED, false)) return;
         prefs.edit().putBoolean(ASKED, true).apply();
@@ -66,7 +68,7 @@ final class LocationLink {
     }
 
     private static void startReal(Context app) {
-        if (listener != null || !granted(app)) return;
+        if (listener != null || !ContainerSettings.isRealLocationEnabled(app) || !granted(app)) return;
         LocationManager lm = app.getSystemService(LocationManager.class);
         if (lm == null) return;
         LocationListener l = new LocationListener() {
@@ -94,7 +96,7 @@ final class LocationLink {
             Location best = null;
             for (String p : providers) {
                 if (!lm.getAllProviders().contains(p)) continue;
-                lm.requestLocationUpdates(p, INTERVAL_MS, 0f, l, Looper.getMainLooper());
+                lm.requestLocationUpdates(p, REAL_INTERVAL_MS, REAL_MIN_DISTANCE_M, l, Looper.getMainLooper());
                 any = true;
                 Location known = lm.getLastKnownLocation(p);
                 if (known != null && (best == null || known.getElapsedRealtimeNanos() > best.getElapsedRealtimeNanos()))
@@ -128,11 +130,11 @@ final class LocationLink {
                         return;
                     }
                     sendMock(app);
-                    mockHandler.postDelayed(this, INTERVAL_MS);
+                    mockHandler.postDelayed(this, MOCK_INTERVAL_MS);
                 }
             }
         };
-        mockHandler.postDelayed(mockTicker, INTERVAL_MS);
+        mockHandler.postDelayed(mockTicker, MOCK_INTERVAL_MS);
     }
 
     private static void stopMockTicker() {
@@ -162,7 +164,9 @@ final class LocationLink {
             }
         } else {
             stopMockTicker();
-            if (foregroundActive) {
+            if (!ContainerSettings.isRealLocationEnabled(app)) {
+                stopReal(app);
+            } else if (foregroundActive) {
                 startReal(app);
             }
         }

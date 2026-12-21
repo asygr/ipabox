@@ -23,6 +23,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -142,7 +143,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -1010,7 +1011,7 @@ private fun LauncherScreen(
                     ),
                 )
             } else {
-                LargeTopAppBar(
+                MediumTopAppBar(
                     scrollBehavior = appsScrollBehavior,
                     title = {
                         Row(
@@ -1179,11 +1180,40 @@ private fun LauncherScreen(
             }
         }
 
+        var topBarCollapseTarget by remember { mutableStateOf<Boolean?>(null) }
+
+        LaunchedEffect(topBarCollapseTarget) {
+            val collapse = topBarCollapseTarget ?: return@LaunchedEffect
+            val barState = appsScrollBehavior.state
+            val limit = barState.heightOffsetLimit
+            if (collapse && limit < 0f && limit > -10000f && barState.heightOffset > limit) {
+                barState.contentOffset = -100f
+                animate(
+                    initialValue = barState.heightOffset,
+                    targetValue = limit,
+                    animationSpec = tween(180),
+                ) { value, _ ->
+                    barState.heightOffset = value
+                }
+            } else if (!collapse && barState.heightOffset < 0f) {
+                barState.contentOffset = 0f
+                animate(
+                    initialValue = barState.heightOffset,
+                    targetValue = 0f,
+                    animationSpec = tween(180),
+                ) { value, _ ->
+                    barState.heightOffset = value
+                }
+            }
+            topBarCollapseTarget = null
+        }
+
         LaunchedEffect(activeIndexLetter) {
             val ch = activeIndexLetter ?: return@LaunchedEffect
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             val targetIdx = letterFirstGridIndex[ch]
             if (targetIdx != null) {
+                topBarCollapseTarget = targetIdx > 0
                 gridState.animateScrollToItem(targetIdx)
             }
         }

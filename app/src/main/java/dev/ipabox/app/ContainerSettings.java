@@ -49,6 +49,15 @@ public final class ContainerSettings {
     private static final String KEY_DISPLAY_SCALE = "display_scale";
     private static final String KEY_DISPLAY_BOOT_SCALE = "display_boot_scale";
     private static final String KEY_PIXEL_PERFECT = "pixel_perfect";
+    private static final String KEY_PIP = "picture_in_picture";
+    private static final String KEY_NAV_BAR = "keep_nav_bar";
+    private static final String KEY_BOTTOM_ROOM = "bottom_gesture_room";
+    private static final String KEY_RIGHT_EDGE_HOME = "right_edge_home";
+    private static final String KEY_PIN_SCREEN = "pin_screen";
+    private static final String KEY_CAMERA_PREFER_WIDE = "iphone_prefer_ultra_wide";
+    private static final String KEY_DOWNLOAD_CONNECTIONS = "download_connections";
+    private static final String KEY_REAL_LOCATION = "real_location_enabled";
+    static final int DEFAULT_DOWNLOAD_CONNECTIONS = 6;
     static final String KEY_CUTOUT_STYLE = "cutout_style";
     static final int CUTOUT_OFF = 0;
     static final int CUTOUT_ISLAND = 1;
@@ -549,6 +558,74 @@ public final class ContainerSettings {
         String def = defaultDeviceModel(c);
         String norm = normalizeDeviceModel(model);
         prefs(c).edit().putString(deviceModelKey(c), norm != null ? norm : def).apply();
+    }
+
+    public static boolean isPipEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_PIP, false);
+    }
+
+    public static void setPipEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean(KEY_PIP, enabled).apply();
+    }
+
+    public static boolean isKeepNavBarEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_NAV_BAR, false);
+    }
+
+    public static void setKeepNavBarEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean(KEY_NAV_BAR, enabled).apply();
+    }
+
+    public static boolean isBottomRoomEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_BOTTOM_ROOM, false);
+    }
+
+    public static void setBottomRoomEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean(KEY_BOTTOM_ROOM, enabled).apply();
+    }
+
+    public static boolean isRightEdgeHomeEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_RIGHT_EDGE_HOME, false);
+    }
+
+    public static void setRightEdgeHomeEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean(KEY_RIGHT_EDGE_HOME, enabled).apply();
+    }
+
+    public static boolean isPinScreenEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_PIN_SCREEN, false);
+    }
+
+    public static void setPinScreenEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean(KEY_PIN_SCREEN, enabled).apply();
+    }
+
+    public static boolean isCameraPreferWideEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_CAMERA_PREFER_WIDE, false);
+    }
+
+    public static void setCameraPreferWideEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean(KEY_CAMERA_PREFER_WIDE, enabled).apply();
+    }
+
+    static int clampDownloadConnections(int count) {
+        return Math.max(1, Math.min(12, count));
+    }
+
+    public static int getDownloadConnections(Context c) {
+        return clampDownloadConnections(prefs(c).getInt(KEY_DOWNLOAD_CONNECTIONS, DEFAULT_DOWNLOAD_CONNECTIONS));
+    }
+
+    public static void setDownloadConnections(Context c, int count) {
+        prefs(c).edit().putInt(KEY_DOWNLOAD_CONNECTIONS, clampDownloadConnections(count)).apply();
+    }
+
+    public static boolean isRealLocationEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_REAL_LOCATION, true);
+    }
+
+    public static void setRealLocationEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean(KEY_REAL_LOCATION, enabled).apply();
     }
 
     public static String deviceModelDisplayName(String model) {

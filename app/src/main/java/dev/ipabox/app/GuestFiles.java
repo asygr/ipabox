@@ -31,7 +31,7 @@ final class GuestFiles {
     @SuppressWarnings("deprecation")
     static String installStamp(Context c) {
         String lite = ContainerSettings.isLiteModeEnabled(c) ? "1" : "0";
-        String mic = MicLink.enabled(c) ? "1" : "0";
+        String mic = MicLink.available(c) ? "1" : "0";
         String sileo = ContainerSettings.isSileoEnabled(c) ? "1" : "0";
         try {
             android.content.pm.PackageInfo info = c.getPackageManager().getPackageInfo(c.getPackageName(), 0);
@@ -118,24 +118,12 @@ final class GuestFiles {
         }
     }
 
-    private static void camera(Context c, File root) {
-        File staging = new File(Kernel.home(c), "camera-provider");
-        if (copy(c, "assets/camera/", staging) == 0) return;
-        File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
-        if (!fwprep.exists()) return;
-        try {
-            org.json.JSONObject lenses;
-            try {
-                lenses = CameraLink.capabilities(c);
-            } catch (android.hardware.camera2.CameraAccessException | SecurityException e) {
-                Log.w(TAG, "Falling back to virtual camera capabilities", e);
-                lenses = CameraLink.defaultVirtualCapabilities();
-            }
-            if (lenses.length() == 0) {
-                lenses = CameraLink.defaultVirtualCapabilities();
-            }
-            File inventory = new File(Kernel.home(c), "camera-capabilities.json");
-            android.util.AtomicFile file = new android.util.AtomicFile(inventory);
+    // A transient Camera2 failure leaves the installed ISP usable. Rebuild its profile
+    // with the last lens inventory so a microphone setting change still takes effect.
+    static ProcessBuilder cameraCommand(File fwprep, File root, File provider, File inventory,
+                                        org.json.JSONObject lenses, boolean microphone) throws IOException {
+        android.util.AtomicFile file = new android.util.AtomicFile(inventory);
+        if (lenses != null && lenses.length() != 0) {
             FileOutputStream out = file.startWrite();
             try {
                 out.write(lenses.toString().getBytes(StandardCharsets.UTF_8));
@@ -144,15 +132,50 @@ final class GuestFiles {
                 file.failWrite(out);
                 throw e;
             }
-            Process p = new ProcessBuilder(fwprep.getPath(), "camera", root.getPath(),
-                    new File(staging, "ISP.mediacapture").getPath(), inventory.getPath())
-                    .redirectErrorStream(true)
+        } else if (!new File(root, "System/Library/MediaCapture/ISP.mediacapture").isFile()
+                || !inventory.isFile()) {
+            return null;
+        }
+        ProcessBuilder camera = new ProcessBuilder(fwprep.getPath(), "camera", root.getPath(),
+                provider.getPath(), inventory.getPath());
+        if (microphone) camera.command().add("-microphone");
+        return camera;
+    }
+
+    private static void camera(Context c, File root) {
+        File staging = new File(Kernel.home(c), "camera-provider");
+        if (copy(c, "assets/camera/", staging) == 0) return;
+        File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
+        if (!fwprep.exists()) return;
+        org.json.JSONObject lenses = null;
+        try {
+            lenses = CameraLink.capabilities(c);
+        } catch (android.hardware.camera2.CameraAccessException | org.json.JSONException | SecurityException e) {
+            Log.w(TAG, "Cannot refresh camera inventory", e);
+        }
+        File inventory = new File(Kernel.home(c), "camera-capabilities.json");
+        boolean hasCached = new File(root, "System/Library/MediaCapture/ISP.mediacapture").isFile()
+                && inventory.isFile();
+        if ((lenses == null || lenses.length() == 0) && !hasCached) {
+            Log.w(TAG, "Falling back to virtual camera capabilities");
+            try {
+                lenses = CameraLink.defaultVirtualCapabilities();
+            } catch (org.json.JSONException e) {
+                Log.w(TAG, "Cannot build default virtual camera capabilities", e);
+                return;
+            }
+        }
+        try {
+            ProcessBuilder camera = cameraCommand(fwprep, root,
+                    new File(staging, "ISP.mediacapture"), inventory, lenses, MicLink.available(c));
+            if (camera == null) return;
+            Process p = camera.redirectErrorStream(true)
                     .redirectOutput(new File(Kernel.home(c), "fwprep-camera.log")).start();
             if (!BootWait.exited(p, 30)) {
                 p.destroyForcibly();
                 Log.w(TAG, "Camera preparation timed out");
             } else if (p.exitValue() != 0) Log.w(TAG, "Camera preparation failed (files/fwprep-camera.log)");
-        } catch (IOException | org.json.JSONException e) {
+        } catch (IOException e) {
             Log.w(TAG, "Cannot prepare camera", e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -274,6 +297,10 @@ final class GuestFiles {
         }
     }
 
+    static String islandFillArg(boolean isPhone, int cutoutStyle) {
+        return isPhone && cutoutStyle == ContainerSettings.CUTOUT_ISLAND ? "yes" : "no";
+    }
+
     private static void daemonJobs(Context c, File root, boolean packages) {
         if (!new File(root, "System/Library/xpc/launchd.plist").exists()
                 && !new File(root, "System/Library/xpc/launchd.plist.orig").exists()) return;
@@ -287,6 +314,10 @@ final class GuestFiles {
                     Arrays.asList(fwprep.getPath(), "job", "-root", root.getPath()));
             if (ContainerSettings.isLiteModeEnabled(c) && fwprepJobSupportsLite(fwprep)) {
                 cmd.add("-lite");
+            }
+            if (fwprepJobSupportsIslandFill(fwprep)) {
+                cmd.add("-island-fill");
+                cmd.add(islandFillArg(ContainerDevice.current(c).isPhone(), ContainerSettings.getCutoutStyle(c)));
             }
             if (packages) cmd.add("-packages");
             Process p = new ProcessBuilder(cmd)
@@ -304,11 +335,13 @@ final class GuestFiles {
 
     private static volatile String cachedFwprepKey;
     private static volatile boolean cachedFwprepLite;
+    private static volatile boolean cachedFwprepIslandFill;
 
-    private static synchronized boolean fwprepJobSupportsLite(File fwprep) {
+    private static synchronized void probeFwprepJob(File fwprep) {
         String key = fwprep.getPath() + ":" + fwprep.length() + ":" + fwprep.lastModified();
-        if (key.equals(cachedFwprepKey)) return cachedFwprepLite;
-        boolean supported = false;
+        if (key.equals(cachedFwprepKey)) return;
+        boolean lite = false;
+        boolean islandFill = false;
         try {
             Process p = new ProcessBuilder(fwprep.getPath(), "job", "-h")
                     .redirectErrorStream(true)
@@ -316,15 +349,26 @@ final class GuestFiles {
             byte[] out = readAll(p.getInputStream());
             if (!BootWait.exited(p, 5)) p.destroy();
             String help = new String(out, StandardCharsets.UTF_8);
-            supported = help.contains("  -lite");
+            lite = help.contains("  -lite");
+            islandFill = help.contains("  -island-fill");
         } catch (IOException ignored) {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
         cachedFwprepKey = key;
-        cachedFwprepLite = supported;
-        if (!supported) Log.w(TAG, "libfwprep.so job lacks -lite; skipping");
-        return supported;
+        cachedFwprepLite = lite;
+        cachedFwprepIslandFill = islandFill;
+        if (!lite) Log.w(TAG, "libfwprep.so job lacks -lite; skipping");
+    }
+
+    private static boolean fwprepJobSupportsLite(File fwprep) {
+        probeFwprepJob(fwprep);
+        return cachedFwprepLite;
+    }
+
+    private static boolean fwprepJobSupportsIslandFill(File fwprep) {
+        probeFwprepJob(fwprep);
+        return cachedFwprepIslandFill;
     }
 
     private static byte[] readApkAsset(Context c, String entryName) {

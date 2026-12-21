@@ -93,17 +93,7 @@ final class DisplayLink {
     }
 
     static synchronized void frameRate(PanelView view, float hz) {
-        frameRate(view, hz, false);
-    }
-
-    /** As above, or forces a fresh transaction when `force` is true (e.g. actual rate dropped). */
-    static synchronized void frameRate(PanelView view, float hz, boolean force) {
-        if (LOADED && view == owner) setFrameRate(hz, force);
-    }
-
-    /** Finger down on the panel: wake ADPF sessions before frame 1 begins. */
-    static void touchBoost(PanelView view) {
-        if (LOADED && view == owner) touchBoostNative();
+        if (LOADED && view == owner) setFrameRate(hz);
     }
 
     static synchronized void press(PanelView view, int guestHz) {
@@ -132,7 +122,7 @@ final class DisplayLink {
 
     private static native void setPacing(long periodNanos, long durationNanos, boolean drag);
     private static native void setSurface(Surface surface, SurfaceControl parent);
-    private static native void setFrameRate(float hz, boolean force);
+    private static native void setFrameRate(float hz);
     private static native void setAlpha(float alpha);
     private static native long frameCount();
     private static native long frameSizeNative();
@@ -143,7 +133,6 @@ final class DisplayLink {
     private static native void setCursorPos(
             int x, int y, int w, int h, int panelW, int panelH, boolean visible);
     private static native void setDisplayRefreshRate(int displayId, float modeHz, float liveHz, boolean capped);
-    private static native void touchBoostNative();
 
     private DisplayLink() { }
 }

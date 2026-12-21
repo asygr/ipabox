@@ -34,6 +34,8 @@ final class AudioLink {
     private static final int MAX_LAG_MS = 120;
     private static final int MAX_SYNC_MS = 250;
     private static final int DEFAULT_HAL_MS = 25;
+    /** Retry cadence for a denied/delayed focus request that got no callback. */
+    private static final long FOCUS_RETRY_MS = 1000;
 
     private final Context app;
     private final AudioManager audioManager;
@@ -44,6 +46,25 @@ final class AudioLink {
     private Thread thread;
     private volatile int latencyMs;
 
+    private static final class FocusClaim {
+        final AudioFocusRequest request;
+        final int generation;
+        boolean abandoned;  // guarded by the owning AudioLink
+        FocusClaim(AudioFocusRequest request, int generation) {
+            this.request = request;
+            this.generation = generation;
+        }
+    }
+    private FocusClaim focus;       // current burst's request, guarded by this
+    private int focusGeneration;    // monotonic, guarded by this
+    private volatile float focusGain = 0f;
+    private float appliedGain = -1f;
+    private boolean focusGranted;
+    private boolean focusPending;
+    private boolean focusLostForBurst;
+    private volatile boolean trackWantsFocus;
+    private long nextFocusRetryMs;
+
     private static AudioLink live;
     private File livePath;
     private int boot = Integer.MIN_VALUE;
@@ -51,6 +72,7 @@ final class AudioLink {
     AudioLink(Context context) {
         this.app = context.getApplicationContext();
         this.audioManager = (AudioManager) this.app.getSystemService(Context.AUDIO_SERVICE);
+        if (this.audioManager == null) focusGain = 1f;
     }
 
     /** The process-wide link for path, bound to the current boot's generation. */
@@ -158,6 +180,121 @@ final class AudioLink {
         if (t != null) t.interrupt();
     }
 
+    private void onFocusChange(int generation, int change) {
+        synchronized (this) {
+            FocusClaim claim = focus;
+            if (claim == null || claim.abandoned || claim.generation != generation) {
+                Log.i(TAG, "audio focus change=" + change + " ignored (retired generation=" + generation + ")");
+                return;
+            }
+            switch (change) {
+                case AudioManager.AUDIOFOCUS_GAIN:
+                    if (!running || !trackWantsFocus) {
+                        abandonFocus();
+                        break;
+                    }
+                    focusGranted = true;
+                    focusPending = false;
+                    focusLostForBurst = false;
+                    focusGain = 1f;
+                    break;
+                case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
+                    focusGain = focusGranted ? 0.25f : 0f;
+                    break;
+                case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
+                    focusGain = 0f;
+                    break;
+                case AudioManager.AUDIOFOCUS_LOSS:
+                    focusLostForBurst = true;
+                    releaseClaimLocked();
+                    break;
+            }
+            Log.i(TAG, "audio focus change=" + change + " gain=" + focusGain
+                    + " granted=" + focusGranted + " generation=" + generation);
+        }
+    }
+
+    private AudioFocusRequest buildFocusRequest(int generation) {
+        AudioAttributes attrs = new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build();
+        return new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(attrs)
+                .setOnAudioFocusChangeListener(change -> onFocusChange(generation, change))
+                .setWillPauseWhenDucked(true)
+                .setAcceptsDelayedFocusGain(true)
+                .build();
+    }
+
+    private void requestFocus() {
+        if (audioManager == null) return;
+        synchronized (this) {
+            if (!running || focus != null) return;
+            focusLostForBurst = false;
+            int generation = ++focusGeneration;
+            FocusClaim claim = new FocusClaim(buildFocusRequest(generation), generation);
+            focus = claim;
+            int r;
+            try {
+                r = audioManager.requestAudioFocus(claim.request);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "audio focus request failed", e);
+                r = AudioManager.AUDIOFOCUS_REQUEST_FAILED;
+            }
+            boolean granted = r == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+            boolean delayed = r == AudioManager.AUDIOFOCUS_REQUEST_DELAYED;
+            focusGranted = granted;
+            focusPending = delayed;
+            focusGain = granted ? 1f : 0f;
+            long retryAt = (!granted && !delayed)
+                    ? android.os.SystemClock.elapsedRealtime() + FOCUS_RETRY_MS : 0;
+            if (!granted && !delayed) {
+                releaseClaimLocked();
+                nextFocusRetryMs = retryAt;
+            } else {
+                nextFocusRetryMs = 0;
+            }
+            Log.i(TAG, "audio focus request=" + r + " granted=" + granted
+                    + " pending=" + delayed + " gain=" + focusGain + " generation=" + generation);
+            if ((granted || delayed) && !running) abandonFocus();
+        }
+    }
+
+    private void retryFocusIfNeeded() {
+        if (audioManager == null) return;
+        synchronized (this) {
+            if (!running || !trackWantsFocus || focus != null || focusLostForBurst) return;
+            if (nextFocusRetryMs == 0 || android.os.SystemClock.elapsedRealtime() < nextFocusRetryMs) return;
+        }
+        requestFocus();
+    }
+
+    private void releaseClaimLocked() {
+        FocusClaim claim = focus;
+        if (claim != null) {
+            claim.abandoned = true;
+            focus = null;
+            try {
+                audioManager.abandonAudioFocusRequest(claim.request);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "audio focus abandon failed", e);
+            }
+        }
+        focusGranted = false;
+        focusPending = false;
+        focusGain = 0f;
+        appliedGain = -1f;
+    }
+
+    private void abandonFocus() {
+        if (audioManager == null) return;
+        synchronized (this) {
+            releaseClaimLocked();
+            nextFocusRetryMs = 0;
+        }
+    }
+
     private static void raiseAudioPriority() {
         try {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO);
@@ -177,14 +314,8 @@ final class AudioLink {
         AudioAttributes attrs = new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build();
-        AudioFocusRequest focusReq = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(attrs)
-                .setAcceptsDelayedFocusGain(false)
-                .setOnAudioFocusChangeListener(change -> { })
-                .build();
         while (running) {
             AudioTrack track = null;
-            boolean hasFocus = false;
             try (HostSocket s = HostSocket.connect(path)) {
                 synchronized (this) {
                     if (!running) break;
@@ -216,8 +347,11 @@ final class AudioLink {
                     trackBuilder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY);
                 }
                 track = trackBuilder.build();
+                appliedGain = -1f;
                 int bufFrames = Math.max(1, track.getBufferSizeInFrames());
                 int target = Math.min(rate * TARGET_MS / 1000, Math.max(1, bufFrames / 2));
+                int holdChunkFrames = Math.min(target, Math.max(1, rate * AudioIdlePolicy.HOLD_CHUNK_MS / 1000));
+                int holdKeepFrames = Math.min(target, Math.max(holdChunkFrames, rate * AudioIdlePolicy.HOLD_KEEP_MS / 1000));
                 if (Build.VERSION.SDK_INT >= 31) track.setStartThresholdInFrames(target);
                 int maxLagBytes = Math.max(bufBytes, rate * MAX_LAG_MS / 1000 * frame);
                 int keepBytes = (target + rate * 15 / 1000) * frame;
@@ -228,13 +362,25 @@ final class AudioLink {
                 float level = 0;
                 long written = 0;
                 long played = 0;
+                long realEndFrame = 0;
                 int lastHead = 0;
                 int playing = rate;
                 boolean rateAdjustable = true;
                 boolean trackActive = false;
                 long drainDeadline = 0;
                 int halLatencyMs = DEFAULT_HAL_MS;
+                AudioIdlePolicy idlePolicy = new AudioIdlePolicy();
                 while (running) {
+                    if (trackActive) retryFocusIfNeeded();
+                    float gain = focusGain;
+                    if (gain != appliedGain) {
+                        try {
+                            track.setVolume(gain);
+                            appliedGain = gain;
+                        } catch (IllegalStateException e) {
+                            return;
+                        }
+                    }
                     if (trackActive && carry == 0) {
                         int avail = in.available();
                         int head = track.getPlaybackHeadPosition();
@@ -275,9 +421,13 @@ final class AudioLink {
                             long now = android.os.SystemClock.uptimeMillis();
                             if (drainDeadline == 0) drainDeadline = now + MAX_SYNC_MS;
                             int delta = track.getPlaybackHeadPosition() - lastHead;
-                            long remaining = written - played - Math.max(0, delta);
-                            if (remaining > 0 && now < drainDeadline) {
-                                int waitMs = Math.max(1, (int) Math.min(IDLE_MS, (remaining * 1000 + rate - 1) / rate));
+                            if (delta > 0) {
+                                played += delta;
+                                lastHead += delta;
+                            }
+                            long remainingReal = realEndFrame - played;
+                            if (AudioIdlePolicy.isRealAudioRemaining(realEndFrame, played) && now < drainDeadline) {
+                                int waitMs = Math.max(1, (int) Math.min(IDLE_MS, (remainingReal * 1000 + rate - 1) / rate));
                                 if (n < 0) {
                                     // EOF reads return immediately. Wait for the head instead.
                                     try {
@@ -290,27 +440,39 @@ final class AudioLink {
                                 }
                                 continue;
                             }
+                            boolean realAudioTimedOut = AudioIdlePolicy.isRealAudioRemaining(realEndFrame, played);
+                            latencyMs = 0;
+                            if (n == 0 && running && !realAudioTimedOut) {
+                                idlePolicy.beginHold(now);
+                                if (idlePolicy.shouldKeepHolding(now)) {
+                                    long aheadFrames = written - played;
+                                    int pad = AudioIdlePolicy.silencePadFrames(aheadFrames, holdKeepFrames);
+                                    if (pad > 0) {
+                                        writeFully(track, pcm, cushion, pad * frame);
+                                        written += pad;
+                                    }
+                                    s.setSoTimeout(idlePolicy.nextWaitMs(now, AudioIdlePolicy.HOLD_CHUNK_MS));
+                                    continue;
+                                }
+                            }
                             track.stop();
                             if (rateAdjustable && playing != rate) {
                                 track.setPlaybackRate(rate);
                                 playing = rate;
                             }
-                            if (hasFocus && audioManager != null) {
-                                audioManager.abandonAudioFocusRequest(focusReq);
-                                hasFocus = false;
-                            }
+                            idlePolicy.onStopped(now);
                             trackActive = false;
+                            drainDeadline = 0;
                             latencyMs = 0;
                             written = 0;
                             played = 0;
+                            realEndFrame = 0;
                             s.setSoTimeout(0);
+                            trackWantsFocus = false;
+                            abandonFocus();
                         }
                         if (n < 0) break;
                         continue;
-                    }
-                    if (drainDeadline != 0) {
-                        drainDeadline = 0;
-                        if (trackActive) s.setSoTimeout(IDLE_MS);
                     }
                     int total = carry + n;
                     int usable = total - (total % frame);
@@ -319,14 +481,27 @@ final class AudioLink {
                         carry = rem;
                         continue;
                     }
+                    long realNow = android.os.SystemClock.uptimeMillis();
+                    boolean wasHolding = idlePolicy.isHolding();
+                    idlePolicy.onRealAudio(realNow);
+                    if (drainDeadline != 0 || wasHolding) {
+                        drainDeadline = 0;
+                        if (trackActive) s.setSoTimeout(IDLE_MS);
+                    }
                     if (!trackActive) {
-                        if (!hasFocus && audioManager != null) {
-                            audioManager.requestAudioFocus(focusReq);
-                            hasFocus = true;
+                        trackWantsFocus = true;
+                        requestFocus();
+                        float startGain = focusGain;
+                        try {
+                            track.setVolume(startGain);
+                        } catch (IllegalStateException e) {
+                            return;
                         }
+                        appliedGain = startGain;
                         lastHead = track.getPlaybackHeadPosition();
                         written = 0;
                         played = 0;
+                        realEndFrame = 0;
                         int cw = writeFully(track, pcm, cushion, cushion.length);
                         written += cw / frame;
                         latencyMs = clampSyncMs(halLatencyMs + target * 1000 / rate);
@@ -334,6 +509,7 @@ final class AudioLink {
                         trackActive = true;
                         int w = writeFully(track, pcm, buf, usable);
                         written += w / frame;
+                        realEndFrame = written;
                         level = target;
                         latencyMs = clampSyncMs(halLatencyMs + (int) (written * 1000L / rate));
                         s.setSoTimeout(IDLE_MS);
@@ -366,6 +542,7 @@ final class AudioLink {
                         }
                         int w = writeFully(track, pcm, buf, usable);
                         written += w / frame;
+                        realEndFrame = written;
                         long queuedFrames = Math.max(0L, written - played);
                         int queuedMs = (int) (queuedFrames * 1000L / rate);
                         int measured = measureLatencyMs(track, ts, written, rate, queuedMs);
@@ -387,7 +564,8 @@ final class AudioLink {
                     socket = null;
                 }
                 if (track != null) track.release();
-                if (hasFocus && audioManager != null) audioManager.abandonAudioFocusRequest(focusReq);
+                trackWantsFocus = false;
+                abandonFocus();
             }
             try {
                 Thread.sleep(android.os.SystemClock.uptimeMillis() - startedAt < 10_000L ? 100L : 500L);

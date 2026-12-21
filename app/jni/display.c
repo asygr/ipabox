@@ -26,7 +26,6 @@
 #include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
-#include <stdbool.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -138,28 +137,16 @@ static int32_t transform_for_quarter_turns(int q) {
   }
 }
 
-// Android ADPF (API 33+ / 35+ / 36+): resolved dynamically so this library still loads on Android 10+.
+// Android ADPF (API 33+ / 35+): resolved dynamically so this library still loads on Android 10+.
 typedef struct APerformanceHintManager APerformanceHintManager;
 typedef struct APerformanceHintSession APerformanceHintSession;
-typedef struct AWorkDuration AWorkDuration;
 static APerformanceHintManager* (*g_hint_mgr)(void);
 static APerformanceHintSession* (*g_hint_create)(APerformanceHintManager*, const int32_t*, size_t, int64_t);
 static int (*g_hint_update_target)(APerformanceHintSession*, int64_t);
 static int (*g_hint_report_work)(APerformanceHintSession*, int64_t);
-static int (*g_hint_report_work2)(APerformanceHintSession*, AWorkDuration*);
-static int (*g_hint_prefer_power_eff)(APerformanceHintSession*, bool);
-static AWorkDuration* (*g_work_duration_create)(void);
-static void (*g_work_duration_set_start)(AWorkDuration*, int64_t);
-static void (*g_work_duration_set_total)(AWorkDuration*, int64_t);
-static void (*g_work_duration_set_cpu)(AWorkDuration*, int64_t);
-static void (*g_work_duration_set_gpu)(AWorkDuration*, int64_t);
-static int (*g_hint_notify_workload)(APerformanceHintSession*, bool, bool, const char*);
-static pthread_mutex_t g_hint_lock = PTHREAD_MUTEX_INITIALIZER;
 static APerformanceHintSession* g_hint_session;
-static AWorkDuration* g_work_duration;
-static _Atomic int64_t g_last_touch_boost_ns;
 static int64_t g_hint_target_ns = 8333333LL;  // 120 Hz default until iOS reports its rate (g_lock)
-static int64_t g_hint_applied_ns;             // the target the session was told (g_hint_lock)
+static int64_t g_hint_applied_ns;             // the target the session was told (listener thread)
 static _Atomic float g_display_rate;          // live presented display refresh rate in Hz (0: unset)
 
 static int64_t mono_ns(void) {
@@ -179,21 +166,6 @@ static void hint_init_for_tid(int32_t tid) {
         dlsym(RTLD_DEFAULT, "APerformanceHint_updateTargetWorkDuration");
     g_hint_report_work = (int (*)(APerformanceHintSession*, int64_t))
         dlsym(RTLD_DEFAULT, "APerformanceHint_reportActualWorkDuration");
-    g_hint_report_work2 = (int (*)(APerformanceHintSession*, AWorkDuration*))
-        dlsym(RTLD_DEFAULT, "APerformanceHint_reportActualWorkDuration2");
-    g_hint_prefer_power_eff = (int (*)(APerformanceHintSession*, bool))
-        dlsym(RTLD_DEFAULT, "APerformanceHint_setPreferPowerEfficiency");
-    g_work_duration_create = (AWorkDuration* (*)(void))dlsym(RTLD_DEFAULT, "AWorkDuration_create");
-    g_work_duration_set_start = (void (*)(AWorkDuration*, int64_t))
-        dlsym(RTLD_DEFAULT, "AWorkDuration_setWorkPeriodStartTimestampNanos");
-    g_work_duration_set_total = (void (*)(AWorkDuration*, int64_t))
-        dlsym(RTLD_DEFAULT, "AWorkDuration_setActualTotalDurationNanos");
-    g_work_duration_set_cpu = (void (*)(AWorkDuration*, int64_t))
-        dlsym(RTLD_DEFAULT, "AWorkDuration_setActualCpuDurationNanos");
-    g_work_duration_set_gpu = (void (*)(AWorkDuration*, int64_t))
-        dlsym(RTLD_DEFAULT, "AWorkDuration_setActualGpuDurationNanos");
-    g_hint_notify_workload = (int (*)(APerformanceHintSession*, bool, bool, const char*))
-        dlsym(RTLD_DEFAULT, "APerformanceHint_notifyWorkloadIncrease");
   }
   if (!g_hint_mgr || !g_hint_create || g_hint_session) return;
   APerformanceHintManager* mgr = g_hint_mgr();
@@ -202,26 +174,16 @@ static void hint_init_for_tid(int32_t tid) {
   g_hint_target_ns = target;
   int64_t initial = display_clamp_period_ns(
       target, display_refresh_period_ns(atomic_load_explicit(&g_display_rate, memory_order_relaxed)));
-  pthread_mutex_lock(&g_hint_lock);
-  if (!g_hint_session) {
-    g_hint_session = g_hint_create(mgr, &tid, 1, initial);
-    if (g_hint_session) {
-      g_hint_applied_ns = initial;
-      if (g_hint_prefer_power_eff) g_hint_prefer_power_eff(g_hint_session, false);
-      if (!g_work_duration && g_hint_report_work2 && g_work_duration_create &&
-          g_work_duration_set_start && g_work_duration_set_total &&
-          g_work_duration_set_cpu && g_work_duration_set_gpu) {
-        g_work_duration = g_work_duration_create();
-      }
-      LOGI("display link: ADPF hint session active (target %lld ns)", (long long)initial);
-    } else {
-      // A rate of -1: the power HAL has no hint sessions, for this process or any other.
-      int64_t (*rate)(APerformanceHintManager*) = (int64_t (*)(APerformanceHintManager*))
-          dlsym(RTLD_DEFAULT, "APerformanceHint_getPreferredUpdateRateNanos");
-      LOGI("display link: ADPF hint session refused (preferred rate %lld ns)", rate ? (long long)rate(mgr) : 0LL);
-    }
+  g_hint_session = g_hint_create(mgr, &tid, 1, initial);
+  if (g_hint_session) {
+    g_hint_applied_ns = initial;
+    LOGI("display link: ADPF hint session active (target %lld ns)", (long long)initial);
+  } else {
+    // A rate of -1: the power HAL has no hint sessions, for this process or any other.
+    int64_t (*rate)(APerformanceHintManager*) = (int64_t (*)(APerformanceHintManager*))
+        dlsym(RTLD_DEFAULT, "APerformanceHint_getPreferredUpdateRateNanos");
+    LOGI("display link: ADPF hint session refused (preferred rate %lld ns)", rate ? (long long)rate(mgr) : 0LL);
   }
-  pthread_mutex_unlock(&g_hint_lock);
 }
 
 // The layer's frame rate goes with the next transaction where it changed (g_lock held).
@@ -937,6 +899,37 @@ static void attach_cursor_image(void) {
   ASurfaceTransaction_delete(t);
 }
 
+// setGeometry can move a negative destination origin to (0, 0), leaving the
+// picture offset from the panel's touches. Clip those edges ourselves. The
+// source is in buffer coordinates, before the rotation.
+static int clipped_pixels(int origin, int end, int pixels) {
+  if (origin >= 0) return 0;
+  int64_t span = (int64_t)end - origin;
+  int64_t cut = (-(int64_t)origin * pixels + span / 2) / span;
+  return cut < pixels ? (int)cut : pixels - 1;
+}
+
+static void clip_panel(struct Look* look) {
+  ARect* d = &look->dest;
+  if (d->left >= 0 && d->top >= 0) return;
+  if (d->right <= 0 || d->bottom <= 0) {
+    look->placed = look->visible = 0;
+    return;
+  }
+  ARect* s = &look->source;
+  int swap = look->transform & ANATIVEWINDOW_TRANSFORM_ROTATE_90;
+  int x = clipped_pixels(d->left, d->right, swap ? s->bottom : s->right);
+  int y = clipped_pixels(d->top, d->bottom, swap ? s->right : s->bottom);
+  switch (look->transform) {
+    case ANATIVEWINDOW_TRANSFORM_ROTATE_90:  s->bottom -= x; s->left += y; break;
+    case ANATIVEWINDOW_TRANSFORM_ROTATE_180: s->right -= x; s->bottom -= y; break;
+    case ANATIVEWINDOW_TRANSFORM_ROTATE_270: s->top += x; s->right -= y; break;
+    default: s->left += x; s->top += y; break;
+  }
+  if (d->left < 0) d->left = 0;
+  if (d->top < 0) d->top = 0;
+}
+
 // The layer's place and look and the cursor's as they should be now (g_lock held, g_layer
 // there): `look` cleared, then filled, so two of them compare as bytes.
 static void look_now(struct Look* look) {
@@ -949,6 +942,7 @@ static void look_now(struct Look* look) {
     look->source = (ARect){0, 0, (int32_t)g_frame_width, (int32_t)g_frame_height};
     look->dest = (ARect){g_left, g_top, g_left + g_width, g_top + g_height};
     look->transform = g_transform;
+    clip_panel(look);
   }
   if (g_cursor_control) cursor_look(&look->cursor);
 }
@@ -1196,9 +1190,6 @@ static void serve(int fd) {
       int resized = 0;
       const int had_frame = b && g_layer;
       if (had_frame) ++g_frames;
-      int64_t want = display_clamp_period_ns(
-          g_hint_target_ns,
-          display_refresh_period_ns(atomic_load_explicit(&g_display_rate, memory_order_relaxed)));
       if (had_frame && !skip) {
         apply(b->buffer, b->width, b->height, fence, p.c, p.d, not_before_ns);
         resized = g_size_changed;
@@ -1209,6 +1200,15 @@ static void serve(int fd) {
         pthread_mutex_unlock(&g_lock);
         release_frame(generation, p.c, fence, (p.d & kDisplayReleaseFences) != 0);
       }
+      // ADPF, every call of it made here on the listener: it created the session, it retargets
+      // the panel's rate, and it reports the work this frame took (the copy's apply, or the
+      // release handed off).
+      int64_t want;
+      pthread_mutex_lock(&g_lock);
+      want = display_clamp_period_ns(
+          g_hint_target_ns,
+          display_refresh_period_ns(atomic_load_explicit(&g_display_rate, memory_order_relaxed)));
+      pthread_mutex_unlock(&g_lock);
       // Record active frame flow and retry any EAGAIN-deferred kDisplayRefresh once the socket drains.
       pthread_mutex_lock(&g_client_lock);
       if (had_frame) {
@@ -1217,25 +1217,13 @@ static void serve(int fd) {
       }
       send_display_refresh_locked();
       pthread_mutex_unlock(&g_client_lock);
-      pthread_mutex_lock(&g_hint_lock);
       if (g_hint_session && want != g_hint_applied_ns && g_hint_update_target &&
           g_hint_update_target(g_hint_session, want) == 0)
         g_hint_applied_ns = want;
-      if (g_hint_session) {
+      if (g_hint_session && g_hint_report_work) {
         int64_t dt = mono_ns() - t0;
-        if (dt > 0) {
-          int reported = 0;
-          if (g_hint_report_work2 && g_work_duration) {
-            g_work_duration_set_start(g_work_duration, t0 > 0 ? t0 : 1);
-            g_work_duration_set_total(g_work_duration, dt);
-            g_work_duration_set_cpu(g_work_duration, dt);
-            g_work_duration_set_gpu(g_work_duration, 0);
-            reported = g_hint_report_work2(g_hint_session, g_work_duration) == 0;
-          }
-          if (!reported && g_hint_report_work) g_hint_report_work(g_hint_session, dt);
-        }
+        if (dt > 0) g_hint_report_work(g_hint_session, dt);
       }
-      pthread_mutex_unlock(&g_hint_lock);
       if (resized) tell_java(g_on_frame_size);
     } else {
       if (fence >= 0) close(fence);
@@ -1519,8 +1507,7 @@ JNIEXPORT void JNICALL Java_dev_ipabox_app_DisplayLink_setPacing(JNIEnv* env, jc
 }
 
 // How many pictures a second the host sends at most.
-JNIEXPORT void JNICALL Java_dev_ipabox_app_DisplayLink_setFrameRate(JNIEnv* env, jclass cls, jfloat hz,
-                                                                      jboolean force) {
+JNIEXPORT void JNICALL Java_dev_ipabox_app_DisplayLink_setFrameRate(JNIEnv* env, jclass cls, jfloat hz) {
   (void)env;
   (void)cls;
   pthread_mutex_lock(&g_lock);
@@ -1528,7 +1515,6 @@ JNIEXPORT void JNICALL Java_dev_ipabox_app_DisplayLink_setFrameRate(JNIEnv* env,
   // Only recorded here: the listener applies a changed target before the next frame it
   // reports (g_hint_applied_ns), so the session's calls stay on that one thread.
   if (hz > 10.0f) g_hint_target_ns = (int64_t)(1000000000.0 / hz);
-  if (force) g_rate_set = -1.0f;
   float target = (g_rate_active && g_shown) ? g_rate : 0.0f;
   if (g_layer && target != g_rate_set) {
     ASurfaceTransaction* t = ASurfaceTransaction_create();
@@ -1734,46 +1720,6 @@ JNIEXPORT void JNICALL Java_dev_ipabox_app_DisplayLink_setDisplayRefreshRate(
   if (display_refresh_period_ns(hz) > 0) {
     atomic_store_explicit(&g_display_rate, hz, memory_order_relaxed);
     send_display_refresh_locked();
-  }
-  pthread_mutex_unlock(&g_client_lock);
-}
-
-JNIEXPORT void JNICALL Java_dev_ipabox_app_DisplayLink_touchBoostNative(JNIEnv* env, jclass cls) {
-  (void)env;
-  (void)cls;
-  const int64_t now = mono_ns();
-  int64_t prev = atomic_load_explicit(&g_last_touch_boost_ns, memory_order_relaxed);
-  if (prev > 0 && now - prev < 80000000LL) return;
-  if (!atomic_compare_exchange_strong_explicit(&g_last_touch_boost_ns, &prev, now,
-                                               memory_order_acq_rel, memory_order_relaxed)) {
-    return;
-  }
-  // Best-effort non-blocking hint on the UI thread: never stall ACTION_DOWN on a slow Binder call.
-  if (pthread_mutex_trylock(&g_hint_lock) == 0) {
-    if (g_hint_session) {
-      if (g_hint_notify_workload) {
-        g_hint_notify_workload(g_hint_session, true, true, "idroid-touch");
-      } else {
-        int64_t boost_ns = (g_hint_applied_ns > 0 ? g_hint_applied_ns : 8333333LL) * 2;
-        int reported = 0;
-        if (g_hint_report_work2 && g_work_duration) {
-          g_work_duration_set_start(g_work_duration, now > boost_ns ? now - boost_ns : 1);
-          g_work_duration_set_total(g_work_duration, boost_ns);
-          g_work_duration_set_cpu(g_work_duration, boost_ns);
-          g_work_duration_set_gpu(g_work_duration, 0);
-          reported = g_hint_report_work2(g_hint_session, g_work_duration) == 0;
-        }
-        if (!reported && g_hint_report_work) g_hint_report_work(g_hint_session, boost_ns);
-      }
-    }
-    pthread_mutex_unlock(&g_hint_lock);
-  }
-  pthread_mutex_lock(&g_client_lock);
-  if (g_client >= 0) {
-    struct DisplayPacket p = {kDisplayTouchBoost, 0, 0, 0, 0};
-    ssize_t sent;
-    do sent = send(g_client, &p, sizeof p, MSG_NOSIGNAL | MSG_DONTWAIT);
-    while (sent < 0 && errno == EINTR);
   }
   pthread_mutex_unlock(&g_client_lock);
 }

@@ -88,6 +88,7 @@ import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -285,11 +286,7 @@ internal fun SettingsScreen(
     var showDeviceModelDialog by remember { mutableStateOf(false) }
     var customSerial by remember { mutableStateOf(Kernel.serial(appContext)) }
     var defaultSerial by remember { mutableStateOf(Kernel.defaultSerial(appContext)) }
-    var deviceIdentity by remember { mutableStateOf(Kernel.deviceIdentity(appContext)) }
-    var hasIdentityArea by remember { mutableStateOf(Kernel.hasDeviceIdentityArea(appContext)) }
-    var hasIdentityFile by remember { mutableStateOf(Kernel.hasDeviceIdentityFile(appContext)) }
     var showSerialDialog by remember { mutableStateOf(false) }
-    var showDeviceIdentityDialog by remember { mutableStateOf(false) }
     var disableBackdrop by remember { mutableStateOf(ContainerSettings.isDisableBackdropCompute(context)) }
     var hwVideoDecode by remember { mutableStateOf(ContainerSettings.isHwVideoDecodeEnabled(context)) }
     var cameraEnabled by remember { mutableStateOf(ContainerSettings.isCameraEnabled(context)) }
@@ -311,6 +308,18 @@ internal fun SettingsScreen(
     var displayScale by remember { mutableStateOf(ContainerSettings.getDisplayScale(context)) }
     var cutoutStyle by remember { mutableIntStateOf(ContainerSettings.getCutoutStyle(context)) }
     var pixelPerfect by remember { mutableStateOf(ContainerSettings.isPixelPerfectEnabled(context)) }
+    var performanceOverlay by remember { mutableStateOf(PerformanceOverlay.enabled(context)) }
+    var pipEnabled by remember { mutableStateOf(ContainerSettings.isPipEnabled(context)) }
+    var pinScreen by remember { mutableStateOf(ContainerSettings.isPinScreenEnabled(context)) }
+    var keepNavBar by remember { mutableStateOf(ContainerSettings.isKeepNavBarEnabled(context)) }
+    var bottomRoom by remember { mutableStateOf(ContainerSettings.isBottomRoomEnabled(context)) }
+    var rightEdgeHome by remember { mutableStateOf(ContainerSettings.isRightEdgeHomeEnabled(context)) }
+    var followSystemBrightness by remember { mutableStateOf(WindowBrightness.followsSystem(context)) }
+    var customBrightness by remember { mutableIntStateOf(WindowBrightness.getCustomBrightness(context)) }
+    var guestBrightness by remember { mutableStateOf(WindowBrightness.isGuestBrightnessEnabled(context)) }
+    var cameraPreferWide by remember { mutableStateOf(ContainerSettings.isCameraPreferWideEnabled(context)) }
+    var downloadConnections by remember { mutableIntStateOf(ContainerSettings.getDownloadConnections(context)) }
+    var realLocationEnabled by remember { mutableStateOf(ContainerSettings.isRealLocationEnabled(context)) }
     var showShutdownConfirm by remember { mutableStateOf(false) }
     var shuttingDown by remember { mutableStateOf(false) }
     var restartingContainer by remember { mutableStateOf(false) }
@@ -1284,6 +1293,127 @@ internal fun SettingsScreen(
                                     ContainerSettings.setPixelPerfectEnabled(context, it)
                                 },
                             )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.settings_performance),
+                                detail = stringResource(R.string.settings_performance_detail),
+                                checked = performanceOverlay,
+                                onCheckedChange = {
+                                    performanceOverlay = it
+                                    PerformanceOverlay.setEnabled(context, it)
+                                },
+                            )
+                        }
+
+                        if (activeDevice.isPhone()) {
+                            SettingsSectionLabel(stringResource(R.string.settings_nav_group))
+                            SettingsGroupCard {
+                                var hasPrevNav = false
+                                if (ContainerActivity.hasPip(context)) {
+                                    SettingsSwitchRow(
+                                        title = stringResource(R.string.settings_pip),
+                                        detail = stringResource(R.string.settings_pip_detail),
+                                        checked = pipEnabled,
+                                        onCheckedChange = {
+                                            pipEnabled = it
+                                            ContainerSettings.setPipEnabled(context, it)
+                                        },
+                                    )
+                                    hasPrevNav = true
+                                }
+                                if (hasPrevNav) HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                SettingsSwitchRow(
+                                    title = stringResource(R.string.settings_pin_screen),
+                                    detail = stringResource(R.string.settings_pin_screen_detail),
+                                    checked = pinScreen,
+                                    onCheckedChange = {
+                                        pinScreen = it
+                                        ContainerSettings.setPinScreenEnabled(context, it)
+                                    },
+                                )
+                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                SettingsSwitchRow(
+                                    title = stringResource(R.string.settings_right_edge_home),
+                                    detail = stringResource(R.string.settings_right_edge_home_detail),
+                                    checked = rightEdgeHome,
+                                    onCheckedChange = {
+                                        rightEdgeHome = it
+                                        ContainerSettings.setRightEdgeHomeEnabled(context, it)
+                                    },
+                                )
+                                if (Build.VERSION.SDK_INT >= 30) {
+                                    HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                    SettingsSwitchRow(
+                                        title = stringResource(R.string.settings_nav_bar),
+                                        detail = stringResource(R.string.settings_nav_bar_detail),
+                                        checked = keepNavBar,
+                                        onCheckedChange = {
+                                            keepNavBar = it
+                                            ContainerSettings.setKeepNavBarEnabled(context, it)
+                                        },
+                                    )
+                                    if (!keepNavBar) {
+                                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                        SettingsSwitchRow(
+                                            title = stringResource(R.string.settings_bottom_room),
+                                            detail = stringResource(R.string.settings_bottom_room_detail),
+                                            checked = bottomRoom,
+                                            onCheckedChange = {
+                                                bottomRoom = it
+                                                ContainerSettings.setBottomRoomEnabled(context, it)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        SettingsSectionLabel(stringResource(R.string.settings_brightness_group))
+                        SettingsGroupCard {
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.panel_brightness_follow),
+                                detail = stringResource(R.string.panel_brightness_follow_detail),
+                                checked = followSystemBrightness,
+                                onCheckedChange = {
+                                    followSystemBrightness = it
+                                    WindowBrightness.setFollowSystem(context, it)
+                                },
+                            )
+                            if (!followSystemBrightness) {
+                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.panel_brightness_custom, customBrightness),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    Slider(
+                                        value = customBrightness.toFloat(),
+                                        onValueChange = { v ->
+                                            val pct = v.toInt().coerceIn(5, 100)
+                                            customBrightness = pct
+                                            WindowBrightness.setCustomBrightness(context, pct)
+                                        },
+                                        valueRange = 5f..100f,
+                                    )
+                                }
+                            }
+                            if (activeDevice.isPhone()) {
+                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                SettingsSwitchRow(
+                                    title = stringResource(R.string.panel_guest),
+                                    detail = stringResource(R.string.panel_guest_detail),
+                                    checked = guestBrightness,
+                                    onCheckedChange = {
+                                        guestBrightness = it
+                                        WindowBrightness.setGuestBrightnessEnabled(context, it)
+                                    },
+                                )
+                            }
                         }
                     }
 
@@ -1349,6 +1479,43 @@ internal fun SettingsScreen(
                                     markRestartNeeded()
                                 },
                             )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            val connOptions = listOf(2, 4, 6, 8)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_download_connections),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_download_connections_detail),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                    connOptions.forEachIndexed { index, count ->
+                                        SegmentedButton(
+                                            selected = downloadConnections == count,
+                                            onClick = {
+                                                if (downloadConnections != count) {
+                                                    downloadConnections = count
+                                                    ContainerSettings.setDownloadConnections(context, count)
+                                                }
+                                            },
+                                            shape = SegmentedButtonDefaults.itemShape(
+                                                index = index,
+                                                count = connOptions.size,
+                                            ),
+                                        ) {
+                                            Text(text = count.toString(), maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         SettingsSectionLabel(stringResource(R.string.settings_container_permissions_group))
@@ -1564,14 +1731,6 @@ internal fun SettingsScreen(
                                 detail = customSerial ?: stringResource(R.string.settings_serial_default, defaultSerial),
                                 onClick = { showSerialDialog = true },
                             )
-                            if (activeDevice.isInstalled(appContext) && hasIdentityArea) {
-                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                                SettingsClickRow(
-                                    title = stringResource(R.string.settings_identity),
-                                    detail = deviceIdentity?.uuid ?: stringResource(R.string.settings_identity_pending),
-                                    onClick = { showDeviceIdentityDialog = true },
-                                )
-                            }
                             HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
                             SettingsSwitchRow(
                                 title = stringResource(R.string.settings_backdrop_disable),
@@ -1624,6 +1783,21 @@ internal fun SettingsScreen(
                                     detail = stringResource(R.string.settings_camera_source_detail, modeSummary),
                                     onClick = { showCameraConfigDialog = true },
                                 )
+                                if (activeDevice.isPhone()
+                                    && cameraMode != VirtualCameraConfig.MODE_VIRTUAL_IMAGE
+                                    && cameraMode != VirtualCameraConfig.MODE_VIRTUAL_VIDEO
+                                ) {
+                                    HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                    SettingsSwitchRow(
+                                        title = stringResource(R.string.camera_wide),
+                                        detail = stringResource(R.string.camera_wide_detail),
+                                        checked = cameraPreferWide,
+                                        onCheckedChange = {
+                                            cameraPreferWide = it
+                                            ContainerSettings.setCameraPreferWideEnabled(context, it)
+                                        },
+                                    )
+                                }
                             }
                             HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
                             SettingsSwitchRow(
@@ -1682,6 +1856,23 @@ internal fun SettingsScreen(
                                             AudioLink.stopLive()
                                         }
                                     }
+                                },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.settings_real_location),
+                                detail = stringResource(
+                                    when {
+                                        !realLocationEnabled -> R.string.settings_real_location_off
+                                        !LocationLink.granted(context) -> R.string.settings_real_location_no_perm
+                                        else -> R.string.settings_real_location_on
+                                    },
+                                ),
+                                checked = realLocationEnabled,
+                                onCheckedChange = { enabled ->
+                                    realLocationEnabled = enabled
+                                    ContainerSettings.setRealLocationEnabled(context, enabled)
+                                    LocationLink.refresh(appContext)
                                 },
                             )
                         }
@@ -2408,9 +2599,6 @@ internal fun SettingsScreen(
                         deviceModel = nextModel
                         customSerial = Kernel.serial(appContext)
                         defaultSerial = Kernel.defaultSerial(appContext)
-                        deviceIdentity = Kernel.deviceIdentity(appContext)
-                        hasIdentityArea = Kernel.hasDeviceIdentityArea(appContext)
-                        hasIdentityFile = Kernel.hasDeviceIdentityFile(appContext)
                         storageStats = null
                         pendingRestart = false
                         onSettingsChanged()
@@ -2457,9 +2645,6 @@ internal fun SettingsScreen(
                     Kernel.setSerial(appContext, next)
                     customSerial = Kernel.serial(appContext)
                     defaultSerial = Kernel.defaultSerial(appContext)
-                    deviceIdentity = Kernel.deviceIdentity(appContext)
-                    hasIdentityArea = Kernel.hasDeviceIdentityArea(appContext)
-                    hasIdentityFile = Kernel.hasDeviceIdentityFile(appContext)
                     markRestartNeeded()
                     Toast.makeText(
                         context,
@@ -2478,43 +2663,6 @@ internal fun SettingsScreen(
                 }
             },
             onDismiss = { showSerialDialog = false },
-        )
-    }
-
-    if (showDeviceIdentityDialog) {
-        DeviceIdentityDialog(
-            systemName = activeDevice.system,
-            info = deviceIdentity,
-            customSerial = customSerial,
-            canReset = deviceIdentity != null || hasIdentityFile || customSerial != null,
-            onRegenerate = {
-                if (DownloadService.running() || DownloadService.installing()) {
-                    Toast.makeText(context, R.string.settings_identity_busy, Toast.LENGTH_LONG).show()
-                } else {
-                    try {
-                        Kernel.resetDeviceIdentity(appContext)
-                        customSerial = Kernel.serial(appContext)
-                        defaultSerial = Kernel.defaultSerial(appContext)
-                        deviceIdentity = Kernel.deviceIdentity(appContext)
-                        hasIdentityArea = Kernel.hasDeviceIdentityArea(appContext)
-                        hasIdentityFile = Kernel.hasDeviceIdentityFile(appContext)
-                        markRestartNeeded()
-                        Toast.makeText(
-                            context,
-                            context.getString(R.string.settings_identity_saved, activeDevice.system),
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                        showDeviceIdentityDialog = false
-                    } catch (e: IOException) {
-                        Toast.makeText(
-                            context,
-                            context.getString(R.string.settings_identity_failed, e.message ?: "error"),
-                            Toast.LENGTH_LONG,
-                        ).show()
-                    }
-                }
-            },
-            onDismiss = { showDeviceIdentityDialog = false },
         )
     }
 
@@ -2994,106 +3142,6 @@ private fun SerialNumberDialog(
             }
         },
     )
-}
-
-@Composable
-private fun DeviceIdentityDialog(
-    systemName: String,
-    info: DeviceIdentity.Info?,
-    customSerial: String?,
-    canReset: Boolean,
-    onRegenerate: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.settings_identity)) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.settings_identity_detail, systemName),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (info != null) {
-                            val serialValue = if (customSerial != null) {
-                                stringResource(R.string.settings_identity_field_serial_custom, customSerial)
-                            } else {
-                                info.serial
-                            }
-                            IdentityFieldRow(stringResource(R.string.settings_identity_field_serial), serialValue)
-                            IdentityFieldRow(stringResource(R.string.settings_identity_field_mlb), info.mlb)
-                            IdentityFieldRow(stringResource(R.string.settings_identity_field_uuid), info.uuid)
-                            IdentityFieldRow(stringResource(R.string.settings_identity_field_ecid), info.ecid)
-                            IdentityFieldRow(stringResource(R.string.settings_identity_field_mac), info.macWifi)
-                        } else {
-                            Text(
-                                text = stringResource(R.string.settings_identity_pending),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            if (customSerial != null) {
-                                IdentityFieldRow(
-                                    stringResource(R.string.settings_identity_field_serial),
-                                    stringResource(R.string.settings_identity_field_serial_custom, customSerial),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            if (canReset) {
-                TextButton(
-                    onClick = onRegenerate,
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                ) {
-                    Text(stringResource(R.string.settings_identity_regenerate))
-                }
-            } else {
-                TextButton(onClick = onDismiss) {
-                    Text(stringResource(android.R.string.ok))
-                }
-            }
-        },
-        dismissButton = if (canReset) {
-            {
-                TextButton(onClick = onDismiss) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-            }
-        } else null,
-    )
-}
-
-@Composable
-private fun IdentityFieldRow(label: String, value: String) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        SelectionContainer {
-            Text(
-                text = value,
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-            )
-        }
-    }
 }
 
 private fun turnipModeLabelRes(mode: Int): Int {

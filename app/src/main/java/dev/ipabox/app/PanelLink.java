@@ -44,6 +44,7 @@ final class PanelLink {
         /** A frame: width * height RGBA pixels, valid until return. True if the bitmap path used it. */
         boolean onFrame(int width, int height, ByteBuffer pixels);
         void onPower(PanelLink source, boolean on, int hz);
+        default void onBrightness(PanelLink source, int percent) { }
         void onConnection(PanelLink source, boolean connected);
     }
 
@@ -135,9 +136,16 @@ final class PanelLink {
     }
 
     void resyncOrientation() {
-        MotionSensors ms;
-        synchronized (this) { ms = sensors; }
-        if (ms != null) ms.resyncOrientation();
+        resyncOrientation(null);
+    }
+
+    void resyncOrientation(Runnable afterDispatch) {
+        MotionSensors ms = sensors;
+        if (ms != null) {
+            ms.resyncOrientation(afterDispatch);
+        } else if (afterDispatch != null) {
+            afterDispatch.run();
+        }
     }
 
     void touch(long nanos, int finger, int phase, float x, float y) {
@@ -338,13 +346,23 @@ final class PanelLink {
                 listener.onConnection(this, true);
                 notified = true;
                 DataInputStream in = new DataInputStream(s.getInputStream());
+                int power = -1, rate = -1, percent = -1;
                 while (running) {
                     in.readFully(header);
                     if (!running) return;
                     ByteBuffer h = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
-                    int magic = h.getInt(), a = h.getInt(), b = h.getInt();
+                    int magic = h.getInt(), a = h.getInt(), b = h.getInt(), c = h.getInt();
                     if (magic == POWER) {
-                        listener.onPower(this, a != 0, b);
+                        if (a != power || b != rate) {
+                            power = a;
+                            rate = b;
+                            listener.onPower(this, a != 0, b);
+                        }
+                        int level = c > 0 && c <= 65537 ? ((c - 1) * 100 + 32768) / 65536 : -1;
+                        if (level != percent) {
+                            percent = level;
+                            listener.onBrightness(this, level);
+                        }
                     } else if (magic == SENSOR_RATE) {
                         MotionSensors ms = sensors;
                         if (ms != null) ms.rate(a, b);

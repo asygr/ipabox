@@ -62,6 +62,7 @@
     <string name="status_first_boot_detail">Building app registry. This takes about a minute once; later starts are faster.</string>
     <string name="status_failed">Container runtime did not start</string>
     <string name="status_failed_detail">Check files/ikernel.log</string>
+    <string name="status_failed_phantom">Likely stopped by Android\'s 32 child-process limit. Lift it in Developer options or with ADB.</string>
 
     <!-- The first-run guide (SetupActivity). -->
     <string name="setup_step">Step %1$d of %2$d</string>
@@ -502,7 +503,7 @@
     <string name="settings_storage_manage_group">Maintenance &amp; Reset</string>
     <string name="settings_container_permissions_group">System Permissions</string>
     <string name="settings_lite_mode">Lite Container Mode</string>
-    <string name="settings_lite_mode_detail">Optional: prune unneeded background daemons to reduce processes and RAM (restart container to apply)</string>
+    <string name="settings_lite_mode_detail">Optional: prune extra background/stock daemons and enable Reduce Transparency to cut RAM and GPU blur overhead (restart container to apply)</string>
     <string name="settings_fast_switch">Fast app switching</string>
     <string name="settings_fast_switch_detail">Enable iOS Reduce Motion and shorten transition settle waits for snappier app switching (reduce-motion change applies on next container boot)</string>
     <string name="app_prefs_title">App display &amp; controls</string>
@@ -805,23 +806,40 @@
     <string name="settings_serial_restart_detail">The new serial number takes effect on the next boot. Restarting %1$s powers off the running session.</string>
     <string name="settings_serial_restart_now">Restart</string>
 
-    <string name="settings_identity">Device identity</string>
-    <string name="settings_identity_pending">New identity pending (next boot)</string>
-    <string name="settings_identity_help">Each installation uses its own serial number, MLB, platform UUID, ECID, and MAC addresses stored in its Data volume. Regenerating creates fresh identifiers on the next boot without removing your files, apps, or Keychain.</string>
-    <string name="settings_identity_detail">Regenerating replaces the serial number, MLB, platform UUID, ECID, and MAC addresses for %1$s on the next boot, and clears any custom serial number override. Your files, apps, and Keychain are kept.</string>
-    <string name="settings_identity_field_serial">Serial</string>
-    <string name="settings_identity_field_serial_custom">%1$s (custom override)</string>
-    <string name="settings_identity_field_mlb">MLB</string>
-    <string name="settings_identity_field_uuid">Platform UUID</string>
-    <string name="settings_identity_field_ecid">ECID</string>
-    <string name="settings_identity_field_mac">Wi-Fi MAC</string>
-    <string name="settings_identity_regenerate">Regenerate</string>
-    <string name="settings_identity_saved">Device identity reset. Restart %1$s to generate new identifiers.</string>
-    <string name="settings_identity_failed">Could not reset the device identity: %1$s</string>
-    <string name="settings_identity_busy">Finish the active download or installation before regenerating the device identity.</string>
-    <string name="settings_identity_restart">Restart %1$s now?</string>
-    <string name="settings_identity_restart_detail">A new device identity will be generated on the next boot. Restarting %1$s powers off the running session.</string>
     <string name="refresh_system_limit">Android is keeping IpaBox at %1$d Hz. For smoother motion, raise the refresh rate in Android\'s display settings.</string>
     <string name="settings_trace_frames">Frame timing trace</string>
     <string name="settings_trace_frames_detail">Records when each frame is drawn and shown in gpu-host.log (--trace-frames). Takes effect on next boot.</string>
+    <string name="settings_performance">Performance overlay</string>
+    <string name="settings_performance_detail">Delivered frame rate, screen refresh and guest target</string>
+
+    <string name="settings_nav_group">Navigation &amp; gestures</string>
+    <string name="settings_pip">Picture-in-picture</string>
+    <string name="settings_pip_detail">Keep the running iOS screen in a floating window when leaving</string>
+    <string name="settings_pin_screen">Pin screen to block Android gestures</string>
+    <string name="settings_pin_screen_detail">Use Android Screen Pinning to block Home, Recents, and notification swipes</string>
+    <string name="nav_pin_unavailable">Screen pinning is disabled in Android security settings.</string>
+    <string name="settings_nav_bar">Keep Android navigation bar</string>
+    <string name="settings_nav_bar_detail">Show Android\'s navigation bar below iOS so home-indicator swipes don\'t conflict</string>
+    <string name="settings_bottom_room">Room for Android\'s bottom gesture</string>
+    <string name="settings_bottom_room_detail">Leave a thin strip at the bottom while keeping the navigation bar hidden</string>
+    <string name="settings_right_edge_home">Right-edge back gesture goes Home</string>
+    <string name="settings_right_edge_home_detail">When off, right-edge swipes are forwarded directly into iOS</string>
+
+    <string name="settings_brightness_group">Window brightness</string>
+    <string name="panel_brightness_follow">Follow system brightness</string>
+    <string name="panel_brightness_follow_detail">When off, use a custom brightness only for the container window</string>
+    <string name="panel_brightness_custom">Custom brightness (%1$d%%)</string>
+    <string name="panel_guest">Use iOS Control Center brightness</string>
+    <string name="panel_guest_detail">Apply the iOS Control Center slider to this window while running</string>
+
+    <string name="camera_wide">Prefer ultra-wide lens</string>
+    <string name="camera_wide_detail">Use the widest rear camera view when available (zoom ratio &lt; 0.95x)</string>
+
+    <string name="settings_download_connections">Firmware download connections</string>
+    <string name="settings_download_connections_detail">Parallel HTTP range workers for firmware downloads</string>
+
+    <string name="settings_real_location">Real location bridge</string>
+    <string name="settings_real_location_on">Throttled to 3s / 5m in foreground (ignored when virtual location is enabled)</string>
+    <string name="settings_real_location_off">Paused; Android LocationManager is not polled</string>
+    <string name="settings_real_location_no_perm">Location permission not granted in Android settings</string>
 </resources>

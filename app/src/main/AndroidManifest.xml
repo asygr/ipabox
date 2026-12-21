@@ -69,8 +69,9 @@
             android:autoRemoveFromRecents="false"
             android:taskAffinity="dev.ipabox.app.container"
             android:screenOrientation="fullUser"
+            android:supportsPictureInPicture="true"
             android:theme="@style/Panel"
-            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation" />
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation" />
         <activity
             android:name=".SettingsActivity"
             android:exported="false"

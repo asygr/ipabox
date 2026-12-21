@@ -37,7 +37,7 @@ final class GpuHost {
     static final String TURNIP = "libvulkan_freedreno.so";
     static final String PANVK = "libvulkan_panfrost.so";
     private static final String SHIM = "libidroid_vulkan.so";
-    private static final String DRIVER = "gpu-driver";
+    static final String DRIVER = "gpu-driver";
     private static final String BUNDLE_STAMP = "gpu-bundle.stamp";
     private static volatile Process hostProcess;
 
@@ -201,13 +201,16 @@ final class GpuHost {
         }
     }
 
-    private static List<Attempt> attempts(Context c, File home) {
+        private static List<Attempt> attempts(Context c, File home) {
         ContainerDevice device = ContainerDevice.current(c);
         boolean shim = new File(c.getApplicationInfo().nativeLibraryDir, SHIM).isFile();
         boolean appsOnly = new File(home, "gpu-apps-only").exists();
-        List<Attempt> order = attempts(device, drivers(c, home), shim, appsOnly);
+        int pref = ContainerSettings.getGpuDriverMode(c);
+        String currentStamp = stamp(c, pref);
+        List<String> saved = home != null ? Kernel.lines(new File(home, DRIVER)) : Collections.emptyList();
+        List<Attempt> order = attempts(device, drivers(c, home, pref, saved, currentStamp), shim, appsOnly);
         if (home != null) {
-            promoteRemembered(order, Kernel.lines(new File(home, DRIVER)), stamp(c));
+            promoteRemembered(order, saved, currentStamp);
         }
         return order;
     }
@@ -365,6 +368,10 @@ final class GpuHost {
 
     static boolean preferTurnip(File home, String stamp, boolean preferSoc) {
         List<String> record = home != null ? Kernel.lines(new File(home, DRIVER)) : Collections.emptyList();
+        return preferTurnip(record, stamp, preferSoc);
+    }
+
+    static boolean preferTurnip(List<String> record, String stamp, boolean preferSoc) {
         boolean stamped = record.size() >= 2 && stamp.equals(record.get(1));
         if (preferSoc && !stamped) return true;
         return stamped && "turnip".equals(record.get(0));
@@ -396,18 +403,15 @@ final class GpuHost {
         return order;
     }
 
-    private static List<Driver> drivers(Context c, File home) {
+    private static List<Driver> drivers(Context c, File home, int pref, List<String> saved, String currentStamp) {
         List<Driver> available = new ArrayList<>();
         available.add(Driver.SYSTEM);
         if (hasDriver(c, Driver.TURNIP)) available.add(Driver.TURNIP);
-        int pref = ContainerSettings.getGpuDriverMode(c);
         if (includePanvk(hasDriver(c, Driver.PANVK), hasMaliKbase(), pref)) {
             available.add(Driver.PANVK);
         }
-        String currentStamp = stamp(c);
         boolean preferTurnip = available.contains(Driver.TURNIP)
-                && preferTurnip(home, currentStamp, prefersTurnipSoc());
-        List<String> saved = home != null ? Kernel.lines(new File(home, DRIVER)) : Collections.emptyList();
+                && preferTurnip(saved, currentStamp, prefersTurnipSoc());
         return orderDrivers(available, pref, preferTurnip, saved, currentStamp);
     }
 
@@ -438,7 +442,7 @@ final class GpuHost {
 
     private static void remember(Context c, File home, Attempt a, boolean persistMode) {
         if (home == null) return;
-        String record = formatRecord(a, stamp(c), persistMode);
+        String record = formatRecord(a, stamp(c, ContainerSettings.getGpuDriverMode(c)), persistMode);
         try (OutputStream out = new FileOutputStream(new File(home, DRIVER))) {
             out.write(record.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         } catch (IOException e) {
@@ -446,14 +450,19 @@ final class GpuHost {
         }
     }
 
-    private static String stamp(Context c) {
+    /** Scopes a package-and-system stamp to the selected driver mode (#3909). */
+    static String driverStamp(String baseStamp, int driverMode) {
+        return baseStamp + " mode=" + driverMode;
+    }
+
+    private static String stamp(Context c, int driverMode) {
         long installed = 0;
         try {
             installed = c.getPackageManager().getPackageInfo(c.getPackageName(), 0).lastUpdateTime;
         } catch (android.content.pm.PackageManager.NameNotFoundException e) {
             Log.w(TAG, "no package info", e);
         }
-        return installed + " " + android.os.Build.FINGERPRINT;
+        return driverStamp(installed + " " + android.os.Build.FINGERPRINT, driverMode);
     }
 
     private static boolean end(Process p) throws InterruptedException {
@@ -472,9 +481,6 @@ final class GpuHost {
         b.environment().put("MESA_SHADER_CACHE_MAX_SIZE", "512M");
         b.environment().put("TMPDIR", new File(dir, "tmp").getPath());
         b.environment().put(ShaderPrecompile.ENV, ShaderPrecompile.dir(dir).getPath());
-        // App-launched gpu-host connects directly to this app's display socket (SO_PEERCRED
-        // verified), avoiding the extra relay process and double socket hop per frame.
-        b.environment().put("IDROID_DISPLAY_DIRECT", "1");
         if (small) b.environment().put("M2V_SMALL_FLOOR", "1");
         return b.start();
     }

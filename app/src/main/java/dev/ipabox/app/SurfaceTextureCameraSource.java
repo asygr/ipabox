@@ -38,6 +38,7 @@ final class SurfaceTextureCameraSource implements CameraFrameSource {
     private int generation;
     private boolean running;
     private boolean front;
+    private Float zoomRatio;
     private FrameSink sink;
 
     private GlNv12Renderer renderer;
@@ -55,9 +56,10 @@ final class SurfaceTextureCameraSource implements CameraFrameSource {
     private int mirrorMode;
     private int scaleMode;
     private int pendingShots;
-    private int torchMax;
-    private int torchStrength;
-    private TorchLinkState.Preview torchPreview;
+    private boolean torchOn;
+    private boolean hasFlash;
+    private final TorchLink.CameraTorch torch = this::setCameraTorch;
+    private CameraCharacteristics activeCharacteristics;
     private boolean loggedFirstFrame;
     private final float[] stMatrix = new float[16];
 
@@ -103,14 +105,47 @@ final class SurfaceTextureCameraSource implements CameraFrameSource {
         }
 
         try {
-            String camId = selectCameraId(manager, front);
+            String camId;
+            zoomRatio = null;
+            if (!front && ContainerDevice.current(appContext).isPhone()
+                    && ContainerSettings.isCameraPreferWideEnabled(appContext)) {
+                CameraSelection<String> selection = new CameraSelection<>(CameraSelection.Request.PREFER_WIDE);
+                String chosenId = null;
+                Float chosenZoom = null;
+                for (String id : manager.getCameraIdList()) {
+                    CameraCharacteristics info;
+                    try {
+                        info = manager.getCameraCharacteristics(id);
+                    } catch (IllegalArgumentException e) {
+                        continue;
+                    }
+                    Integer facing = info.get(CameraCharacteristics.LENS_FACING);
+                    if (facing == null || facing != CameraCharacteristics.LENS_FACING_BACK) continue;
+                    StreamConfigurationMap map = info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+                    Size[] sizes = map != null ? map.getOutputSizes(SurfaceTexture.class) : null;
+                    if (sizes == null || sizes.length == 0) continue;
+                    Float zoom = CameraLink.widestZoom(info);
+                    if (!selection.needs(false, zoom != null)) continue;
+                    selection.add(id, false, zoom != null);
+                    if (id.equals(selection.selected())) {
+                        chosenId = id;
+                        chosenZoom = zoom;
+                    }
+                    if (selection.complete()) break;
+                }
+                camId = chosenId != null ? chosenId : selectCameraId(manager, front);
+                zoomRatio = chosenId != null ? chosenZoom : null;
+            } else {
+                camId = selectCameraId(manager, front);
+            }
             if (camId == null) {
                 Log.w(TAG, "No SurfaceTexture camera found for front=" + front);
                 sink.onError(false);
                 return;
             }
             CameraCharacteristics info = manager.getCameraCharacteristics(camId);
-            torchMax = front ? 0 : TorchLink.cameraTorchMax(info);
+            hasFlash = !front && Boolean.TRUE.equals(info.get(CameraCharacteristics.FLASH_INFO_AVAILABLE));
+            activeCharacteristics = info;
             StreamConfigurationMap map = info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             Size[] sizes = map != null ? map.getOutputSizes(SurfaceTexture.class) : null;
             if (sizes == null || sizes.length == 0) {
@@ -181,8 +216,8 @@ final class SurfaceTextureCameraSource implements CameraFrameSource {
         try {
             CaptureRequest.Builder builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
             builder.addTarget(surface);
-            applyCaptureDefaults(builder, info);
-            TorchLink.applyPreviewTorch(builder, torchStrength, torchMax);
+            applyCaptureDefaults(builder, info, zoomRatio);
+            if (torchOn) builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH);
             CaptureRequest previewReq = builder.build();
 
             CameraCaptureSession.StateCallback sessionCallback = new CameraCaptureSession.StateCallback() {
@@ -209,10 +244,7 @@ final class SurfaceTextureCameraSource implements CameraFrameSource {
                                 + VirtualCameraConfig.UNIFIED_HEIGHT
                                 + " sensorOrientation=" + sensorOrientation);
                         configured.setRepeatingRequest(previewReq, null, handler);
-                        if (torchMax > 0) {
-                            torchPreview = strength -> handler.post(() -> setPreviewTorch(configured, info, strength));
-                            TorchLink.attachPreview(torchPreview, torchMax);
-                        }
+                        if (hasFlash) TorchLink.cameraStreaming(camera.getId(), torch);
                     } catch (CameraAccessException | IllegalStateException e) {
                         Log.w(TAG, "Repeating request failed", e);
                         releaseCameraOnly();
@@ -324,30 +356,32 @@ final class SurfaceTextureCameraSource implements CameraFrameSource {
         }
     }
 
-    private void setPreviewTorch(CameraCaptureSession owner, CameraCharacteristics info, int strength) {
-        if (session != owner || torchPreview == null || camera == null || surface == null) return;
-        if (strength != torchStrength) {
-            torchStrength = strength;
-            try {
-                CaptureRequest.Builder builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
-                builder.addTarget(surface);
-                applyCaptureDefaults(builder, info);
-                TorchLink.applyPreviewTorch(builder, torchStrength, torchMax);
-                owner.setRepeatingRequest(builder.build(), null, handler);
-            } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
-                Log.w(TAG, "Cannot change preview torch", e);
-                releaseCameraOnly();
-                if (sink != null) sink.onError(true);
-                return;
+    private void setCameraTorch(boolean on) {
+        handler.post(() -> {
+            if (session == null || camera == null || surface == null || activeCharacteristics == null) return;
+            if (torchOn != on) {
+                torchOn = on;
+                try {
+                    CaptureRequest.Builder builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                    builder.addTarget(surface);
+                    applyCaptureDefaults(builder, activeCharacteristics, zoomRatio);
+                    if (torchOn) builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH);
+                    session.setRepeatingRequest(builder.build(), null, handler);
+                } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
+                    Log.w(TAG, "Cannot change camera torch", e);
+                    releaseCameraOnly();
+                    if (sink != null) sink.onError(true);
+                    return;
+                }
             }
-        }
-        TorchLink.previewApplied(torchPreview, torchStrength);
+            TorchLink.cameraTorchSet(torch, torchOn);
+        });
     }
 
     private void releaseCameraOnly() {
-        if (torchPreview != null) TorchLink.detachPreview(torchPreview);
-        torchPreview = null;
-        torchStrength = 0;
+        torchOn = false;
+        TorchLink.cameraClosed(torch);
+        activeCharacteristics = null;
         if (session != null) {
             try { session.close(); } catch (Exception ignored) { }
             session = null;
@@ -399,10 +433,13 @@ final class SurfaceTextureCameraSource implements CameraFrameSource {
         return false;
     }
 
-    private static void applyCaptureDefaults(CaptureRequest.Builder builder, CameraCharacteristics info) {
+    private static void applyCaptureDefaults(CaptureRequest.Builder builder, CameraCharacteristics info, Float zoom) {
         builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
         builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
         builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && zoom != null) {
+            builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoom);
+        }
 
         int[] afModes = info.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
         if (afModes != null) {

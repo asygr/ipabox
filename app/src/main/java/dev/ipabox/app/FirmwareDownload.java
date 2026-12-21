@@ -404,7 +404,7 @@ final class FirmwareDownload {
             throws IOException {
         AtomicInteger next = new AtomicInteger();
         AtomicReference<IOException> failure = new AtomicReference<>();
-        int n = Math.min(CONNECTIONS, todo.size());
+        int n = Math.min(ContainerSettings.getDownloadConnections(context), todo.size());
         Thread[] workers = new Thread[n];
         for (int w = 0; w < n; w++) {
             workers[w] = new Thread(() -> {

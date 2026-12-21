@@ -62,6 +62,7 @@
     <string name="status_first_boot_detail">正在构建应用注册库，大约需要一分钟；以后启动会很快。</string>
     <string name="status_failed">容器运行时未能启动</string>
     <string name="status_failed_detail">日志位于 files/ikernel.log</string>
+    <string name="status_failed_phantom">可能被 Android 的 32 子进程限制终止。请在开发者选项或用 ADB 解除限制。</string>
 
     <!-- 首次引导（SetupActivity）。 -->
     <string name="setup_step">第 %1$d 步，共 %2$d 步</string>
@@ -502,7 +503,7 @@
     <string name="settings_storage_manage_group">维护与重置</string>
     <string name="settings_container_permissions_group">系统权限</string>
     <string name="settings_lite_mode">容器精简模式</string>
-    <string name="settings_lite_mode_detail">可选：精简非必要 iOS 后台服务以减少进程数与内存占用（重启容器生效）</string>
+    <string name="settings_lite_mode_detail">可选：精简更多非必要后台/系统自带服务并开启「降低透明度」，减少进程、内存与 GPU 模糊开销（重启容器生效）</string>
     <string name="settings_fast_switch">快速切屏模式</string>
     <string name="settings_fast_switch_detail">注入 iOS「减弱动态效果」并压缩切换遮罩等待，显著提升应用切换响应（减弱动态效果于下次重启容器生效）</string>
     <string name="app_prefs_title">应用独立显示与控制</string>
@@ -805,23 +806,40 @@
     <string name="settings_serial_restart_detail">新的序列号将在下次启动时生效。立即重启将会关闭当前运行中的 %1$s 会话。</string>
     <string name="settings_serial_restart_now">重启</string>
 
-    <string name="settings_identity">设备标识</string>
-    <string name="settings_identity_pending">待下次启动生成新标识</string>
-    <string name="settings_identity_help">每个容器都在其 Data 卷中持久保存独立的序列号、MLB、平台 UUID、ECID 和 MAC 地址。重新生成将在下次启动时创建新标识，不会删除您的文件、应用或钥匙串数据。</string>
-    <string name="settings_identity_detail">重新生成将在下次启动时替换 %1$s 的序列号、MLB、平台 UUID、ECID 与 MAC 地址，并清除自定义序列号覆盖。您的文件、应用与钥匙串数据都会保留。</string>
-    <string name="settings_identity_field_serial">序列号</string>
-    <string name="settings_identity_field_serial_custom">%1$s（自定义覆盖）</string>
-    <string name="settings_identity_field_mlb">主板序列号 (MLB)</string>
-    <string name="settings_identity_field_uuid">平台 UUID</string>
-    <string name="settings_identity_field_ecid">ECID</string>
-    <string name="settings_identity_field_mac">Wi-Fi MAC</string>
-    <string name="settings_identity_regenerate">重新生成</string>
-    <string name="settings_identity_saved">设备标识已重置，重启 %1$s 后生成新标识。</string>
-    <string name="settings_identity_failed">无法重置设备标识：%1$s</string>
-    <string name="settings_identity_busy">请先等待当前固件下载或应用安装完成，再重置设备标识。</string>
-    <string name="settings_identity_restart">立即重启 %1$s？</string>
-    <string name="settings_identity_restart_detail">下次启动将生成新的设备标识。立即重启将会关闭当前运行中的 %1$s 会话。</string>
     <string name="refresh_system_limit">Android 当前将 IpaBox 限制在 %1$d Hz。如需更流畅的画面，请在系统显示设置中提高刷新率。</string>
     <string name="settings_trace_frames">帧时间追踪</string>
     <string name="settings_trace_frames_detail">在 gpu-host.log 中记录每帧绘制与显示耗时（--trace-frames），下次启动生效。</string>
+    <string name="settings_performance">性能浮层</string>
+    <string name="settings_performance_detail">显示交付帧率、屏幕刷新率和 iOS 请求帧率</string>
+
+    <string name="settings_nav_group">导航与防误触</string>
+    <string name="settings_pip">画中画</string>
+    <string name="settings_pip_detail">离开容器时将运行中的 iOS 画面缩小为悬浮小窗</string>
+    <string name="settings_pin_screen">固定屏幕防误触</string>
+    <string name="settings_pin_screen_detail">启用系统屏幕固定，屏蔽底部上滑、最近任务与下拉通知栏</string>
+    <string name="nav_pin_unavailable">请在系统安全设置中开启应用固定（屏幕固定）功能。</string>
+    <string name="settings_nav_bar">显示 Android 导航栏</string>
+    <string name="settings_nav_bar_detail">在 iOS 画面下方保留系统导航栏，避免与底部小白条手势冲突</string>
+    <string name="settings_bottom_room">底部手势留白</string>
+    <string name="settings_bottom_room_detail">隐藏导航栏的同时在底部留出窄条给系统返回桌面手势</string>
+    <string name="settings_right_edge_home">右边缘返回回到桌面</string>
+    <string name="settings_right_edge_home_detail">关闭时，右边缘侧滑手势直接转发给 iOS</string>
+
+    <string name="settings_brightness_group">窗口亮度</string>
+    <string name="panel_brightness_follow">跟随系统亮度</string>
+    <string name="panel_brightness_follow_detail">关闭后可仅对容器窗口设置独立亮度，不影响全局</string>
+    <string name="panel_brightness_custom">自定义窗口亮度（%1$d%%）</string>
+    <string name="panel_guest">跟随 iOS 控制中心亮度</string>
+    <string name="panel_guest_detail">运行时将 iOS 控制中心亮度滑块同步应用到当前窗口</string>
+
+    <string name="camera_wide">后置相机优先使用超广角</string>
+    <string name="camera_wide_detail">设备支持时优先使用最广视角（变焦比 &lt; 0.95x）</string>
+
+    <string name="settings_download_connections">固件下载并行连接数</string>
+    <string name="settings_download_connections_detail">分片并发 HTTP 线程数，弱网或限速环境可适当调低</string>
+
+    <string name="settings_real_location">真实定位桥接</string>
+    <string name="settings_real_location_on">前台按 3 秒 / 5 米节流上报给 iOS（开启虚拟定位时自动暂停）</string>
+    <string name="settings_real_location_off">已关闭，不再请求 Android 系统定位</string>
+    <string name="settings_real_location_no_perm">尚未授予 Android 定位权限</string>
 </resources>

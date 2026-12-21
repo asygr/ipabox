@@ -64,7 +64,7 @@ public class ContainerActivity extends Activity {
     static final String EXTRA_TAP_UPTIME_MS = "dev.ipabox.app.TAP_UPTIME_MS";
     static final String EXTRA_ALREADY_FOREGROUND = "dev.ipabox.app.ALREADY_FOREGROUND";
     private static final int TASK_DESC_PRIMARY_COLOR = 0xFF141820;
-    private static final long IMMERSIVE_REHIDE_DELAY_MS = 2000;
+    private static final long IMMERSIVE_REHIDE_DELAY_MS = 500;
     private static final long REVEAL_SETTLE_COLD_MS = 280L;
     private static final long REVEAL_SETTLE_SWITCH_MS = 150L;
     private static final long REVEAL_SETTLE_COLD_FAST_MS = 200L;
@@ -74,9 +74,26 @@ public class ContainerActivity extends Activity {
     // starts, and the Home Screen stays visible around the growing app until the zoom ends.
     // Keep the cover up for at least this long after ACTIVE, then until the screen is still.
     private static final long REVEAL_SETTLE_FROM_HOME_MS = 650L;
+    private static final long REVEAL_SETTLE_FROM_HOME_FAST_MS = 320L;
     private static final long REVEAL_HOME_QUIET_MS = 150L;
+    private static final long REVEAL_HOME_QUIET_FAST_MS = 80L;
     private static final long REVEAL_HOME_MAX_MS = 1300L;
+    private static final long REVEAL_HOME_MAX_FAST_MS = 800L;
     private static final long REVEAL_FRAME_POLL_MS = 32L;
+
+    static long revealSettleMs(boolean fromHome, boolean switchingFromOtherApp, boolean fast) {
+        if (fromHome) return fast ? REVEAL_SETTLE_FROM_HOME_FAST_MS : REVEAL_SETTLE_FROM_HOME_MS;
+        if (switchingFromOtherApp) return fast ? REVEAL_SETTLE_SWITCH_FAST_MS : REVEAL_SETTLE_SWITCH_MS;
+        return fast ? REVEAL_SETTLE_COLD_FAST_MS : REVEAL_SETTLE_COLD_MS;
+    }
+
+    static long revealHomeQuietMs(boolean fast) {
+        return fast ? REVEAL_HOME_QUIET_FAST_MS : REVEAL_HOME_QUIET_MS;
+    }
+
+    static long revealHomeMaxMs(boolean fast) {
+        return fast ? REVEAL_HOME_MAX_FAST_MS : REVEAL_HOME_MAX_MS;
+    }
     private static final long REVEAL_LATCH_MS = 16L;
     private static final long BOOT_READY_HINT_DELAY_MS = 15_000L;
     private static final long BOOT_READY_TIMEOUT_MS = 90_000L;
@@ -654,6 +671,7 @@ public class ContainerActivity extends Activity {
     private long revealActiveAtMs;
     private long revealFramesBaseline;
     private boolean revealFromHome;
+    private boolean revealFast;
     private long revealLastFrames = -1L;
     private long revealLastFrameAtMs;
     // The iOS app left the front (daemon LEAVING): the iOS layer is hidden until it returns.
@@ -677,7 +695,11 @@ public class ContainerActivity extends Activity {
     private long lastFpsFrames;
     private long lastFpsTimeMs;
     private boolean activityStarted;
+    private PerformanceOverlay performanceOverlay;
     private volatile boolean resumed;
+    private int shownBarsApplied;
+    private boolean bottomRoomApplied;
+    private boolean pinAttemptedThisResume;
     private boolean suppressTerminateOnDestroy;
     private final Runnable reapplyImmersive = () -> {
         if (!hasWindowFocus() || isFinishing() || isInMultiWindowMode()) return;
@@ -746,12 +768,19 @@ public class ContainerActivity extends Activity {
         });
         FrameLayout root = new FrameLayout(this);
         rootLayout = root;
-        root.addView(panel, new FrameLayout.LayoutParams(
+        View content = Build.VERSION.SDK_INT >= 30 ? aboveNavigationBar(panel) : panel;
+        root.addView(content, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         launchOverlay = buildLaunchOverlay();
         root.addView(launchOverlay, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        performanceOverlay = new PerformanceOverlay(this, panel);
+        FrameLayout.LayoutParams perfLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        perfLp.gravity = android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL;
+        root.addView(performanceOverlay, perfLp);
         setContentView(root);
+        if (ContainerDevice.current(this).isPhone() && hasPip(this)) panel.onLayout(this::updatePip);
         if (Build.VERSION.SDK_INT >= 30) installImmersiveInsetsListener();
         applyImmersiveMode();
         if (Build.VERSION.SDK_INT >= 34) followBackGestures();
@@ -917,9 +946,169 @@ public class ContainerActivity extends Activity {
         }, "launch-app").start();
     }
 
+    static boolean rightEdgeForwardsToIos(android.content.Context c) {
+        return ContainerDevice.current(c).isPhone()
+                && !ContainerSettings.isRightEdgeHomeEnabled(c);
+    }
+
+    static boolean hasPip(android.content.Context c) {
+        return c.getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE);
+    }
+
+    private boolean wantsPip() {
+        return ContainerDevice.current(this).isPhone() && ContainerSettings.isPipEnabled(this);
+    }
+
+    private boolean wantsScreenPin() {
+        return ContainerDevice.current(this).isPhone() && ContainerSettings.isPinScreenEnabled(this);
+    }
+
+    boolean isScreenPinned() {
+        android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
+        return am != null && am.getLockTaskModeState() != android.app.ActivityManager.LOCK_TASK_MODE_NONE;
+    }
+
+    void unpinIfPinned() {
+        if (!isScreenPinned()) return;
+        try {
+            stopLockTask();
+        } catch (IllegalStateException | SecurityException e) {
+            Log.w("IpaBox", "stopLockTask failed", e);
+        }
+    }
+
+    void toggleScreenPin() {
+        if (isScreenPinned()) {
+            unpinIfPinned();
+            return;
+        }
+        try {
+            startLockTask();
+        } catch (IllegalStateException | SecurityException e) {
+            Log.w("IpaBox", "startLockTask unavailable", e);
+            Toast.makeText(this, R.string.nav_pin_unavailable, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private boolean leavesRoomAtBottom() {
+        return Build.VERSION.SDK_INT >= 30 && ContainerDevice.current(this).isPhone()
+                && !keepsNavigationBar()
+                && ContainerSettings.isBottomRoomEnabled(this);
+    }
+
+    private boolean keepsNavigationBar() {
+        return Build.VERSION.SDK_INT >= 30 && ContainerDevice.current(this).isPhone()
+                && ContainerSettings.isKeepNavBarEnabled(this);
+    }
+
+    @android.annotation.TargetApi(30)
+    private View aboveNavigationBar(PanelView panel) {
+        FrameLayout container = new FrameLayout(this);
+        container.setBackgroundColor(0xff000000);
+        container.addView(panel, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        container.setOnApplyWindowInsetsListener((v, insets) -> {
+            float density = getResources().getDisplayMetrics().density;
+            android.graphics.Insets nav = keepsNavigationBar()
+                    ? insets.getInsets(WindowInsets.Type.navigationBars()) : android.graphics.Insets.NONE;
+            int top = 0;
+            int bottom = nav.bottom;
+            if (bottom == 0 && leavesRoomAtBottom()) {
+                int mandatory = insets.getInsetsIgnoringVisibility(WindowInsets.Type.mandatorySystemGestures()).bottom;
+                int cap = Math.round(24 * density);
+                bottom = mandatory > 0 ? Math.min(mandatory, cap) : Math.round(16 * density);
+            }
+            v.setPadding(nav.left, top, nav.right, bottom);
+            return insets;
+        });
+        return container;
+    }
+
+    private android.app.PictureInPictureParams pipParams() {
+        android.app.PictureInPictureParams.Builder b = new android.app.PictureInPictureParams.Builder();
+        android.graphics.RectF bounds = new android.graphics.RectF();
+        panel.screen(bounds);
+        if (!bounds.isEmpty()) {
+            int[] xy = new int[2];
+            if (Build.VERSION.SDK_INT >= 33) panel.getLocationInWindow(xy);
+            else panel.getLocationOnScreen(xy);
+            bounds.offset(xy[0], xy[1]);
+            android.graphics.Rect source = new android.graphics.Rect();
+            bounds.round(source);
+            int ratio = Math.round(10000f * bounds.width() / bounds.height());
+            b.setAspectRatio(new android.util.Rational(Math.max(4200, Math.min(23800, ratio)), 10000));
+            if (!source.isEmpty()) b.setSourceRectHint(source);
+        }
+        if (Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(wantsPip());
+        return b.build();
+    }
+
+    private void updatePip() {
+        if (Build.VERSION.SDK_INT < 31 || !resumed || panel == null || !hasPip(this)
+                || isFinishing() || isDestroyed() || isInPictureInPictureMode()) return;
+        try {
+            setPictureInPictureParams(pipParams());
+        } catch (IllegalStateException | IllegalArgumentException e) {
+            Log.w("IpaBox", "PiP unavailable", e);
+        }
+    }
+
+    @android.annotation.TargetApi(29)
+    @Override
+    public void onTopResumedActivityChanged(boolean topResumed) {
+        super.onTopResumedActivityChanged(topResumed);
+        if (topResumed) updatePip();
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (Build.VERSION.SDK_INT >= 31 || panel == null || isFinishing()
+                || isInPictureInPictureMode() || !hasPip(this) || !wantsPip()) return;
+        try {
+            enterPictureInPictureMode(pipParams());
+        } catch (IllegalStateException | IllegalArgumentException e) {
+            Log.w("IpaBox", "PiP unavailable", e);
+        }
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean small, android.content.res.Configuration config) {
+        super.onPictureInPictureModeChanged(small, config);
+        if (mic != null) mic.focus(!small && resumed && hasWindowFocus());
+        bluetooth.focus(resumed && hasWindowFocus() && !small);
+        if (panel == null) return;
+        if (small) {
+            if (edgeHandle != null) edgeHandle.setVisibility(View.GONE);
+            if (controlPill != null) controlPill.setVisibility(View.GONE);
+            syncPerformanceOverlay(true);
+            panel.cancelTouches();
+            if (sharedCamera != null) sharedCamera.pause();
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+            if (panel.isPanelOn()) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            if (orientationLock != null) applyRequestedOrientation(orientationLock.currentRequestedOrientation());
+            if (resumed) {
+                syncFloatingControls();
+                applyImmersiveMode();
+                updatePip();
+                syncPerformanceOverlay(false);
+                if (sharedCamera != null) sharedCamera.resume();
+            }
+        }
+    }
+
     private void backWithoutGesture() {
+        unpinIfPinned();
         // Leave the warm container running in background and keep this iOS app as its own Recents card.
         moveTaskToBack(true);
+    }
+
+    @android.annotation.TargetApi(34)
+    private float[] inPanel(BackEvent e) {
+        int[] at = new int[2];
+        panel.getLocationInWindow(at);
+        return new float[] {e.getTouchX() - at[0], e.getTouchY() - at[1]};
     }
 
     @android.annotation.TargetApi(34)
@@ -930,12 +1119,19 @@ public class ContainerActivity extends Activity {
 
                     @Override
                     public void onBackStarted(BackEvent e) {
-                        following = e.getSwipeEdge() != BackEvent.EDGE_RIGHT && panel.backStart(e.getTouchX(), e.getTouchY());
+                        int swipeEdge = e.getSwipeEdge();
+                        boolean left = swipeEdge == BackEvent.EDGE_LEFT;
+                        boolean rightForIos = swipeEdge == BackEvent.EDGE_RIGHT && rightEdgeForwardsToIos(ContainerActivity.this);
+                        float[] at = inPanel(e);
+                        following = (left || rightForIos) && panel.backStart(at[0], at[1], rightForIos);
                     }
 
                     @Override
                     public void onBackProgressed(BackEvent e) {
-                        if (following) panel.backMove(e.getTouchX(), e.getTouchY());
+                        if (following) {
+                            float[] at = inPanel(e);
+                            panel.backMove(at[0], at[1]);
+                        }
                     }
 
                     @Override
@@ -1019,12 +1215,17 @@ public class ContainerActivity extends Activity {
     }
 
     @android.annotation.TargetApi(30)
+    private int hiddenBars() {
+        return keepsNavigationBar() ? WindowInsets.Type.statusBars() : WindowInsets.Type.systemBars();
+    }
+
+    @android.annotation.TargetApi(30)
     private void installImmersiveInsetsListener() {
         View decor = getWindow().getDecorView();
         decor.setOnApplyWindowInsetsListener((v, insets) -> {
             if (hasWindowFocus() && !isInMultiWindowMode()
                     && (insets.isVisible(WindowInsets.Type.statusBars())
-                        || insets.isVisible(WindowInsets.Type.navigationBars()))
+                        || (!keepsNavigationBar() && insets.isVisible(WindowInsets.Type.navigationBars())))
                     && !insets.isVisible(WindowInsets.Type.ime())) {
                 v.removeCallbacks(reapplyImmersive);
                 v.postDelayed(reapplyImmersive, IMMERSIVE_REHIDE_DELAY_MS);
@@ -1042,11 +1243,12 @@ public class ContainerActivity extends Activity {
         if (insets == null) return true;
         if (insets.isVisible(WindowInsets.Type.ime())) return false;
         return insets.isVisible(WindowInsets.Type.statusBars())
-                || insets.isVisible(WindowInsets.Type.navigationBars());
+                || (!keepsNavigationBar() && insets.isVisible(WindowInsets.Type.navigationBars()));
     }
 
     private void applyImmersiveMode() {
-        if (isFinishing()) return;
+        if (isFinishing() || isInPictureInPictureMode()) return;
+        setImmersive(true);
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(reapplyImmersive);
         if (Build.VERSION.SDK_INT >= 30) applyImmersiveApi30();
@@ -1058,7 +1260,16 @@ public class ContainerActivity extends Activity {
         WindowInsetsController c = getWindow().getInsetsController();
         if (c == null) return;
         c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-        c.hide(WindowInsets.Type.systemBars());
+        int hide = hiddenBars();
+        c.hide(hide);
+        if (hide != WindowInsets.Type.systemBars()) c.show(WindowInsets.Type.navigationBars());
+        boolean bottomRoom = leavesRoomAtBottom();
+        if (hide != shownBarsApplied || bottomRoom != bottomRoomApplied) {
+            shownBarsApplied = hide;
+            bottomRoomApplied = bottomRoom;
+            View decor = getWindow().peekDecorView();
+            if (decor != null) decor.requestApplyInsets();
+        }
     }
 
     @SuppressWarnings("deprecation")
@@ -1118,10 +1329,17 @@ public class ContainerActivity extends Activity {
         if (panel != null) panel.syncRotation();
     }
 
+    private void syncPerformanceOverlay(boolean inPip) {
+        if (performanceOverlay != null) {
+            performanceOverlay.sync(!resumed || inPip);
+        }
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
         resumed = true;
+        pinAttemptedThisResume = false;
         refreshPowerState();
         bluetooth.focus(hasWindowFocus() && !isInPictureInPictureMode());
         syncDisplayRefreshRate();
@@ -1138,9 +1356,13 @@ public class ContainerActivity extends Activity {
         }
         if (orientationLock != null) applyRequestedOrientation(orientationLock.currentRequestedOrientation());
         syncFloatingControls();
-        if (mic != null) mic.focus(hasWindowFocus());
+        syncPerformanceOverlay(isInPictureInPictureMode());
+        updatePip();
+        if (mic != null) mic.focus(hasWindowFocus() && !isInPictureInPictureMode());
         applyImmersiveMode();
         if (panel != null) {
+            panel.applyBrightness(this);
+            panel.refreshGestureExclusion();
             panel.refreshLayout();
             panel.resumeStats();
             fpsHandler.removeCallbacks(sampleDiag);
@@ -1155,6 +1377,7 @@ public class ContainerActivity extends Activity {
         if (panel != null) panel.removeCallbacks(refreshLimitCheck);
         if (mic != null) mic.focus(false);
         resumed = false;
+        syncPerformanceOverlay(false);
         bluetooth.focus(false);
         returnKey.cancel();
         volumeKeys.cancel();
@@ -1172,10 +1395,19 @@ public class ContainerActivity extends Activity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (mic != null) mic.focus(resumed && hasFocus);
+        if (mic != null) mic.focus(resumed && hasFocus && !isInPictureInPictureMode());
         bluetooth.focus(resumed && hasFocus && !isInPictureInPictureMode());
         if (hasFocus) {
+            if (panel != null) panel.applyBrightness(this);
             applyImmersiveMode();
+            if (wantsScreenPin() && !pinAttemptedThisResume && !isScreenPinned() && !isInPictureInPictureMode()) {
+                pinAttemptedThisResume = true;
+                try {
+                    startLockTask();
+                } catch (IllegalStateException | SecurityException e) {
+                    Log.w("IpaBox", "auto startLockTask unavailable", e);
+                }
+            }
         } else {
             returnKey.cancel();
             volumeKeys.cancel();
@@ -1519,7 +1751,8 @@ public class ContainerActivity extends Activity {
                 }
                 if (!ended) continue;
                 AudioLink.stopLive(boot);
-                String why = Kernel.why(app);
+                boolean phantom = Kernel.awaitPhantomKill(boot, 1500);
+                String why = phantom ? null : Kernel.why(app);
                 runOnUiThread(() -> {
                     if (sessionGen == myGen) {
                         if (panel != null) panel.setAppRevealAllowed(true);
@@ -1527,7 +1760,8 @@ public class ContainerActivity extends Activity {
                     }
                 });
                 panel.setStatus(app.getString(R.string.status_failed),
-                        why != null ? why : app.getString(R.string.status_failed_detail));
+                        phantom ? app.getString(R.string.status_failed_phantom)
+                                : why != null ? why : app.getString(R.string.status_failed_detail));
                 return;
             }
         }, "boot-watch");
@@ -1831,8 +2065,8 @@ public class ContainerActivity extends Activity {
                 revealLastFrames = frames;
                 revealLastFrameAtMs = now;
             }
-            boolean quiet = now - revealLastFrameAtMs >= REVEAL_HOME_QUIET_MS;
-            if (waitedMs < REVEAL_HOME_MAX_MS && (newFrames <= 0L || !quiet)) {
+            boolean quiet = now - revealLastFrameAtMs >= revealHomeQuietMs(revealFast);
+            if (waitedMs < revealHomeMaxMs(revealFast) && (newFrames <= 0L || !quiet)) {
                 fpsHandler.postDelayed(revealSettleTask, REVEAL_FRAME_POLL_MS);
                 return;
             }
@@ -2152,6 +2386,7 @@ public class ContainerActivity extends Activity {
         revealActiveAtMs = 0L;
         revealFramesBaseline = 0L;
         revealFromHome = false;
+        revealFast = false;
         revealLastFrames = -1L;
         revealLastFrameAtMs = 0L;
         maskedForLeaving = false;
@@ -2199,11 +2434,8 @@ public class ContainerActivity extends Activity {
         pendingRevealBundleId = target;
         launchOverlayFadeScheduled = true;
         boolean fast = ContainerSettings.isFastAppSwitchEnabled(this);
-        long settleMs = fromHome
-                ? REVEAL_SETTLE_FROM_HOME_MS
-                : switchingFromOtherApp
-                ? (fast ? REVEAL_SETTLE_SWITCH_FAST_MS : REVEAL_SETTLE_SWITCH_MS)
-                : (fast ? REVEAL_SETTLE_COLD_FAST_MS : REVEAL_SETTLE_COLD_MS);
+        revealFast = fast;
+        long settleMs = revealSettleMs(fromHome, switchingFromOtherApp, fast);
         switchingFromOtherApp = false;
         fpsHandler.removeCallbacks(revealSettleTask);
         fpsHandler.removeCallbacks(fadeOutOverlayTask);

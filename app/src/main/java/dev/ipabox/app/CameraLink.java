@@ -458,6 +458,13 @@ final class CameraLink implements Closeable {
         return lenses;
     }
 
+    static Float widestZoom(CameraCharacteristics info) {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) return null;
+        android.util.Range<Float> range = info.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+        if (range == null || range.getLower() == null || range.getLower() >= 0.95f) return null;
+        return range.getLower();
+    }
+
     static JSONObject capabilities(Context context) throws CameraAccessException, JSONException {
         JSONObject lenses = new JSONObject();
         CameraManager manager = context.getSystemService(CameraManager.class);

@@ -3,6 +3,7 @@
 package dev.ipabox.app;
 
 import android.content.Context;
+import android.os.Build;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
@@ -28,6 +29,7 @@ import java.util.List;
 final class Kernel {
     private static final String TAG = "IpaBox";
     private static final long HOST_EXIT_MS = 3000;
+    private static final long PHANTOM_SETTLE_MS = 300;
     static final String DEFAULT_SERIAL = "F2LXJ0NN0D27";
     private static final String DEFAULT_PAD_SERIAL = "F2LXJ0NN0J31";
     static final int MAX_SERIAL_LENGTH = 32;
@@ -41,6 +43,9 @@ final class Kernel {
     private static volatile boolean bootedWithGpu;
     private static volatile boolean bootedInSafeMode;
     private static int generation;
+    private static final Object exitLock = new Object();
+    private static int analyzedBoot;
+    private static int phantomKilledBoot;
     static volatile BootStats stats;
 
     enum State { NO_FIRMWARE, RUNNING, FAILED }
@@ -207,7 +212,7 @@ final class Kernel {
                 Log.w(TAG, "libikernel.so lacks --bluetooth-socket; skipping");
             }
         }
-        if (display != null && !extra.contains("--phone-display")) {
+        if (display != null && !PhoneDisplay.overrides(extra)) {
             cmd.add("--phone-display");
             cmd.add(display.spec());
         }
@@ -259,9 +264,13 @@ final class Kernel {
         bootedInSafeMode = safe;
         bootedWithGpu = !gpu.isEmpty();
         cmd.addAll(gpu);
-        if (gpu.isEmpty() || gpu.contains("backboardd")) {
+        boolean cpuCompositor = gpu.isEmpty() || gpu.contains("backboardd");
+        if (cpuCompositor) {
             cmd.add("--system-env");
             cmd.add("CA_DISABLE_ASYNCHRONOUS=1");
+        }
+        if (!safe) {
+            Locales.reduceTransparency(c, root, cpuCompositor || ContainerSettings.isLiteModeEnabled(c));
         }
         if (sileo && !extra.contains("--sileo")) cmd.add("--sileo");
         if (tweaks && !extra.contains("--tweaks")) cmd.add("--tweaks");
@@ -293,6 +302,7 @@ final class Kernel {
                 boot.serviceGpu = gpu.contains("--gpu-only");
             }
             ExitReport.watch(c, process);
+            watchUnexpectedExit(c, process, generation);
             Log.i(TAG, "booted: " + ikernel);
             TorchLink.poke();
             if (ContainerSettings.isKeepAliveEnabled(c)) ContainerKeepAliveService.start(c);
@@ -346,6 +356,131 @@ final class Kernel {
 
     static boolean ended() {
         return process != null && !process.isAlive();
+    }
+
+    private static void watchUnexpectedExit(Context c, Process p, int boot) {
+        Context app = c.getApplicationContext();
+        Thread t = new Thread(() -> {
+            boolean phantom = false;
+            try {
+                try {
+                    p.waitFor();
+                } catch (InterruptedException e) {
+                    return;
+                }
+                int status;
+                synchronized (Kernel.class) {
+                    if (process != p || generation != boot) return;
+                    status = p.exitValue();
+                }
+                if (!expectedExit(status)) {
+                    phantom = inspectUnexpectedExit(app, p, boot, status);
+                }
+            } finally {
+                synchronized (exitLock) {
+                    if (phantom) phantomKilledBoot = boot;
+                    if (analyzedBoot < boot) analyzedBoot = boot;
+                    exitLock.notifyAll();
+                }
+            }
+        }, "ikernel-phantom");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /**
+     * Waits briefly for {@link #watchUnexpectedExit} to finish checking whether `boot` was stopped
+     * by Android's phantom process limit. Returns true if it was.
+     */
+    static boolean awaitPhantomKill(int boot, long timeoutMs) {
+        long deadline = android.os.SystemClock.uptimeMillis() + timeoutMs;
+        synchronized (exitLock) {
+            while (analyzedBoot < boot) {
+                synchronized (Kernel.class) {
+                    if (boot != generation) break;
+                }
+                long left = deadline - android.os.SystemClock.uptimeMillis();
+                if (left <= 0) break;
+                try {
+                    exitLock.wait(left);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            return phantomKilledBoot == boot;
+        }
+    }
+
+    private static boolean stillOwnsBoot(Process p, int boot) {
+        synchronized (Kernel.class) {
+            return process == p && generation == boot;
+        }
+    }
+
+    private static boolean inspectUnexpectedExit(Context c, Process p, int boot, int status) {
+        if (Build.VERSION.SDK_INT >= 31 && status == ExitSummary.SIGKILL_STATUS) {
+            // PhantomProcessList trims excess child processes one by one; let the pass finish
+            // before counting survivors so a fast wake-up does not read the pre-trim total.
+            android.os.SystemClock.sleep(PHANTOM_SETTLE_MS);
+            if (!stillOwnsBoot(p, boot)) return false;
+            int surviving = countOwnProcesses();
+            String why = why(c);
+            Setup.Phantom limit = Setup.phantom(c);
+            boolean monitorEnabled = limit == Setup.Phantom.ON || limit == Setup.Phantom.ADB;
+            boolean phantom = ExitSummary.likelyPhantomKill(
+                    Build.VERSION.SDK_INT, monitorEnabled, status, why, surviving);
+            synchronized (Kernel.class) {
+                if (process != p || generation != boot) return false;
+                if (phantom) Setup.clearPhantomAdb(c);
+            }
+            Log.w(TAG, "ikernel ended unexpectedly: status=" + status
+                    + ", surviving=" + surviving
+                    + ", phantom=" + Setup.phantomSummary(limit)
+                    + (phantom ? " (suspected Android phantom process limit)" : ""));
+            return phantom;
+        }
+        Log.w(TAG, "ikernel ended unexpectedly: status=" + status);
+        return false;
+    }
+
+    /** Counts live managed child processes of this app (ikernel and GPU helpers) in /proc. */
+    private static int countOwnProcesses() {
+        File[] entries = new File("/proc").listFiles();
+        if (entries == null) return -1;
+        int self = android.os.Process.myPid();
+        int uid = android.os.Process.myUid();
+        int count = 0;
+        for (File e : entries) {
+            int pid;
+            try {
+                pid = Integer.parseInt(e.getName());
+            } catch (NumberFormatException x) {
+                continue;
+            }
+            if (pid == self) continue;
+            try {
+                if (Os.stat(e.getPath()).st_uid != uid) continue;
+                String exe = exePath(Os.readlink("/proc/" + pid + "/exe"));
+                if (isManagedProgram(exe)) ++count;
+            } catch (ErrnoException x) {
+                // not ours, or gone
+            }
+        }
+        return count;
+    }
+
+    private static boolean isManagedProgram(String exe) {
+        if (exe.endsWith("/libikernel.so")) return true;
+        for (String program : GpuHost.PROGRAMS)
+            if (exe.endsWith("/" + program)) return true;
+        return false;
+    }
+
+    /** Strips Linux's unlinked-binary suffix so upgraded-APK orphans still match by basename. */
+    private static String exePath(String path) {
+        final String suffix = " (deleted)";
+        return path.endsWith(suffix) ? path.substring(0, path.length() - suffix.length()) : path;
     }
 
     static String why(Context c) {
@@ -586,41 +721,8 @@ final class Kernel {
         return isValidSerial(s) ? s : null;
     }
 
-    /** The persisted per-installation device identity for the current device, or null if absent. */
-    static DeviceIdentity.Info deviceIdentity(Context c) {
-        return DeviceIdentity.read(new File(home(c), "root"));
-    }
-
-    /** True when the current device root has a Data volume that supports persisted device identity. */
-    static boolean hasDeviceIdentityArea(Context c) {
-        return DeviceIdentity.hasDataVolume(new File(home(c), "root"));
-    }
-
-    /** True when the current device root has an on-disk device-identity file (valid or malformed). */
-    static boolean hasDeviceIdentityFile(Context c) {
-        return DeviceIdentity.hasIdentityFile(new File(home(c), "root"));
-    }
-
-    /**
-     * Resets the persisted device identity and any manual serial override for the current device
-     * so ikernel generates fresh identifiers on the next boot, and clears MobileGestalt caches.
-     */
-    static void resetDeviceIdentity(Context c) throws IOException {
-        File home = home(c);
-        DeviceIdentity.reset(home);
-        clearMobileGestaltCache(new File(home, "root"));
-    }
-
-    /** Reads the persisted per-installation serial from the root's Data volume, or null if absent. */
-    static String readDeviceIdentitySerial(File root) {
-        DeviceIdentity.Info info = DeviceIdentity.read(root);
-        return info != null && isValidSerial(info.serial) ? info.serial : null;
-    }
-
-    /** Default serial number for the current installation (persisted in device-identity, or legacy fallback). */
+    /** Default serial number for the current device profile. */
     static String defaultSerial(Context c) {
-        String persisted = readDeviceIdentitySerial(new File(home(c), "root"));
-        if (persisted != null) return persisted;
         return ContainerDevice.current(c) == ContainerDevice.PAD ? DEFAULT_PAD_SERIAL : DEFAULT_SERIAL;
     }
 

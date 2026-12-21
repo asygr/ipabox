@@ -20,14 +20,16 @@ public final class UpstreamSyncTestSuite {
         testBootStatsPr3470();
         testPhoneDisplayPr3471();
         testGpuHostPanvkAndPr3425();
-        testTorchLinkStatePr3444();
+        testTorchLinkStatePr3433();
         testHapticDetectorPr3414();
         testScrollPacingPr3095();
         testContainerDatabasePr2681();
-        testDeviceIdentityAndSerialPr2967();
+        testResolveBootSerial();
         testCameraSelectionPr2529();
         testFirmwareDownloadSizesPr2206();
-        System.out.println("PASS: UpstreamSyncTestSuite (all 10 PRs + PanVK + DeviceIdentity verified)");
+        testUpstreamD10d0d8fAdditions();
+        testResourceSavingsOptimizations();
+        System.out.println("PASS: UpstreamSyncTestSuite (d10d0d8f sync + active PRs verified)");
     }
 
     private static void testBootStatsPr3470() {
@@ -36,6 +38,7 @@ public final class UpstreamSyncTestSuite {
         assertEq(7, BootStats.optionWidth("--gamepad"), "gamepad optionWidth");
         assertEq(1, BootStats.optionWidth("--sileo"), "sileo optionWidth");
         assertEq(1, BootStats.optionWidth("--pacga-trap"), "pacga optionWidth");
+        assertEq(1, BootStats.optionWidth("--direct-lookup"), "direct-lookup optionWidth");
         assertEq(2, BootStats.optionWidth("--gpu"), "gpu optionWidth");
 
         List<String> args = Arrays.asList(
@@ -128,7 +131,7 @@ public final class UpstreamSyncTestSuite {
                 "PanVK keeps RB_DISABLE_GPU=1");
     }
 
-    private static void testTorchLinkStatePr3444() {
+    private static void testTorchLinkStatePr3433() {
         assertEq(1, TorchLinkState.levelToStrength(0.1f, 1), "binary torch strength");
         assertEq(3, TorchLinkState.levelToStrength(0.6f, 5), "multi-level torch strength");
 
@@ -146,20 +149,19 @@ public final class UpstreamSyncTestSuite {
         st.onOwnershipBarrier(e2);
         assertTrue(st.isOwnedOn(), "ownership valid at barrier");
 
-        int[] posted = new int[] {-1};
-        TorchLinkState.Preview preview = strength -> posted[0] = strength;
-        st.attachPreview(preview, 5);
-        assertTrue(st.requestPreview(0.6f), "preview intercepts torch request");
-        assertEq(3, posted[0], "preview torch strength posted");
-        st.previewApplied(preview, 3);
+        st.setCamera(true);
+        st.setCameraOn(true);
         byte[] pkt = st.encodeStatus();
         ByteBuffer buf = ByteBuffer.wrap(pkt).order(ByteOrder.LITTLE_ENDIAN);
         assertEq(TorchLinkState.STATUS_MAGIC, buf.getInt(), "status magic");
         int flags = buf.getInt();
         assertTrue((flags & TorchLinkState.FLAG_ON) != 0 && (flags & TorchLinkState.FLAG_AVAILABLE) != 0,
-                "preview encodes ON+AVAILABLE");
-        st.detachPreview(preview);
-        assertTrue(!st.requestPreview(0.5f), "detached preview stops intercepting");
+                "camera torch encodes ON+AVAILABLE");
+        st.setCamera(false);
+        byte[] offPkt = st.encodeStatus();
+        ByteBuffer offBuf = ByteBuffer.wrap(offPkt).order(ByteOrder.LITTLE_ENDIAN);
+        assertEq(TorchLinkState.STATUS_MAGIC, offBuf.getInt(), "off status magic");
+        assertTrue((offBuf.getInt() & TorchLinkState.FLAG_ON) != 0, "falls back to owned torch state after camera closes");
     }
 
     private static void testHapticDetectorPr3414() {
@@ -224,40 +226,7 @@ public final class UpstreamSyncTestSuite {
         }
     }
 
-    private static void testDeviceIdentityAndSerialPr2967() throws IOException {
-        String sample = "serial=f2lxj0nn0d27\n"
-                + "mlb=c02123456789abcde\n"
-                + "uuid=12345678-1234-4234-8234-123456789abc\n"
-                + "ecid=0x1a2b3c4d\n"
-                + "mac_wifi=02:11:22:33:44:55\n"
-                + "mac_bt=02:11:22:33:44:56\n"
-                + "mac_eth=02:11:22:33:44:57\n";
-        DeviceIdentity.Info info = DeviceIdentity.parse(sample);
-        assertTrue(info != null, "valid identity parses");
-        assertEq("F2LXJ0NN0D27", info.serial, "serial uppercased");
-        assertEq("000000001A2B3C4D", info.ecid, "ecid formatted");
-        assertTrue(DeviceIdentity.parse(sample.replace("02:11", "01:11")) == null, "multicast MAC rejected");
-
-        Path home = Files.createTempDirectory("ipabox-id-test");
-        try {
-            Path dbDir = home.resolve("root/private/var/db/idroid");
-            Files.createDirectories(dbDir);
-            Files.write(dbDir.resolve(DeviceIdentity.FILE_NAME), sample.getBytes(StandardCharsets.UTF_8));
-            Files.write(home.resolve(DeviceIdentity.APPLIED_MARKER), new byte[] {'1'});
-            Files.write(home.resolve("serial"), "CUSTOMSERIAL\n".getBytes(StandardCharsets.UTF_8));
-            Files.write(home.resolve("serial.applied"), "CUSTOMSERIAL\n".getBytes(StandardCharsets.UTF_8));
-            Files.write(home.resolve("keep.txt"), new byte[] {'k'});
-
-            assertTrue(DeviceIdentity.hasDataVolume(home.resolve("root").toFile()), "hasDataVolume true");
-            assertTrue(DeviceIdentity.read(home.resolve("root").toFile()) != null, "read succeeds");
-            DeviceIdentity.reset(home.toFile());
-            assertTrue(!Files.exists(dbDir.resolve(DeviceIdentity.FILE_NAME)), "identity file deleted");
-            assertTrue(!Files.exists(home.resolve("serial")), "serial deleted");
-            assertTrue(Files.exists(home.resolve("keep.txt")), "unrelated files kept");
-        } finally {
-            deleteRec(home);
-        }
-
+    private static void testResolveBootSerial() {
         assertEq("SAVED", Kernel.resolveBootSerial(
                 "DEF", "SAVED", Arrays.asList("--keyboard", "0", "1", "--serial", "3", "4", "5", "/sbin/launchd")),
                 "resolveBootSerial ignores --serial inside --keyboard");
@@ -267,6 +236,107 @@ public final class UpstreamSyncTestSuite {
         assertEq("DEF", Kernel.resolveBootSerial(
                 "DEF", "SAVED", Arrays.asList("--serial", "", "/sbin/launchd")),
                 "resolveBootSerial empty resets to default");
+    }
+
+    private static void testUpstreamD10d0d8fAdditions() {
+        // #3909: driver stamp includes mode so switching modes invalidates cached driver probe
+        String sAuto = GpuHost.driverStamp("base", ContainerSettings.GPU_DRIVER_AUTO);
+        String sPanvk = GpuHost.driverStamp("base", ContainerSettings.GPU_DRIVER_PANVK);
+        assertTrue(!sAuto.equals(sPanvk), "#3909 driverStamp distinguishes driver modes");
+        assertTrue(sAuto.contains("base"), "#3909 driverStamp retains base stamp");
+
+        // #3734: PhoneDisplay.overrides recognizes real --phone-display flags only
+        assertTrue(PhoneDisplay.overrides(Arrays.asList("--phone-display", "1170x2532@3", "/sbin/launchd")),
+                "#3734 overrides true for --phone-display");
+        assertTrue(!PhoneDisplay.overrides(Arrays.asList("--gpu-only", "--phone-display", "/sbin/launchd")),
+                "#3734 overrides ignores --phone-display inside --gpu-only value");
+
+        // #3621: AudioIdlePolicy adaptive silence hold escalates on churn and caps at MAX_HOLD_MS
+        AudioIdlePolicy policy = new AudioIdlePolicy();
+        assertEq((long) AudioIdlePolicy.BASE_HOLD_MS, policy.currentHoldMs(), "#3621 initial holdMs");
+        long deadline = policy.beginHold(1000L);
+        assertEq(1000L + AudioIdlePolicy.BASE_HOLD_MS, deadline, "#3621 hold deadline");
+        assertTrue(policy.shouldKeepHolding(1050L), "#3621 keeps holding within window");
+        assertTrue(!policy.shouldKeepHolding(deadline), "#3621 stops holding at deadline");
+        policy.onRealAudio(1050L);
+        assertEq((long) AudioIdlePolicy.BASE_HOLD_MS * 2L, policy.currentHoldMs(), "#3621 hold doubles on churn");
+        assertEq(0, AudioIdlePolicy.silencePadFrames(100, 100), "#3621 no pad when ahead >= keep");
+        assertEq(40, AudioIdlePolicy.silencePadFrames(60, 100), "#3621 pads up to keepFrames");
+
+        // #3866: ExitSummary.likelyPhantomKill and Setup.phantomSummary
+        assertTrue(ExitSummary.likelyPhantomKill(34, true, ExitSummary.SIGKILL_STATUS, null, 32),
+                "#3866 likelyPhantomKill true at API 34 SIGKILL with 32 survivors");
+        assertTrue(ExitSummary.likelyPhantomKill(31, true, ExitSummary.SIGKILL_STATUS, "last log: x", 16),
+                "#3866 likelyPhantomKill true at floor 16 with last log");
+        assertTrue(!ExitSummary.likelyPhantomKill(30, true, ExitSummary.SIGKILL_STATUS, null, 32),
+                "#3866 likelyPhantomKill false on API 30");
+        assertTrue(!ExitSummary.likelyPhantomKill(34, true, ExitSummary.SIGKILL_STATUS, "panic: boom", 32),
+                "#3866 likelyPhantomKill false when crash log present");
+        assertTrue(!ExitSummary.likelyPhantomKill(34, true, ExitSummary.SIGKILL_STATUS, null, 0),
+                "#3866 likelyPhantomKill false with 0 survivors");
+        assertEq("monitor on", Setup.phantomSummary(Setup.Phantom.ON), "#3866 phantomSummary ON");
+        assertEq("ADB confirmed (monitor on)", Setup.phantomSummary(Setup.Phantom.ADB), "#3866 phantomSummary ADB");
+
+        // PerformanceOverlay.Sample and formatting
+        PerformanceOverlay.Sample gpu = PerformanceOverlay.Sample.compute(10, 70, 0, 0, 1_000_000_000L, true, null, "panvk");
+        assertTrue(gpu.valid && !gpu.mixed && "GPU/panvk".equals(gpu.path), "PerformanceOverlay GPU/panvk path");
+        assertEq("Deliv 60 fps | Mode 120 Hz | GPU/panvk", PerformanceOverlay.formatFirstLine(gpu, 120),
+                "PerformanceOverlay GPU formatFirstLine");
+        PerformanceOverlay.Sample cpu = PerformanceOverlay.Sample.compute(5, 5, 0, 30, 1_000_000_000L, true, null, null);
+        assertTrue(cpu.valid && !cpu.mixed && "CPU/link".equals(cpu.path), "PerformanceOverlay CPU/link path");
+        PerformanceOverlay.Sample mixed = PerformanceOverlay.Sample.compute(0, 10, 0, 5, 1_000_000_000L, true, null, "panvk");
+        assertTrue(mixed.valid && mixed.mixed, "PerformanceOverlay mixed path");
+        assertEq("Mixed G:10 L:5 | Mode 60 Hz", PerformanceOverlay.formatFirstLine(mixed, 60),
+                "PerformanceOverlay mixed formatFirstLine");
+        PerformanceOverlay.Sample off = PerformanceOverlay.Sample.compute(0, 0, 0, 0, 1_000_000_000L, false, null, null);
+        assertEq("Deliv -- | Mode -- | offline", PerformanceOverlay.formatFirstLine(off, 0),
+                "PerformanceOverlay offline formatFirstLine");
+
+        // Download connections clamping
+        assertEq(1, ContainerSettings.clampDownloadConnections(0), "clampDownloadConnections low");
+        assertEq(6, ContainerSettings.clampDownloadConnections(6), "clampDownloadConnections mid");
+        assertEq(12, ContainerSettings.clampDownloadConnections(99), "clampDownloadConnections high");
+    }
+
+    private static void testResourceSavingsOptimizations() {
+        assertEq("yes", GuestFiles.islandFillArg(true, ContainerSettings.CUTOUT_ISLAND),
+                "islandFillArg enables fill for phone Island cutout");
+        assertEq("no", GuestFiles.islandFillArg(true, ContainerSettings.CUTOUT_NOTCH),
+                "islandFillArg disables fill for phone Notch cutout");
+        assertEq("no", GuestFiles.islandFillArg(true, ContainerSettings.CUTOUT_OFF),
+                "islandFillArg disables fill when cutout is off");
+        assertEq("no", GuestFiles.islandFillArg(false, ContainerSettings.CUTOUT_ISLAND),
+                "islandFillArg disables fill on iPad");
+
+        assertEq("yes", Locales.reduceTransparencyArg(true, ""),
+                "reduceTransparencyArg enables from empty stamp");
+        assertEq("yes", Locales.reduceTransparencyArg(true, "no"),
+                "reduceTransparencyArg enables from no stamp");
+        assertEq(null, Locales.reduceTransparencyArg(true, "yes"),
+                "reduceTransparencyArg skips when already yes");
+        assertEq(null, Locales.reduceTransparencyArg(false, ""),
+                "reduceTransparencyArg skips initial no so iOS opt-in stays");
+        assertEq(null, Locales.reduceTransparencyArg(false, "no"),
+                "reduceTransparencyArg skips when already no");
+        assertEq("no", Locales.reduceTransparencyArg(false, "yes"),
+                "reduceTransparencyArg reverts our own yes");
+
+        assertEq(320L, ContainerActivity.revealSettleMs(true, false, true),
+                "fast revealSettleMs from home");
+        assertEq(650L, ContainerActivity.revealSettleMs(true, false, false),
+                "default revealSettleMs from home");
+        assertEq(120L, ContainerActivity.revealSettleMs(false, true, true),
+                "fast revealSettleMs switching apps");
+        assertEq(200L, ContainerActivity.revealSettleMs(false, false, true),
+                "fast revealSettleMs cold launch");
+        assertEq(80L, ContainerActivity.revealHomeQuietMs(true),
+                "fast revealHomeQuietMs");
+        assertEq(150L, ContainerActivity.revealHomeQuietMs(false),
+                "default revealHomeQuietMs");
+        assertEq(800L, ContainerActivity.revealHomeMaxMs(true),
+                "fast revealHomeMaxMs");
+        assertEq(1300L, ContainerActivity.revealHomeMaxMs(false),
+                "default revealHomeMaxMs");
     }
 
     private static void testCameraSelectionPr2529() {

@@ -208,6 +208,26 @@ final class Setup {
         prefs(c).edit().putBoolean(PHANTOM_ADB, true).apply();
     }
 
+    /** Clears the unverified ADB confirmation after a suspected phantom-process kill. */
+    static void clearPhantomAdb(Context c) {
+        if (prefs(c).getBoolean(PHANTOM_ADB, false))
+            prefs(c).edit().remove(PHANTOM_ADB).apply();
+    }
+
+    /** Short English summary of the child-process limit state for device.txt and exit logs. */
+    static String phantomSummary(Context c) {
+        return phantomSummary(phantom(c));
+    }
+
+    static String phantomSummary(Phantom p) {
+        switch (p) {
+            case NONE: return "not needed";
+            case OFF: return "lifted (monitor off)";
+            case ADB: return "ADB confirmed (monitor on)";
+            default: return "monitor on";
+        }
+    }
+
     static final String PHANTOM_ADB_COMMANDS =
             "adb shell device_config set_sync_disabled_for_tests persistent\n"
             + "adb shell device_config put activity_manager max_phantom_processes 2147483647\n"

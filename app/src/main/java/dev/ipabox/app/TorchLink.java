@@ -7,7 +7,6 @@ import android.content.Context;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
-import android.hardware.camera2.CaptureRequest;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
 import android.os.Build;
@@ -41,48 +40,11 @@ final class TorchLink {
     static final int FLAG_HAS_FLASH = 1 << 2;
     static final int FLAG_KNOWN = 1 << 3;
 
-    private static volatile TorchLink instance;
+    private static TorchLink instance;
 
-    static void attachPreview(TorchLinkState.Preview preview, int maximum) {
-        TorchLink t = instance;
-        if (t == null) return;
-        synchronized (t.hwLock) {
-            synchronized (t.lock) { t.state.attachPreview(preview, maximum); }
-            t.publishStatus();
-        }
-    }
-
-    static void detachPreview(TorchLinkState.Preview preview) {
-        TorchLink t = instance;
-        if (t == null) return;
-        synchronized (t.lock) { t.state.detachPreview(preview); }
-        t.publishStatus();
-    }
-
-    static void previewApplied(TorchLinkState.Preview preview, int strength) {
-        TorchLink t = instance;
-        if (t == null) return;
-        synchronized (t.lock) { t.state.previewApplied(preview, strength); }
-        t.publishStatus();
-    }
-
-    static int cameraTorchMax(CameraCharacteristics info) {
-        if (!Boolean.TRUE.equals(info.get(CameraCharacteristics.FLASH_INFO_AVAILABLE))) return 0;
-        // Capture requests and CameraManager have different strength ranges.
-        if (Build.VERSION.SDK_INT >= 35) {
-            Integer max = info.get(CameraCharacteristics.FLASH_TORCH_STRENGTH_MAX_LEVEL);
-            if (max != null && max > 1) return max;
-        }
-        return 1;
-    }
-
-    static void applyPreviewTorch(CaptureRequest.Builder builder, int strength, int maxStrength) {
-        if (strength <= 0) return;
-        builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
-        builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH);
-        if (Build.VERSION.SDK_INT >= 35 && maxStrength > 1) {
-            builder.set(CaptureRequest.FLASH_STRENGTH_LEVEL, strength);
-        }
+    /** The LED of an open camera, lit by its capture requests. Answers with cameraTorchSet. */
+    interface CameraTorch {
+        void set(boolean on);
     }
 
     private final Context app;
@@ -95,6 +57,7 @@ final class TorchLink {
     private int maxStrength;
     private byte[] lastStatus;
     private boolean fresh;
+    private CameraTorch cameraTorch;
     private LocalSocket socket;
     private int pokeGen;
     private volatile boolean initialized;
@@ -134,6 +97,48 @@ final class TorchLink {
         }
         // Until the probe completes this link cannot own a torch or accept a request.
         if (t != null && t.initialized) t.turnOffIfOwned();
+    }
+
+    /** A camera is streaming. If it is the one with the LED, torch requests go to it until cameraClosed. */
+    static void cameraStreaming(String id, CameraTorch torch) {
+        TorchLink t;
+        synchronized (TorchLink.class) {
+            t = instance;
+        }
+        if (t == null || !t.initialized || !id.equals(t.cameraId)) return;
+        synchronized (t.lock) {
+            t.cameraTorch = torch;
+            t.state.setCamera(true);
+        }
+        t.publishStatus();
+    }
+
+    /** What the camera's repeating request does with the LED, once Android took a change. */
+    static void cameraTorchSet(CameraTorch torch, boolean on) {
+        TorchLink t;
+        synchronized (TorchLink.class) {
+            t = instance;
+        }
+        if (t == null) return;
+        synchronized (t.lock) {
+            if (t.cameraTorch != torch) return;
+            t.state.setCameraOn(on);
+        }
+        t.publishStatus();
+    }
+
+    static void cameraClosed(CameraTorch torch) {
+        TorchLink t;
+        synchronized (TorchLink.class) {
+            t = instance;
+        }
+        if (t == null) return;
+        synchronized (t.lock) {
+            if (t.cameraTorch != torch) return;
+            t.cameraTorch = null;
+            t.state.setCamera(false);
+        }
+        t.publishStatus();
     }
 
     static int levelToStrength(float level, int maxStrength) {
@@ -292,9 +297,14 @@ final class TorchLink {
             op = REQUEST_OFF;
         }
         synchronized (hwLock) {
+            final CameraTorch torch;
             synchronized (lock) {
                 if (socket != s) return;
-                if (op != REQUEST_RELEASE && state.requestPreview(op == REQUEST_ON ? level : 0)) return;
+                torch = cameraTorch;
+            }
+            if (torch != null) {
+                torch.set(op == REQUEST_ON);
+                return;
             }
             if (op == REQUEST_RELEASE) {
                 turnOffIfOwnedLocked();
@@ -347,11 +357,13 @@ final class TorchLink {
 
     private void turnOffIfOwnedLocked() {
         final int releaseAction;
+        final CameraTorch torch;
         synchronized (lock) {
-            if (state.requestPreview(0)) return;
+            torch = cameraTorch;
             releaseAction = state.beginReleaseIfOwned(callbackHandler != null,
                     cm != null && cameraId != null);
         }
+        if (torch != null) torch.set(false);  // an ON may still be on its way to the camera
         if (releaseAction == TorchLinkState.RELEASE_NOOP) return;
         try {
             cm.setTorchMode(cameraId, false);

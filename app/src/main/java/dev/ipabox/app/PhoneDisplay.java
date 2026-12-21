@@ -107,10 +107,13 @@ final class PhoneDisplay {
 
     String spec() { return mode() + "@" + scale; }
 
-    PhoneDisplay effective(List<String> args) {
-        boolean panel = false;
-        boolean seen = false;
-        String spec = null;
+    private static final class Args {
+        boolean panel, display;
+        String spec;
+    }
+
+    private static Args scan(List<String> args) {
+        Args found = new Args();
         for (int i = 0; i < args.size(); ) {
             String option = args.get(i++);
             if (option == null || !option.startsWith("-")) break;
@@ -125,17 +128,27 @@ final class PhoneDisplay {
                 continue;
             }
             String value = args.get(i++);
-            if ("--panel".equals(option)) panel = true;
+            if ("--panel".equals(option)) found.panel = true;
             else if ("--phone-display".equals(option)) {
-                seen = true;
-                spec = value;
+                found.display = true;
+                found.spec = value;
             }
         }
-        if (!seen) {
-            if (panel && (quality == AUTO || (points == 390 && quality == 3))) return null;
+        return found;
+    }
+
+    /** Whether args carries a real --phone-display option before the guest executable (#3734). */
+    static boolean overrides(List<String> args) {
+        return scan(args).display;
+    }
+
+    PhoneDisplay effective(List<String> args) {
+        Args found = scan(args);
+        if (!found.display) {
+            if (found.panel && (quality == AUTO || (points == 390 && quality == 3))) return null;
             return standard() ? null : this;
         }
-        PhoneDisplay asked = spec != null ? parse(spec) : null;
+        PhoneDisplay asked = found.spec != null ? parse(found.spec) : null;
         if (asked == null) throw new IllegalArgumentException("Invalid --phone-display");
         return asked;
     }

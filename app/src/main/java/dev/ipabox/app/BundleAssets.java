@@ -41,7 +41,7 @@ final class BundleAssets {
     static int install(File archive, String prefix, File to, boolean executableFiles, ModeSetter chmod)
             throws IOException {
         int files = 0;
-        File root = to.getCanonicalFile();
+        File root = new File(RealPath.canonical(to));
         String rootPrefix = root.getPath() + File.separator;
         Set<File> verifiedDirs = new HashSet<>();
         try (ZipFile apk = new ZipFile(archive)) {
@@ -49,7 +49,7 @@ final class BundleAssets {
                 ZipEntry e = all.nextElement();
                 if (e.isDirectory() || !e.getName().startsWith(prefix)) continue;
                 File f = new File(to, e.getName().substring(prefix.length()));
-                if (!f.getCanonicalPath().startsWith(rootPrefix)) continue;
+                if (!RealPath.canonical(f).startsWith(rootPrefix)) continue;
                 files++;
                 File parent = f.getParentFile();
                 if (!parent.isDirectory() && !parent.mkdirs())
