@@ -38,7 +38,10 @@ final class PanelLink {
     static final int USAGE_RETURN = 0x28;
     static final int USAGE_POWER = VolumeKeys.POWER,
             USAGE_VOLUME_UP = VolumeKeys.VOLUME_UP,
-            USAGE_VOLUME_DOWN = VolumeKeys.VOLUME_DOWN;
+            USAGE_VOLUME_DOWN = VolumeKeys.VOLUME_DOWN,
+            USAGE_PLAY_PAUSE = 0xCD,
+            USAGE_NEXT_TRACK = 0xB5,
+            USAGE_PREV_TRACK = 0xB6;
 
     interface Listener {
         /** A frame: width * height RGBA pixels, valid until return. True if the bitmap path used it. */
@@ -255,6 +258,27 @@ final class PanelLink {
     private void sendRinger() {
         RingerState s = ringerState;
         send(packet(KEY).putInt(0x0B).putInt(0x2E).putInt(s.ring ? 1 : 0).putInt((int) s.seq));
+    }
+
+    static boolean sendMediaKeyToGuest(android.content.Context c, int usage) {
+        PanelLink live = connectedInstance();
+        if (live != null) {
+            live.keyPair(PAGE_CONSUMER, usage, true, usage, false);
+            return true;
+        }
+        File sockPath = socketPath(c);
+        if (!sockPath.exists()) return false;
+        try (HostSocket s = HostSocket.connect(sockPath)) {
+            OutputStream out = s.getOutputStream();
+            out.write(packet(NO_PICTURES).putInt(1).putInt(0).putInt(0).putInt(0).array());
+            out.write(packet(KEY).putInt(PAGE_CONSUMER).putInt(usage).putInt(1).putInt(0).array());
+            out.write(packet(KEY).putInt(PAGE_CONSUMER).putInt(usage).putInt(0).putInt(0).array());
+            out.flush();
+            return true;
+        } catch (IOException e) {
+            android.util.Log.w("IpaBoxMedia", "control media key connect failed", e);
+            return false;
+        }
     }
 
     static boolean sendRingerToGuest(android.content.Context c, RingerState state) {

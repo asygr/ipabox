@@ -41,8 +41,16 @@ final class MicLink {
         return c.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
     }
 
+    static boolean desired(Context c) {
+        return ContainerDevice.current(c).isPhone() && enabled(c);
+    }
+
+    static boolean shouldNotifyRestartOnGrant(boolean isPhone, boolean granted, boolean alreadyAvailable) {
+        return isPhone && granted && !alreadyAvailable;
+    }
+
     static boolean ask(Activity a) {
-        if (enabled(a)) return false;
+        if (!ContainerDevice.current(a).isPhone() || enabled(a)) return false;
         android.content.SharedPreferences prefs = a.getSharedPreferences("panel", Context.MODE_PRIVATE);
         if (prefs.getBoolean(ASKED, false)) return false;
         prefs.edit().putBoolean(ASKED, true).apply();
@@ -56,7 +64,7 @@ final class MicLink {
 
     // Only cold boot can expose a new input device; reconnect checks existing pipes without creating new ones.
     static void prepare(Context c, File home) {
-        if (!enabled(c)) {
+        if (!desired(c)) {
             removePipes(home);
             return;
         }
@@ -102,7 +110,7 @@ final class MicLink {
 
     static boolean available(Context c) {
         File home = Kernel.home(c);
-        if (!enabled(c)) {
+        if (!desired(c)) {
             removePipes(home);
             return false;
         }
@@ -111,7 +119,7 @@ final class MicLink {
 
     void focus(boolean focused) {
         synchronized (gate) {
-            if (!focused || !enabled(app)) {
+            if (!focused || !desired(app)) {
                 Thread old = worker;
                 worker = null;
                 if (old != null) old.interrupt();
@@ -170,7 +178,8 @@ final class MicLink {
                     break;
                 } catch (Exception e) {
                     if (worker != current || !available(app)) break;
-                    Log.w("MicLink", "Input unavailable, waiting for fresh demand: " + e.getClass().getSimpleName());
+                    Log.w("MicLink", "Input unavailable, waiting for fresh demand: "
+                            + e.getClass().getSimpleName() + ": " + e.getMessage());
                 }
                 try {
                     Thread.sleep(1000);
@@ -197,6 +206,43 @@ final class MicLink {
         }
         if (echo != null) echo.release();
         return null;
+    }
+
+    private AudioRecord openRecorder(int min, String[] sourceNameOut) throws IOException {
+        int[] sources = {
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.MIC
+        };
+        String[] names = {"VOICE_RECOGNITION", "MIC"};
+        int bufSize = Math.max(min, 7680);
+        for (int i = 0; i < sources.length; i++) {
+            AudioRecord candidate = null;
+            try {
+                candidate = new AudioRecord(sources[i], 48000,
+                        AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufSize);
+                if (candidate.getState() != AudioRecord.STATE_INITIALIZED) {
+                    Log.w("MicLink", "AudioRecord init failed for source=" + names[i]);
+                    candidate.release();
+                    continue;
+                }
+                if (worker != Thread.currentThread() || !enabled(app)) {
+                    candidate.release();
+                    return null;
+                }
+                candidate.startRecording();
+                if (candidate.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
+                    sourceNameOut[0] = names[i];
+                    return candidate;
+                }
+                Log.w("MicLink", "AudioRecord did not start for source=" + names[i]
+                        + " state=" + candidate.getRecordingState());
+                candidate.release();
+            } catch (IllegalArgumentException | IllegalStateException e) {
+                Log.w("MicLink", "AudioRecord error for source=" + names[i] + ": " + e.getMessage());
+                if (candidate != null) candidate.release();
+            }
+        }
+        throw new IOException("AudioRecord did not start");
     }
 
     private void serveDemand() throws Exception {
@@ -238,6 +284,7 @@ final class MicLink {
                         recorder = null;
                         Os.close(pcm);
                         pcm = null;
+                        Log.i("MicLink", "recording idle stop");
                     }
                     continue;
                 }
@@ -248,14 +295,12 @@ final class MicLink {
                     fade = 0;
                     int min = AudioRecord.getMinBufferSize(48000, AudioFormat.CHANNEL_IN_MONO,
                             AudioFormat.ENCODING_PCM_16BIT);
-                    recorder = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 48000,
-                            AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min, 7680));
-                    if (worker != Thread.currentThread() || !enabled(app)) return;
                     nextCheck = SystemClock.elapsedRealtime() + 100;
-                    recorder.startRecording();
-                    if (recorder.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING)
-                        throw new IOException("AudioRecord did not start");
+                    String[] sourceName = new String[1];
+                    recorder = openRecorder(min, sourceName);
+                    if (recorder == null || worker != Thread.currentThread() || !enabled(app)) return;
                     echo = echoCanceller(recorder);
+                    Log.i("MicLink", "recording started: source=" + sourceName[0] + " aec=" + (echo != null));
                 }
                 int n = recorder.read(samples, 0, samples.length, AudioRecord.READ_NON_BLOCKING);
                 if (worker != Thread.currentThread()) return;

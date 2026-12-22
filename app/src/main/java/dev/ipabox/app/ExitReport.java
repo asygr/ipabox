@@ -10,6 +10,7 @@ import android.os.SystemClock;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Map;
 import java.util.UUID;
 
 /** Keep only the last unexpected exit, independent of the container Activity lifetime. */
@@ -86,10 +87,42 @@ final class ExitReport {
         }
     }
 
+    static String guestSystem(Context c) {
+        return ContainerDevice.current(c).isPhone() ? "iOS" : "iPadOS";
+    }
+
+    // The last failure can predate the logs. Never include a different guest or app version.
+    static synchronized String archiveDetail(Context c, String system) {
+        try {
+            return archiveDetail(prefs(c).getAll(), versionOf(c), system);
+        } catch (RuntimeException ignored) {
+            return ""; // An unreadable preference must not prevent sharing the logs.
+        }
+    }
+
+    static String archiveDetail(Map<String, ?> record, String version, String system) {
+        if (!(record.get(KEY) instanceof String) || !version.equals(record.get("version"))
+                || !system.equals(record.get("system")) || !(record.get("code") instanceof Integer)
+                || !(record.get("seconds") instanceof Long) || !(record.get("time") instanceof String)) return "";
+        int code = (Integer) record.get("code");
+        long seconds = (Long) record.get("seconds");
+        if (seconds < 0 || (code != 0 && Kernel.expectedExit(code))) return "";
+        Instant time;
+        try {
+            time = Instant.parse((String) record.get("time"));
+        } catch (java.time.format.DateTimeParseException ignored) {
+            return "";
+        }
+        // Zero here means the kernel could not be launched.
+        return "\n- Last recorded " + system + " failure (may be from an earlier boot): " + time
+                + (code == 0 ? ", kernel launch failed" : ", status " + code + " after " + seconds + " s");
+    }
+
     static synchronized void save(Context c, int code, long seconds, int category) {
         prefs(c).edit().clear()
                 .putString(KEY, UUID.randomUUID().toString())
                 .putString("version", versionOf(c))
+                .putString("system", guestSystem(c))
                 .putInt("api", Build.VERSION.SDK_INT)
                 .putString("time", Instant.now().truncatedTo(ChronoUnit.MINUTES).toString())
                 .putInt("code", code)

@@ -63,6 +63,7 @@ public final class ContainerSettings {
     private static final String KEY_HW_VIDEO_DECODE = "hw_video_decode_enabled";
     private static final String KEY_CAMERA = "iphone_camera_enabled";
     private static final String KEY_BACKGROUND_AUDIO = "background_audio";
+    private static final String KEY_CARPLAY = "carplay_enabled";
     private static final String KEY_SILEO = "sileo_enabled";
     private static final String KEY_TWEAKS = "tweaks_enabled";
     private static final String KEY_DEV_BRIDGE = "dev_bridge_enabled";
@@ -263,6 +264,14 @@ public final class ContainerSettings {
 
     static void setBackgroundAudioEnabled(Context c, boolean enabled) {
         prefs(c).edit().putBoolean(KEY_BACKGROUND_AUDIO, enabled).apply();
+    }
+
+    static boolean isCarPlayEnabled(Context c) {
+        return android.os.Build.VERSION.SDK_INT >= 36 && prefs(c).getBoolean(KEY_CARPLAY, false);
+    }
+
+    static void setCarPlayEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean(KEY_CARPLAY, enabled).apply();
     }
 
     static boolean isSileoEnabled(Context c) {

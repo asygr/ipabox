@@ -48,7 +48,8 @@ final class Kernel {
     private static boolean gpuGaveUp;
     static volatile Runnable onGpuLost;
     static volatile Runnable onGpuRestarted;
-    private static int generation;
+    private static volatile int generation;
+    private static volatile int carPlayBluetoothBoot = -1;
     private static final Object exitLock = new Object();
     private static int analyzedBoot;
     private static int phantomKilledBoot;
@@ -132,10 +133,9 @@ final class Kernel {
         return gpuSettingOn && hostExists && !noGpuFile;
     }
 
-    static boolean isHealthy(Context c) {
-        if (!isRunning(c)) return false;
+    static boolean expectsGpu(Context c) {
         File home = home(c);
-        boolean expectGpu = expectsGpu(
+        return expectsGpu(
                 process != null,
                 bootedInSafeMode,
                 bootedWithGpu,
@@ -143,7 +143,19 @@ final class Kernel {
                 ContainerSettings.isGpuEnabled(c),
                 new File(c.getApplicationInfo().nativeLibraryDir, GpuHost.HOST).exists(),
                 new File(home, "no-gpu").exists());
-        return !expectGpu || isGpuHostRunning();
+    }
+
+    static boolean isHealthy(Context c) {
+        if (!isRunning(c)) return false;
+        return !expectsGpu(c) || isGpuHostRunning();
+    }
+
+    static boolean isRunningWithGpu(Context c) {
+        return isRunning(c) && expectsGpu(c);
+    }
+
+    static boolean isRunningOnCpu(Context c) {
+        return isRunning(c) && !expectsGpu(c);
     }
 
     static PhoneDisplay phoneDisplay(Context c) {
@@ -196,6 +208,9 @@ final class Kernel {
         File home = device.home(c);
         home.mkdirs();
         List<String> extra = safe ? java.util.Collections.emptyList() : lines(new File(home, "ikernel.args"));
+        boolean carPlay = BootStats.takeCarPlay(extra) || (!safe && ContainerSettings.isCarPlayEnabled(c));
+        boolean wirelessIap = BootStats.takeCarPlayBluetooth(extra);
+        List<String> program = safe ? java.util.Collections.emptyList() : lines(new File(home, "ikernel.run"));
         List<String> decoders = takeDecoderOptions(extra);
         if (!safe && ContainerSettings.isHwVideoDecodeEnabled(c)) {
             if (!decoders.contains(AVC_DECODER)) decoders.add(AVC_DECODER);
@@ -224,6 +239,7 @@ final class Kernel {
         ContainerBridge.clearAllPendingCommands(c);
         ContainerBridge.clearLastLaunchResult(c);
         ContainerBridge.clearForegroundState(c);
+        ContainerBridge.clearNowPlayingState(c);
         String ikernel = c.getApplicationInfo().nativeLibraryDir + "/libikernel.so";
         File panelSocket = PanelLink.socketPath(c);
         lastPanelSocket = panelSocket;
@@ -248,7 +264,10 @@ final class Kernel {
         } else {
             Log.w(TAG, "libikernel.so lacks --torch-socket; skipping");
         }
-        if (device.isPhone() && !safe && BluetoothLink.supported(c)) {
+        boolean bluetooth = device.isPhone() && !safe && BluetoothLink.supported(c);
+        boolean regularPhone = bluetooth && Build.VERSION.SDK_INT >= 36 && program.isEmpty();
+        CarPlay.configure(c, regularPhone && carPlay);
+        if (bluetooth) {
             if (binaryContainsCString(ikernelFile, "--bluetooth-socket")) {
                 cmd.add("--bluetooth-socket");
                 cmd.add(BluetoothLink.path(c).getPath());
@@ -303,6 +322,18 @@ final class Kernel {
                 awaitPrep.run();
             }
         }
+        boolean displayReady = CarPlay.enabled(c);
+        boolean enableIap = regularPhone && (wirelessIap || displayReady);
+        if (enableIap) {
+            String flag = displayReady ? "--carplay" : "--carplay-bluetooth";
+            if (binaryContainsCString(ikernelFile, flag)) {
+                cmd.add(flag);
+            } else {
+                Log.w(TAG, "libikernel.so lacks " + flag + "; skipping");
+                enableIap = false;
+                if (displayReady) CarPlay.stop();
+            }
+        }
         boolean sileo = sileoSetting && SileoBootstrap.isInstalled(root);
         boolean tweaks = sileo && ContainerSettings.isTweaksEnabled(c);
         bootedInSafeMode = safe;
@@ -319,7 +350,6 @@ final class Kernel {
         }
         if (sileo && !extra.contains("--sileo")) cmd.add("--sileo");
         if (tweaks && !extra.contains("--tweaks")) cmd.add("--tweaks");
-        List<String> program = safe ? java.util.Collections.emptyList() : lines(new File(home, "ikernel.run"));
         boolean repair = !safe && IconCache.eligible(true, program, gpu, extra)
                 && ContainerSettings.isRebuildIconsRequested(c, device.model);
         if (repair) {
@@ -355,6 +385,7 @@ final class Kernel {
                     .redirectErrorStream(true)
                     .redirectOutput(new File(home, "ikernel.log"))
                     .start();
+            if (enableIap) carPlayBluetoothBoot = generation;
             synchronized (boot) {
                 boot.launched = android.os.SystemClock.elapsedRealtime();
                 boot.child = process;
@@ -372,6 +403,7 @@ final class Kernel {
                         generation, restartedForGpu);
             }
             Log.i(TAG, "booted: " + ikernel);
+            MediaBridge.start(c);
             TorchLink.poke();
             if (ContainerSettings.isKeepAliveEnabled(c)) ContainerKeepAliveService.start(c);
             return State.RUNNING;
@@ -409,6 +441,10 @@ final class Kernel {
 
     static synchronized int generation() {
         return generation;
+    }
+
+    static boolean carPlayBluetooth() {
+        return carPlayBluetoothBoot == generation && started() && !ended();
     }
 
     static void end(int boot) {
@@ -614,6 +650,7 @@ final class Kernel {
 
     private static void powerOffForGpuRestart(Context c) {
         AudioLink.stopLive();
+        BluetoothOutput.stopLive();
         WifiLink.stop();
         VolumeSync.stop();
         AndroidFolder.stop();
@@ -630,6 +667,8 @@ final class Kernel {
         ContainerBridge.clearAllPendingCommands(c);
         ContainerBridge.clearLastLaunchResult(c);
         ContainerBridge.clearForegroundState(c);
+        ContainerBridge.clearNowPlayingState(c);
+        MediaBridge.stop(c);
     }
 
     private static boolean awaitPanelGone(Context c) {
@@ -676,6 +715,7 @@ final class Kernel {
 
     static synchronized void shutdown() {
         AudioLink.stopLive();
+        BluetoothOutput.stopLive();
         ContainerKeepAliveService.stopRunningInstance();
         gpuGaveUp = false;
         WifiLink.stop();
@@ -699,6 +739,8 @@ final class Kernel {
         ContainerBridge.clearAllPendingCommands(c);
         ContainerBridge.clearLastLaunchResult(c);
         ContainerBridge.clearForegroundState(c);
+        ContainerBridge.clearNowPlayingState(c);
+        MediaBridge.stop(c);
     }
 
     /** Accepts a delayed package reboot only while its original guest boot still owns it. */
@@ -773,6 +815,7 @@ final class Kernel {
     private static void killAll() {
         closeVideo();
         AudioLink.stopLive();
+        BluetoothOutput.stopLive();
         long began = android.os.SystemClock.uptimeMillis();
         GpuHost.clearHostProcess();
         File[] entries = new File("/proc").listFiles();

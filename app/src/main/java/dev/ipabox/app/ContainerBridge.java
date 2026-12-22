@@ -208,6 +208,40 @@ final class ContainerBridge {
         return sendCommand(c, "import_photos 1\n");
     }
 
+    static boolean requestMediaCommand(Context c, String action) {
+        if (action == null || action.isEmpty()
+                || action.indexOf('\n') >= 0
+                || action.indexOf('\r') >= 0
+                || action.indexOf(' ') >= 0) {
+            return false;
+        }
+        return sendCommand(c, "media " + action + "\n");
+    }
+
+    static boolean requestMediaSeek(Context c, long positionMs) {
+        return sendCommand(c, "media seek:" + Math.max(0L, positionMs) + "\n");
+    }
+
+    static boolean requestMediaRefresh(Context c) {
+        return sendCommand(c, "media refresh\n");
+    }
+
+    static String readNowPlayingJson(Context c) {
+        return readFileText(new File(controlDir(c), ".now-playing.json"), 16384);
+    }
+
+    static File nowPlayingArtFile(Context c) {
+        return new File(controlDir(c), ".now-playing-art");
+    }
+
+    static void clearNowPlayingState(Context c) {
+        File dir = controlDir(c);
+        new File(dir, ".now-playing.json").delete();
+        new File(dir, ".now-playing.json.part").delete();
+        new File(dir, ".now-playing-art").delete();
+        new File(dir, ".now-playing-art.part").delete();
+    }
+
     static String readPhotoImportResult(Context c) {
         return readSmallFile(new File(controlDir(c), ".photo-import"));
     }
@@ -228,10 +262,14 @@ final class ContainerBridge {
     }
 
     private static String readSmallFile(File f) {
-        if (!f.isFile() || f.length() == 0 || f.length() > 4096) return null;
+        return readFileText(f, 4096);
+    }
+
+    private static String readFileText(File f, int maxBytes) {
+        if (!f.isFile() || f.length() == 0 || f.length() > maxBytes) return null;
         try (FileInputStream in = new FileInputStream(f)) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[256];
+            byte[] buf = new byte[512];
             for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
             return out.toString("UTF-8").trim();
         } catch (IOException ignored) {

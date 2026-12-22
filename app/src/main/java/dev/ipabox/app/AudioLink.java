@@ -9,9 +9,7 @@ import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioTimestamp;
 import android.media.AudioTrack;
-import android.media.MediaMetadata;
 import android.media.session.MediaSession;
-import android.media.session.PlaybackState;
 import android.os.Build;
 import android.os.PowerManager;
 import android.os.Process;
@@ -26,18 +24,23 @@ import java.nio.ByteOrder;
 
 /**
  * Container audio link client (reads PCM stream from guest iDroidAudio HAL over private Unix socket).
- * Uses low-latency AudioTrack with a compact jitter cushion, stops on idle silence, manages
+ * Uses standard AudioTrack (preserving Android system audio effects) with a compact jitter cushion, stops on idle silence, manages
  * audio focus, and exposes output latency so HapticLink stays synced with speaker output.
  */
 final class AudioLink {
     private static final String TAG = "IpaBoxAudio";
     private static final int FORMAT = 0x55414449;  // 'IDAU'
-    private static final int IDLE_MS = 50;
-    private static final int TARGET_MS = 25;
-    private static final int BUFFER_MS = 60;
-    private static final int MAX_LAG_MS = 120;
+    private static final int IDLE_MS = 60;
+    private static final int TARGET_MS = 45;
+    private static final int BUFFER_MS = 100;
+    private static final int TRACK_CAPACITY_MS = 400;
+    private static final int MAX_LAG_MS = 180;
     private static final int MAX_SYNC_MS = 250;
     private static final int DEFAULT_HAL_MS = 25;
+    private static final int UNDERRUN_CUSHION_MS = 25;
+    private static final int FADE_IN_MS = 3;
+    private static final long PROFILE_SETTLE_MS = 20_000L;
+    private static final long UNDERRUN_LOG_INTERVAL_MS = 5_000L;
     /** Retry cadence for a denied/delayed focus request that got no callback. */
     private static final long FOCUS_RETRY_MS = 1000;
 
@@ -60,20 +63,19 @@ final class AudioLink {
 
         static AudioProfile forMode(boolean background) {
             return background
-                    ? new AudioProfile(320, 120, 600, 150, 600, false)
-                    : new AudioProfile(BUFFER_MS, TARGET_MS, MAX_LAG_MS, IDLE_MS, MAX_SYNC_MS, true);
+                    ? new AudioProfile(400, 160, 700, 150, 700, false)
+                    : new AudioProfile(BUFFER_MS, TARGET_MS, MAX_LAG_MS, IDLE_MS, MAX_SYNC_MS, false);
         }
     }
 
     private static volatile boolean backgroundMode;
-    private static volatile MediaSession.Token liveMediaToken;
 
     static void setBackgroundMode(boolean background) {
         backgroundMode = background;
     }
 
     static MediaSession.Token liveMediaSessionToken() {
-        return liveMediaToken;
+        return MediaBridge.sessionToken();
     }
 
     private final Context app;
@@ -104,7 +106,6 @@ final class AudioLink {
     private volatile boolean trackWantsFocus;
     private long nextFocusRetryMs;
     private PowerManager.WakeLock wakeLock;
-    private MediaSession mediaSession;
     private boolean playbackKeepAliveHeld;
 
     private static AudioLink live;
@@ -182,6 +183,7 @@ final class AudioLink {
         if (!running || started || path == null) return;
         this.path = path;
         started = true;
+        MediaBridge.start(app);
         thread = new Thread(this::run, "audio-link");
         thread.start();
     }
@@ -333,36 +335,10 @@ final class AudioLink {
             } catch (RuntimeException e) {
                 Log.w(TAG, "audio wake lock acquire failed", e);
             }
-            try {
-                if (mediaSession == null) {
-                    mediaSession = new MediaSession(app, "IpaBoxAudio");
-                    mediaSession.setMetadata(new MediaMetadata.Builder()
-                            .putString(MediaMetadata.METADATA_KEY_TITLE, "IpaBox")
-                            .build());
-                }
-                mediaSession.setPlaybackState(new PlaybackState.Builder()
-                        .setState(PlaybackState.STATE_PLAYING, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1f)
-                        .build());
-                mediaSession.setActive(true);
-                liveMediaToken = mediaSession.getSessionToken();
-                ContainerKeepAliveService.onMediaSessionChanged(app, liveMediaToken);
-            } catch (RuntimeException e) {
-                Log.w(TAG, "audio media session activate failed", e);
-            }
+            MediaBridge.onAudioStreamActive(app, true);
             playbackKeepAliveHeld = true;
         } else {
-            liveMediaToken = null;
-            ContainerKeepAliveService.onMediaSessionChanged(app, null);
-            try {
-                if (mediaSession != null) {
-                    mediaSession.setPlaybackState(new PlaybackState.Builder()
-                            .setState(PlaybackState.STATE_PAUSED, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 0f)
-                            .build());
-                    mediaSession.setActive(false);
-                }
-            } catch (RuntimeException e) {
-                Log.w(TAG, "audio media session pause failed", e);
-            }
+            MediaBridge.onAudioStreamActive(app, false);
             try {
                 if (wakeLock != null && wakeLock.isHeld()) {
                     wakeLock.release();
@@ -376,22 +352,102 @@ final class AudioLink {
 
     private void releasePlaybackKeepAlive() {
         setPlaybackKeepAlive(false);
-        try {
-            if (mediaSession != null) {
-                mediaSession.release();
-            }
-        } catch (RuntimeException ignored) {
-        } finally {
-            mediaSession = null;
-            wakeLock = null;
+        wakeLock = null;
+    }
+
+    /**
+     * Deadband-hysteresis playback-rate controller: keeps exact 1:1 {@code rate} inside the
+     * deadband (bypassing AudioFlinger software resampling) and applies gentle <=0.15% drift
+     * correction only when buffer level meaningfully diverges from target.
+     */
+    static int computeTargetRate(int rate, float levelFrames, int targetFrames,
+                                 int currentRate, boolean background) {
+        int deadband = Math.max(rate * (background ? 55 : 15) / 1000, targetFrames / 3);
+        float err = levelFrames - targetFrames;
+        float absErr = Math.abs(err);
+        int threshold = (currentRate == rate) ? deadband : Math.max(1, deadband / 2);
+        if (absErr <= threshold) return rate;
+        float excess = absErr - (deadband * 0.5f);
+        float norm = Math.min(1f, excess / Math.max(1f, (float) deadband));
+        int steps = Math.max(1, Math.min(6, Math.round(norm * 6)));
+        int stepHz = Math.max(1, rate / 4000);
+        return rate + (err > 0f ? steps : -steps) * stepHz;
+    }
+
+    /**
+     * Applies an in-place linear fade-in ramp over {@code fadeFrames} starting at
+     * {@code startFrame} for little-endian 32-bit float or 16-bit signed PCM.
+     */
+    static int applyFadeIn(byte[] samples, int lengthBytes, int channels, int bits,
+                           int startFrame, int fadeFrames) {
+        if (samples == null || lengthBytes <= 0 || fadeFrames <= 0 || startFrame >= fadeFrames || channels <= 0) {
+            return startFrame;
         }
+        int bytesPerSample = bits / 8;
+        if (bytesPerSample != 2 && bytesPerSample != 4) return startFrame;
+        int frameBytes = channels * bytesPerSample;
+        int totalFrames = lengthBytes / frameBytes;
+        int framesToRamp = Math.min(totalFrames, fadeFrames - startFrame);
+        if (bits == 32) {
+            for (int f = 0; f < framesToRamp; f++) {
+                float gain = (startFrame + f) / (float) fadeFrames;
+                int base = f * frameBytes;
+                for (int c = 0; c < channels; c++) {
+                    int off = base + c * 4;
+                    int raw = (samples[off] & 0xFF)
+                            | ((samples[off + 1] & 0xFF) << 8)
+                            | ((samples[off + 2] & 0xFF) << 16)
+                            | ((samples[off + 3] & 0xFF) << 24);
+                    int out = Float.floatToRawIntBits(Float.intBitsToFloat(raw) * gain);
+                    samples[off] = (byte) (out & 0xFF);
+                    samples[off + 1] = (byte) ((out >>> 8) & 0xFF);
+                    samples[off + 2] = (byte) ((out >>> 16) & 0xFF);
+                    samples[off + 3] = (byte) ((out >>> 24) & 0xFF);
+                }
+            }
+        } else {
+            for (int f = 0; f < framesToRamp; f++) {
+                float gain = (startFrame + f) / (float) fadeFrames;
+                int base = f * frameBytes;
+                for (int c = 0; c < channels; c++) {
+                    int off = base + c * 2;
+                    short s = (short) ((samples[off] & 0xFF) | ((samples[off + 1] & 0xFF) << 8));
+                    int scaled = Math.round(s * gain);
+                    if (scaled > 32767) scaled = 32767;
+                    else if (scaled < -32768) scaled = -32768;
+                    samples[off] = (byte) (scaled & 0xFF);
+                    samples[off + 1] = (byte) ((scaled >>> 8) & 0xFF);
+                }
+            }
+        }
+        return startFrame + framesToRamp;
+    }
+
+    private static int alignToFrame(int bytes, int frame) {
+        return bytes + (frame - bytes % frame) % frame;
+    }
+
+    private static int applyProfileToTrack(AudioTrack track, int rate, int frame,
+                                           int minBytes, AudioProfile profile,
+                                           boolean updateStartThreshold) {
+        int capFrames = track.getBufferCapacityInFrames();
+        if (capFrames <= 0) capFrames = Math.max(1, track.getBufferSizeInFrames());
+        int minFrames = Math.max(1, minBytes / frame);
+        int wantFrames = Math.max(minFrames, Math.min(capFrames, rate * profile.bufferMs / 1000));
+        int applied = track.setBufferSizeInFrames(wantFrames);
+        int bufFrames = applied > 0 ? applied : Math.max(1, track.getBufferSizeInFrames());
+        if (updateStartThreshold && Build.VERSION.SDK_INT >= 31) {
+            int target = Math.min(rate * profile.targetMs / 1000, Math.max(1, bufFrames / 2));
+            track.setStartThresholdInFrames(target);
+        }
+        return bufFrames;
     }
 
     private static AudioTrack buildAudioTrack(AudioAttributes attrs, int rate, int mask,
                                               int encoding, int frame, int minBytes,
                                               AudioProfile profile) {
-        int bufBytes = Math.max(minBytes, rate * profile.bufferMs / 1000 * frame);
-        bufBytes += (frame - bufBytes % frame) % frame;
+        int capMs = Math.max(TRACK_CAPACITY_MS, profile.bufferMs);
+        int capBytes = alignToFrame(Math.max(minBytes, rate * capMs / 1000 * frame), frame);
         int perfMode = profile.lowLatency
                 ? AudioTrack.PERFORMANCE_MODE_LOW_LATENCY
                 : AudioTrack.PERFORMANCE_MODE_NONE;
@@ -400,13 +456,11 @@ final class AudioLink {
                 .setAudioFormat(new AudioFormat.Builder()
                         .setSampleRate(rate).setChannelMask(mask)
                         .setEncoding(encoding).build())
-                .setBufferSizeInBytes(bufBytes)
+                .setBufferSizeInBytes(capBytes)
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .setPerformanceMode(perfMode)
                 .build();
-        int bufFrames = Math.max(1, built.getBufferSizeInFrames());
-        int target = Math.min(rate * profile.targetMs / 1000, Math.max(1, bufFrames / 2));
-        if (Build.VERSION.SDK_INT >= 31) built.setStartThresholdInFrames(target);
+        applyProfileToTrack(built, rate, frame, minBytes, profile, true);
         return built;
     }
 
@@ -449,11 +503,11 @@ final class AudioLink {
                 if (minBytes <= 0) throw new IOException("AudioTrack.getMinBufferSize: " + minBytes);
                 boolean activeBg = backgroundMode;
                 AudioProfile profile = AudioProfile.forMode(activeBg);
-                int bufBytes = Math.max(minBytes, rate * profile.bufferMs / 1000 * frame);
-                bufBytes += (frame - bufBytes % frame) % frame;
+                boolean activeLowLatency = profile.lowLatency;
                 track = buildAudioTrack(attrs, rate, mask, encoding, frame, minBytes, profile);
                 appliedGain = -1f;
-                int bufFrames = Math.max(1, track.getBufferSizeInFrames());
+                int bufFrames = applyProfileToTrack(track, rate, frame, minBytes, profile, true);
+                int bufBytes = bufFrames * frame;
                 int target = Math.min(rate * profile.targetMs / 1000, Math.max(1, bufFrames / 2));
                 int holdChunkFrames = Math.min(target, Math.max(1, rate * AudioIdlePolicy.HOLD_CHUNK_MS / 1000));
                 int holdKeepFrames = Math.min(target, Math.max(holdChunkFrames, rate * AudioIdlePolicy.HOLD_KEEP_MS / 1000));
@@ -461,6 +515,10 @@ final class AudioLink {
                 int keepBytes = (target + rate * 15 / 1000) * frame;
                 byte[] buf = new byte[Math.max(frame, rate / 100 * frame)];
                 byte[] cushion = new byte[target * frame];
+                int underrunCushionBytes = Math.min(cushion.length,
+                        Math.max(frame, rate * UNDERRUN_CUSHION_MS / 1000 * frame));
+                int fadeFramesTotal = Math.max(1, rate * FADE_IN_MS / 1000);
+                int fadeCursor = fadeFramesTotal;
                 ByteBuffer pcm = ByteBuffer.allocateDirect(Math.max(buf.length, cushion.length));
                 int carry = 0;
                 float level = 0;
@@ -472,54 +530,92 @@ final class AudioLink {
                 boolean rateAdjustable = true;
                 boolean trackActive = false;
                 long drainDeadline = 0;
+                long profileSettleUntilMs = 0L;
+                int lastUnderrunCount = track.getUnderrunCount();
+                long lastUnderrunLogMs = 0L;
+                int loopIter = 0;
                 int halLatencyMs = DEFAULT_HAL_MS;
                 AudioIdlePolicy idlePolicy = new AudioIdlePolicy();
                 idlePolicy.setBackground(activeBg);
                 while (running) {
                     if (backgroundMode != activeBg) {
+                        boolean wasBg = activeBg;
                         activeBg = backgroundMode;
                         profile = AudioProfile.forMode(activeBg);
                         idlePolicy.setBackground(activeBg);
-                        if (track != null) {
+                        if (track != null && profile.lowLatency == activeLowLatency) {
+                            bufFrames = applyProfileToTrack(track, rate, frame, minBytes, profile, !trackActive);
+                            bufBytes = bufFrames * frame;
+                            target = Math.min(rate * profile.targetMs / 1000, Math.max(1, bufFrames / 2));
+                            holdChunkFrames = Math.min(target, Math.max(1, rate * AudioIdlePolicy.HOLD_CHUNK_MS / 1000));
+                            holdKeepFrames = Math.min(target, Math.max(holdChunkFrames, rate * AudioIdlePolicy.HOLD_KEEP_MS / 1000));
+                            maxLagBytes = Math.max(bufBytes, rate * profile.maxLagMs / 1000 * frame);
+                            keepBytes = (target + rate * 15 / 1000) * frame;
+                            cushion = new byte[target * frame];
+                            underrunCushionBytes = Math.min(cushion.length,
+                                    Math.max(frame, rate * UNDERRUN_CUSHION_MS / 1000 * frame));
+                            if (cushion.length > pcm.capacity()) {
+                                pcm = ByteBuffer.allocateDirect(Math.max(buf.length, cushion.length));
+                            }
                             if (trackActive) {
-                                try { track.stop(); } catch (IllegalStateException ignored) { }
+                                s.setSoTimeout(profile.idleMs);
+                                profileSettleUntilMs = (wasBg && !activeBg)
+                                        ? android.os.SystemClock.uptimeMillis() + PROFILE_SETTLE_MS
+                                        : 0L;
+                            } else {
+                                level = target;
+                                profileSettleUntilMs = 0L;
                             }
-                            track.release();
-                        }
-                        bufBytes = Math.max(minBytes, rate * profile.bufferMs / 1000 * frame);
-                        bufBytes += (frame - bufBytes % frame) % frame;
-                        track = buildAudioTrack(attrs, rate, mask, encoding, frame, minBytes, profile);
-                        appliedGain = -1f;
-                        bufFrames = Math.max(1, track.getBufferSizeInFrames());
-                        target = Math.min(rate * profile.targetMs / 1000, Math.max(1, bufFrames / 2));
-                        holdChunkFrames = Math.min(target, Math.max(1, rate * AudioIdlePolicy.HOLD_CHUNK_MS / 1000));
-                        holdKeepFrames = Math.min(target, Math.max(holdChunkFrames, rate * AudioIdlePolicy.HOLD_KEEP_MS / 1000));
-                        maxLagBytes = Math.max(bufBytes, rate * profile.maxLagMs / 1000 * frame);
-                        keepBytes = (target + rate * 15 / 1000) * frame;
-                        cushion = new byte[target * frame];
-                        pcm = ByteBuffer.allocateDirect(Math.max(buf.length, cushion.length));
-                        written = 0;
-                        played = 0;
-                        realEndFrame = 0;
-                        lastHead = track.getPlaybackHeadPosition();
-                        playing = rate;
-                        rateAdjustable = true;
-                        level = target;
-                        if (trackActive) {
-                            float gain = focusGain;
-                            try {
-                                track.setVolume(gain);
-                                appliedGain = gain;
-                            } catch (IllegalStateException e) {
-                                return;
+                            Log.i(TAG, "audio profile switched seamlessly: background=" + activeBg
+                                    + " bufFrames=" + bufFrames + " targetMs=" + profile.targetMs
+                                    + " active=" + trackActive);
+                        } else {
+                            if (track != null) {
+                                if (trackActive) {
+                                    try { track.stop(); } catch (IllegalStateException ignored) { }
+                                }
+                                track.release();
                             }
-                            int cw = writeFully(track, pcm, cushion, cushion.length);
-                            written += cw / frame;
-                            track.play();
-                            s.setSoTimeout(profile.idleMs);
+                            track = buildAudioTrack(attrs, rate, mask, encoding, frame, minBytes, profile);
+                            activeLowLatency = profile.lowLatency;
+                            profileSettleUntilMs = 0L;
+                            appliedGain = -1f;
+                            bufFrames = applyProfileToTrack(track, rate, frame, minBytes, profile, true);
+                            bufBytes = bufFrames * frame;
+                            target = Math.min(rate * profile.targetMs / 1000, Math.max(1, bufFrames / 2));
+                            holdChunkFrames = Math.min(target, Math.max(1, rate * AudioIdlePolicy.HOLD_CHUNK_MS / 1000));
+                            holdKeepFrames = Math.min(target, Math.max(holdChunkFrames, rate * AudioIdlePolicy.HOLD_KEEP_MS / 1000));
+                            maxLagBytes = Math.max(bufBytes, rate * profile.maxLagMs / 1000 * frame);
+                            keepBytes = (target + rate * 15 / 1000) * frame;
+                            cushion = new byte[target * frame];
+                            underrunCushionBytes = Math.min(cushion.length,
+                                    Math.max(frame, rate * UNDERRUN_CUSHION_MS / 1000 * frame));
+                            pcm = ByteBuffer.allocateDirect(Math.max(buf.length, cushion.length));
+                            written = 0;
+                            played = 0;
+                            realEndFrame = 0;
+                            lastHead = track.getPlaybackHeadPosition();
+                            lastUnderrunCount = track.getUnderrunCount();
+                            playing = rate;
+                            rateAdjustable = true;
+                            level = target;
+                            if (trackActive) {
+                                float gain = focusGain;
+                                try {
+                                    track.setVolume(gain);
+                                    appliedGain = gain;
+                                } catch (IllegalStateException e) {
+                                    return;
+                                }
+                                int cw = writeFully(track, pcm, cushion, cushion.length);
+                                written += cw / frame;
+                                fadeCursor = 0;
+                                track.play();
+                                s.setSoTimeout(profile.idleMs);
+                            }
+                            Log.i(TAG, "audio profile switched: background=" + activeBg
+                                    + " bufMs=" + profile.bufferMs + " lowLatency=" + profile.lowLatency);
                         }
-                        Log.i(TAG, "audio profile switched: background=" + activeBg
-                                + " bufMs=" + profile.bufferMs + " lowLatency=" + profile.lowLatency);
                     }
                     if (trackActive) retryFocusIfNeeded();
                     float gain = focusGain;
@@ -540,8 +636,18 @@ final class AudioLink {
                             lastHead = head;
                         }
                         long aheadFrames = written - played;
+                        if (profileSettleUntilMs > 0L) {
+                            long settleTarget = (long) target + Math.max(rate * 15L / 1000L, target / 3L);
+                            if (aheadFrames <= settleTarget
+                                    || android.os.SystemClock.uptimeMillis() >= profileSettleUntilMs) {
+                                profileSettleUntilMs = 0L;
+                            }
+                        }
                         long totalLagBytes = Math.max(0L, aheadFrames) * frame + avail;
-                        if (totalLagBytes > maxLagBytes && avail >= frame) {
+                        long effectiveMaxLagBytes = profileSettleUntilMs > 0L
+                                ? Math.max(maxLagBytes, (long) rate * TRACK_CAPACITY_MS / 1000 * frame)
+                                : maxLagBytes;
+                        if (totalLagBytes > effectiveMaxLagBytes && avail >= frame) {
                             long skip = Math.min(avail, totalLagBytes - keepBytes);
                             skip -= skip % frame;
                             while (skip > 0) {
@@ -613,6 +719,7 @@ final class AudioLink {
                             idlePolicy.onStopped(now);
                             trackActive = false;
                             drainDeadline = 0;
+                            profileSettleUntilMs = 0L;
                             latencyMs = 0;
                             written = 0;
                             played = 0;
@@ -637,6 +744,7 @@ final class AudioLink {
                     idlePolicy.onRealAudio(realNow);
                     if (drainDeadline != 0 || wasHolding) {
                         drainDeadline = 0;
+                        if (wasHolding) fadeCursor = 0;
                         if (trackActive) s.setSoTimeout(profile.idleMs);
                     }
                     if (!trackActive) {
@@ -644,21 +752,42 @@ final class AudioLink {
                             activeBg = backgroundMode;
                             profile = AudioProfile.forMode(activeBg);
                             idlePolicy.setBackground(activeBg);
-                            if (track != null) track.release();
-                            bufBytes = Math.max(minBytes, rate * profile.bufferMs / 1000 * frame);
-                            bufBytes += (frame - bufBytes % frame) % frame;
-                            track = buildAudioTrack(attrs, rate, mask, encoding, frame, minBytes, profile);
-                            appliedGain = -1f;
-                            bufFrames = Math.max(1, track.getBufferSizeInFrames());
-                            target = Math.min(rate * profile.targetMs / 1000, Math.max(1, bufFrames / 2));
-                            holdChunkFrames = Math.min(target, Math.max(1, rate * AudioIdlePolicy.HOLD_CHUNK_MS / 1000));
-                            holdKeepFrames = Math.min(target, Math.max(holdChunkFrames, rate * AudioIdlePolicy.HOLD_KEEP_MS / 1000));
-                            maxLagBytes = Math.max(bufBytes, rate * profile.maxLagMs / 1000 * frame);
-                            keepBytes = (target + rate * 15 / 1000) * frame;
-                            cushion = new byte[target * frame];
-                            pcm = ByteBuffer.allocateDirect(Math.max(buf.length, cushion.length));
-                            Log.i(TAG, "audio profile switched before start: background=" + activeBg
-                                    + " bufMs=" + profile.bufferMs + " lowLatency=" + profile.lowLatency);
+                            if (track != null && profile.lowLatency == activeLowLatency) {
+                                bufFrames = applyProfileToTrack(track, rate, frame, minBytes, profile, true);
+                                bufBytes = bufFrames * frame;
+                                target = Math.min(rate * profile.targetMs / 1000, Math.max(1, bufFrames / 2));
+                                holdChunkFrames = Math.min(target, Math.max(1, rate * AudioIdlePolicy.HOLD_CHUNK_MS / 1000));
+                                holdKeepFrames = Math.min(target, Math.max(holdChunkFrames, rate * AudioIdlePolicy.HOLD_KEEP_MS / 1000));
+                                maxLagBytes = Math.max(bufBytes, rate * profile.maxLagMs / 1000 * frame);
+                                keepBytes = (target + rate * 15 / 1000) * frame;
+                                cushion = new byte[target * frame];
+                                underrunCushionBytes = Math.min(cushion.length,
+                                        Math.max(frame, rate * UNDERRUN_CUSHION_MS / 1000 * frame));
+                                if (cushion.length > pcm.capacity()) {
+                                    pcm = ByteBuffer.allocateDirect(Math.max(buf.length, cushion.length));
+                                }
+                                Log.i(TAG, "audio profile switched seamlessly before start: background=" + activeBg
+                                        + " bufFrames=" + bufFrames + " targetMs=" + profile.targetMs);
+                            } else {
+                                if (track != null) track.release();
+                                track = buildAudioTrack(attrs, rate, mask, encoding, frame, minBytes, profile);
+                                activeLowLatency = profile.lowLatency;
+                                appliedGain = -1f;
+                                bufFrames = applyProfileToTrack(track, rate, frame, minBytes, profile, true);
+                                bufBytes = bufFrames * frame;
+                                target = Math.min(rate * profile.targetMs / 1000, Math.max(1, bufFrames / 2));
+                                holdChunkFrames = Math.min(target, Math.max(1, rate * AudioIdlePolicy.HOLD_CHUNK_MS / 1000));
+                                holdKeepFrames = Math.min(target, Math.max(holdChunkFrames, rate * AudioIdlePolicy.HOLD_KEEP_MS / 1000));
+                                maxLagBytes = Math.max(bufBytes, rate * profile.maxLagMs / 1000 * frame);
+                                keepBytes = (target + rate * 15 / 1000) * frame;
+                                cushion = new byte[target * frame];
+                                underrunCushionBytes = Math.min(cushion.length,
+                                        Math.max(frame, rate * UNDERRUN_CUSHION_MS / 1000 * frame));
+                                pcm = ByteBuffer.allocateDirect(Math.max(buf.length, cushion.length));
+                                Log.i(TAG, "audio profile switched before start: background=" + activeBg
+                                        + " bufMs=" + profile.bufferMs + " lowLatency=" + profile.lowLatency);
+                            }
+                            profileSettleUntilMs = 0L;
                         }
                         trackWantsFocus = true;
                         setPlaybackKeepAlive(true);
@@ -671,6 +800,7 @@ final class AudioLink {
                         }
                         appliedGain = startGain;
                         lastHead = track.getPlaybackHeadPosition();
+                        lastUnderrunCount = track.getUnderrunCount();
                         written = 0;
                         played = 0;
                         realEndFrame = 0;
@@ -679,6 +809,8 @@ final class AudioLink {
                         latencyMs = clampSyncMs(halLatencyMs + target * 1000 / rate);
                         track.play();
                         trackActive = true;
+                        fadeCursor = 0;
+                        fadeCursor = applyFadeIn(buf, usable, channels, bits, fadeCursor, fadeFramesTotal);
                         int w = writeFully(track, pcm, buf, usable);
                         written += w / frame;
                         realEndFrame = written;
@@ -693,16 +825,17 @@ final class AudioLink {
                             lastHead = head;
                         }
                         long ahead = written - played;
-                        if (ahead <= 0) {
-                            int cw = writeFully(track, pcm, cushion, cushion.length);
+                        boolean hadUnderrun = ahead <= 0;
+                        if (hadUnderrun) {
+                            int cw = writeFully(track, pcm, cushion, underrunCushionBytes);
                             written += cw / frame;
                             ahead = cw / frame;
-                            level = target;
+                            level = ahead;
+                            fadeCursor = 0;
                         }
                         if (rateAdjustable) {
                             level += (ahead - level) / 50f;
-                            float off = Math.max(-1f, Math.min(1f, (level - target) / target));
-                            int now = rate + Math.round(off * 10) * rate / 2000;
+                            int now = computeTargetRate(rate, level, target, playing, activeBg);
                             if (now != playing) {
                                 if (track.setPlaybackRate(now) == AudioTrack.SUCCESS) {
                                     playing = now;
@@ -712,11 +845,28 @@ final class AudioLink {
                                 }
                             }
                         }
+                        if (fadeCursor < fadeFramesTotal) {
+                            fadeCursor = applyFadeIn(buf, usable, channels, bits, fadeCursor, fadeFramesTotal);
+                        }
                         int w = writeFully(track, pcm, buf, usable);
                         written += w / frame;
                         realEndFrame = written;
                         long queuedFrames = Math.max(0L, written - played);
                         int queuedMs = (int) (queuedFrames * 1000L / rate);
+                        if (hadUnderrun || (++loopIter % 50) == 0) {
+                            int curUnderruns = track.getUnderrunCount();
+                            if (curUnderruns > lastUnderrunCount
+                                    && realNow - lastUnderrunLogMs >= UNDERRUN_LOG_INTERVAL_MS) {
+                                Log.w(TAG, "audio underrun: total=" + curUnderruns
+                                        + " (+" + (curUnderruns - lastUnderrunCount) + ")"
+                                        + " bg=" + activeBg + " aheadMs=" + queuedMs
+                                        + " bufFrames=" + bufFrames);
+                                lastUnderrunCount = curUnderruns;
+                                lastUnderrunLogMs = realNow;
+                            } else if (curUnderruns < lastUnderrunCount) {
+                                lastUnderrunCount = curUnderruns;
+                            }
+                        }
                         int measured = measureLatencyMs(track, ts, written, rate, queuedMs);
                         if (measured >= 0) {
                             halLatencyMs = Math.max(0, Math.min(MAX_SYNC_MS, measured - queuedMs));

@@ -536,6 +536,8 @@ private fun LauncherScreen(
     var resumeCount by remember { mutableIntStateOf(0) }
     var statusTick by remember { mutableIntStateOf(0) }
     var containerRunning by remember { mutableStateOf(false) }
+    var containerRunningOnCpu by remember { mutableStateOf(false) }
+    var containerInitializing by remember { mutableStateOf(false) }
     var setupProgress by remember { mutableStateOf<SetupDownloadProgress?>(null) }
     var selectedAppMenu by remember { mutableStateOf<AppRegistry.AppInfo?>(null) }
     var appPrefsTarget by remember { mutableStateOf<AppRegistry.AppInfo?>(null) }
@@ -657,8 +659,35 @@ private fun LauncherScreen(
     }
 
     LaunchedEffect(resumeCount, refreshTick, statusTick) {
-        containerRunning = withContext(Dispatchers.IO) {
-            !Setup.needed(appContext) && Kernel.isRunning(appContext)
+        val (running, onCpu, initializing) = withContext(Dispatchers.IO) {
+            if (Setup.needed(appContext)) {
+                Triple(false, false, false)
+            } else {
+                val isRun = Kernel.isRunning(appContext)
+                val cpu = isRun && Kernel.isRunningOnCpu(appContext)
+                val init = isRun && (Setup.firstBoot(appContext) || !HomeReady.isReady(appContext))
+                Triple(isRun, cpu, init)
+            }
+        }
+        containerRunning = running
+        containerRunningOnCpu = onCpu
+        containerInitializing = initializing
+    }
+
+    LaunchedEffect(containerRunning, containerInitializing) {
+        if (!containerRunning || !containerInitializing) return@LaunchedEffect
+        while (isActive) {
+            delay(2000)
+            val (running, onCpu, initializing) = withContext(Dispatchers.IO) {
+                val isRun = Kernel.isRunning(appContext)
+                val cpu = isRun && Kernel.isRunningOnCpu(appContext)
+                val init = isRun && (Setup.firstBoot(appContext) || !HomeReady.isReady(appContext))
+                Triple(isRun, cpu, init)
+            }
+            containerRunning = running
+            containerRunningOnCpu = onCpu
+            containerInitializing = initializing
+            if (!running || !initializing) break
         }
     }
 
@@ -811,18 +840,21 @@ private fun LauncherScreen(
     }
 
     val statusColors = IpaBoxThemeTokens.status
+    val effectiveGpu = if (containerRunning) !containerRunningOnCpu else state.gpuEnabled
     val modeLabel = stringResource(
-        if (state.gpuEnabled) R.string.container_mode_gpu else R.string.container_mode_cpu,
+        if (effectiveGpu) R.string.container_mode_gpu else R.string.container_mode_cpu,
     )
     val statusDotColor = when {
         !state.loaded -> MaterialTheme.colorScheme.outline
         state.setupNeeded -> statusColors.warning
+        containerRunning && containerInitializing -> statusColors.warning
         containerRunning -> statusColors.ok
         else -> MaterialTheme.colorScheme.outline
     }
     val statusText = when {
         !state.loaded -> stringResource(R.string.gpu_checking)
         state.setupNeeded -> stringResource(R.string.container_need_setup)
+        containerRunning && containerInitializing -> stringResource(R.string.container_initializing, modeLabel)
         containerRunning -> stringResource(R.string.container_running, modeLabel)
         else -> stringResource(R.string.container_stopped, modeLabel)
     }

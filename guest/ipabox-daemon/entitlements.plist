@@ -15,6 +15,19 @@
   <key>com.apple.runningboard.terminatemanagedprocesses</key><true/>
   <key>com.apple.runningboard.process-state</key><true/>
   <key>com.apple.accessibility.physicalinteraction.client</key><true/>
+  <key>application-identifier</key><string>com.apple.ipabox-daemon</string>
+  <key>com.apple.mediaremote.allow</key><true/>
+  <key>com.apple.mediaremote.send-commands</key><true/>
+  <key>com.apple.mediaremote.set-playback-state</key><true/>
+  <key>com.apple.mediaremote.set-now-playing-app</key><true/>
+  <key>com.apple.mediaremote.device-info</key><true/>
+  <key>com.apple.mediaremote.external-artwork-validation</key><true/>
+  <key>com.apple.mediaremote.now-playing</key><true/>
+  <key>com.apple.mediaremote.now-playing-read-access</key><true/>
+  <key>com.apple.mediaremote.full-now-playing-read-access</key><true/>
+  <key>com.apple.mediaremote.ui-control</key><true/>
+  <key>com.apple.mediaremote.remote-control-discovery</key><true/>
+  <key>com.apple.private.mediaremote.now-playing-read-access</key><true/>
   <key>com.apple.photos.bourgeoisie</key><true/>
   <key>com.apple.private.assets.accessible-cache</key><true/>
   <key>com.apple.private.tcc.allow</key>

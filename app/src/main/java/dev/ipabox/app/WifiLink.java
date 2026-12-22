@@ -42,6 +42,10 @@ import java.util.Map;
  */
 final class WifiLink {
     private static final int MAGIC = 0x46574449;  // 'IDWF'
+    private static final int CMD_MAGIC = 0x43574449;  // 'IDWC'
+    private static final int CMD_LEAVE_CARPLAY = 2;
+    private static final int CMD_APPROVE_CARPLAY = 3;
+    private static final int COMMAND_BYTES = 16;
     private static final byte[] FALLBACK_SSID = "Android Wi-Fi".getBytes(StandardCharsets.UTF_8);
     private static final byte[] FALLBACK_BSSID = {0x02, (byte) 0xd2, 0x7a, 0x00, 0x00, 0x02};
 
@@ -63,7 +67,8 @@ final class WifiLink {
     private final Object lock = new Object();
     private final LinkedHashMap<Network, NetEntry> wifiNetworks = new LinkedHashMap<>();
     // Callbacks can arrive before the initial active-network query returns.
-    // Remember losses as well as additions until the seed is complete.
+    // Only a committed update or a loss supersedes the seed. A callback
+    // still waiting for Android has no replacement snapshot to publish.
     private HashSet<Network> observedDuringSeed = new HashSet<>();
     private byte[] last;
     private boolean fresh;
@@ -93,6 +98,7 @@ final class WifiLink {
     }
 
     static void stop() {
+        CarPlay.stop();
         WifiLink link;
         synchronized (WifiLink.class) {
             // Unregistering cannot recall callbacks already in flight. Their
@@ -289,7 +295,6 @@ final class WifiLink {
     private void onWifiAvailable(ConnectivityManager cm, Network network) {
         synchronized (lock) {
             if (!started) return;
-            if (observedDuringSeed != null) observedDuringSeed.add(network);
         }
         NetworkCapabilities caps = null;
         LinkProperties props = null;
@@ -300,6 +305,7 @@ final class WifiLink {
         }
         synchronized (lock) {
             if (!started) return;
+            if (observedDuringSeed != null) observedDuringSeed.add(network);
             NetEntry e = wifiNetworks.remove(network);
             if (e == null) e = new NetEntry();
             if (caps != null) e.caps = caps;
@@ -313,7 +319,6 @@ final class WifiLink {
         boolean needProps;
         synchronized (lock) {
             if (!started) return;
-            if (observedDuringSeed != null) observedDuringSeed.add(network);
             NetEntry cur = wifiNetworks.get(network);
             needProps = cur == null || cur.props == null;
         }
@@ -326,6 +331,7 @@ final class WifiLink {
         }
         synchronized (lock) {
             if (!started) return;
+            if (observedDuringSeed != null) observedDuringSeed.add(network);
             NetEntry e = wifiNetworks.remove(network);
             if (e == null) e = new NetEntry();
             e.caps = caps;
@@ -339,7 +345,6 @@ final class WifiLink {
         boolean needCaps;
         synchronized (lock) {
             if (!started) return;
-            if (observedDuringSeed != null) observedDuringSeed.add(network);
             NetEntry cur = wifiNetworks.get(network);
             needCaps = cur == null || cur.caps == null;
         }
@@ -352,6 +357,7 @@ final class WifiLink {
         }
         synchronized (lock) {
             if (!started) return;
+            if (observedDuringSeed != null) observedDuringSeed.add(network);
             NetEntry e = wifiNetworks.remove(network);
             if (e == null) e = new NetEntry();
             e.props = props;
@@ -463,6 +469,11 @@ final class WifiLink {
                 props = chosen.props;
             }
         }
+        CarPlay.Link display = CarPlay.route();
+        if (display != null) {
+            caps = display.caps;
+            props = display.props;
+        }
         boolean associated = caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
         if (associated) powered = true;
 
@@ -473,7 +484,9 @@ final class WifiLink {
         byte[] ssidBytes = FALLBACK_SSID;
         byte[] bssidBytes = FALLBACK_BSSID;
 
-        WifiInfo info = currentWifiInfo(caps);
+        // A system-wide query could return an unrelated default network.
+        WifiInfo info = display == null ? currentWifiInfo(caps)
+                : caps.getTransportInfo() instanceof WifiInfo ? (WifiInfo) caps.getTransportInfo() : null;
         if (info != null) {
             int r = info.getRssi();
             if (r > -120 && r < 0) rssi = r;
@@ -496,6 +509,12 @@ final class WifiLink {
             byte[] parsedBssid = parseMac(info.getBSSID());
             if (parsedBssid != null) bssidBytes = parsedBssid;
         }
+
+        // Only the specific Wi-Fi network Android granted for this request
+        // can use the identifier supplied by the selected accessory. Never
+        // substitute the default STA or retain it after the permission ends.
+        if (display != null && ssidBytes == FALLBACK_SSID && allowDisplayIdentity())
+            ssidBytes = display.ssid.getBytes(StandardCharsets.UTF_8);
 
         byte[] ip4 = new byte[4];
         byte[] mask4 = new byte[4];
@@ -541,7 +560,16 @@ final class WifiLink {
         b.put(ssidField);
         b.put(bssidBytes, 0, 6);
         b.put(associated ? security : SEC_UNKNOWN);
-        b.put(new byte[9]);  // reserved
+        b.put((byte) 0);  // reserved0
+        if (display != null) {
+            b.put(display.peer);
+            b.putInt(display.session);
+        } else {
+            // Announce a pending request without exposing a peer or
+            // changing the current Android association.
+            b.putInt(0);
+            b.putInt(CarPlay.requestSession());
+        }
 
         synchronized (lock) {
             if (!started || reportSeq != seq) return;
@@ -562,6 +590,51 @@ final class WifiLink {
             return null;
         }
         return out;
+    }
+
+    private void handleCommand(byte[] pkt) {
+        ByteBuffer b = ByteBuffer.wrap(pkt).order(ByteOrder.LITTLE_ENDIAN);
+        int magic = b.getInt();
+        if (magic != CMD_MAGIC) return;
+        b.getInt(); // seq
+        int op = b.getInt();
+        int arg = b.getInt();
+        if (op == CMD_LEAVE_CARPLAY) CarPlay.leave(arg);
+        if (op == CMD_APPROVE_CARPLAY) CarPlay.approve(arg);
+    }
+
+    private static void readFully(java.io.InputStream in, byte[] buf) throws IOException {
+        int off = 0;
+        while (off < buf.length) {
+            int n = in.read(buf, off, buf.length - off);
+            if (n < 0) throw new java.io.EOFException();
+            off += n;
+        }
+    }
+
+    private boolean allowDisplayIdentity() {
+        try {
+            android.location.LocationManager manager = app.getSystemService(android.location.LocationManager.class);
+            return manager != null && manager.isLocationEnabled()
+                    && app.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    // Permission may have changed since a capabilities callback or between
+    // caching a report and reattaching the socket. Check on every delivery.
+    private byte[] forDelivery(byte[] packet) {
+        if (packet.length != 88) return packet;
+        ByteBuffer b = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN);
+        if (b.getInt(0) != MAGIC || b.getInt(80) == 0 || b.getInt(84) == 0 || allowDisplayIdentity()) return packet;
+        byte[] copy = packet.clone();
+        java.util.Arrays.fill(copy, 40, 72, (byte) 0);
+        ByteBuffer.wrap(copy).order(ByteOrder.LITTLE_ENDIAN).putInt(36, FALLBACK_SSID.length);
+        System.arraycopy(FALLBACK_SSID, 0, copy, 40, FALLBACK_SSID.length);
+        System.arraycopy(FALLBACK_BSSID, 0, copy, 72, FALLBACK_BSSID.length);
+        return copy;
     }
 
     private void run() {
@@ -585,7 +658,7 @@ final class WifiLink {
                 if (s == null) s = connect();
                 if (s == null) return;
                 OutputStream out = s.getOutputStream();
-                out.write(report);
+                out.write(forDelivery(report));
                 out.flush();
             } catch (IOException e) {
                 lost(s);
@@ -620,10 +693,13 @@ final class WifiLink {
         new Thread(() -> {
             try {
                 java.io.InputStream in = new LocalSocketInput(s.getInputStream());
-                while (in.read() >= 0) {
+                byte[] cmd = new byte[COMMAND_BYTES];
+                while (true) {
+                    readFully(in, cmd);
                     synchronized (lock) {
                         if (!started || socket != s) return;
                     }
+                    handleCommand(cmd);
                 }
             } catch (IOException ignored) {
             }

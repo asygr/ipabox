@@ -302,6 +302,7 @@ internal fun SettingsScreen(
     var showCameraConfigDialog by remember { mutableStateOf(false) }
     var micEnabled by remember { mutableStateOf(MicLink.enabled(context)) }
     var backgroundAudio by remember { mutableStateOf(ContainerSettings.isBackgroundAudioEnabled(context)) }
+    var carPlayEnabled by remember { mutableStateOf(ContainerSettings.isCarPlayEnabled(context)) }
     var floatingBar by remember { mutableStateOf(ContainerSettings.isFloatingBarEnabled(context)) }
     var displayPoints by remember { mutableStateOf(ContainerSettings.getDisplayPoints(context)) }
     var showDisplayZoomDialog by remember { mutableStateOf(false) }
@@ -1696,6 +1697,22 @@ internal fun SettingsScreen(
                                     }
                                 },
                             )
+                            if (activeDevice.isPhone()
+                                && android.os.Build.VERSION.SDK_INT >= 36
+                                && BluetoothLink.supported(context)
+                            ) {
+                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                SettingsSwitchRow(
+                                    title = stringResource(R.string.settings_carplay),
+                                    detail = stringResource(R.string.settings_carplay_detail),
+                                    checked = carPlayEnabled,
+                                    onCheckedChange = {
+                                        carPlayEnabled = it
+                                        ContainerSettings.setCarPlayEnabled(context, it)
+                                        markRestartNeeded()
+                                    },
+                                )
+                            }
                         }
                     }
 

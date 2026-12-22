@@ -35,7 +35,11 @@ public final class UpstreamSyncTestSuite {
         testRefreshLimit();
         testMoveAsideToTrash();
         testBackgroundAudioProfileAndHold();
-        System.out.println("PASS: UpstreamSyncTestSuite (2a991cbc + Tier-1 PRs + fast uninstall + bg audio verified)");
+        testUpstreamB39c8ec7Additions();
+        testUpstream4e0982a3Additions();
+        testMicAndHapticFixes();
+        testCarPlaySync4213And4291();
+        System.out.println("PASS: UpstreamSyncTestSuite (d0697505 + CarPlay #4213/#4291 + mic/haptic verified)");
     }
 
     private static void testBootStatsPr3470() {
@@ -663,19 +667,61 @@ public final class UpstreamSyncTestSuite {
 
     private static void testBackgroundAudioProfileAndHold() {
         AudioLink.AudioProfile fg = AudioLink.AudioProfile.forMode(false);
-        assertTrue(fg.lowLatency, "fg audio uses low latency");
-        assertEq(60, fg.bufferMs, "fg bufferMs");
-        assertEq(25, fg.targetMs, "fg targetMs");
-        assertEq(120, fg.maxLagMs, "fg maxLagMs");
+        assertTrue(!fg.lowLatency, "fg audio disables low latency to preserve system audio effects");
+        assertEq(100, fg.bufferMs, "fg bufferMs");
+        assertEq(45, fg.targetMs, "fg targetMs");
+        assertEq(180, fg.maxLagMs, "fg maxLagMs");
         assertEq(250, fg.drainMs, "fg drainMs");
 
         AudioLink.AudioProfile bg = AudioLink.AudioProfile.forMode(true);
         assertTrue(!bg.lowLatency, "bg audio disables low latency");
-        assertEq(320, bg.bufferMs, "bg bufferMs");
-        assertEq(120, bg.targetMs, "bg targetMs");
-        assertEq(600, bg.maxLagMs, "bg maxLagMs");
-        assertEq(600, bg.drainMs, "bg drainMs");
+        assertEq(400, bg.bufferMs, "bg bufferMs");
+        assertEq(160, bg.targetMs, "bg targetMs");
+        assertEq(700, bg.maxLagMs, "bg maxLagMs");
+        assertEq(700, bg.drainMs, "bg drainMs");
         assertTrue(bg.drainMs > bg.bufferMs, "bg drainMs exceeds bg bufferMs");
+
+        // Deadband-hysteresis rate controller keeps exact 1:1 48kHz inside deadband and caps drift at ±0.15%.
+        assertEq(48000, AudioLink.computeTargetRate(48000, 2160f, 2160, 48000, false), "rate exact at fg target");
+        assertEq(48000, AudioLink.computeTargetRate(48000, 2800f, 2160, 48000, false), "rate locked inside fg deadband");
+        assertEq(48072, AudioLink.computeTargetRate(48000, 4500f, 2160, 48000, false), "rate capped at +0.15%");
+        assertEq(47928, AudioLink.computeTargetRate(48000, 500f, 7680, 48000, true), "rate capped at -0.15%");
+        assertEq(48000, AudioLink.computeTargetRate(48000, 2300f, 2160, 48024, false), "rate hysteresis returns to 1:1");
+
+        // Fade-in ramp verification (32-bit float stereo, 4 frames).
+        byte[] f32 = new byte[4 * 2 * 4];
+        for (int f = 0; f < 4; f++) {
+            for (int c = 0; c < 2; c++) {
+                int bits = Float.floatToRawIntBits(1.0f);
+                int off = (f * 2 + c) * 4;
+                f32[off] = (byte) (bits & 0xFF);
+                f32[off + 1] = (byte) ((bits >>> 8) & 0xFF);
+                f32[off + 2] = (byte) ((bits >>> 16) & 0xFF);
+                f32[off + 3] = (byte) ((bits >>> 24) & 0xFF);
+            }
+        }
+        assertEq(2, AudioLink.applyFadeIn(f32, f32.length, 2, 32, 0, 2), "f32 fade cursor");
+        int f0 = (f32[0] & 0xFF) | ((f32[1] & 0xFF) << 8) | ((f32[2] & 0xFF) << 16) | ((f32[3] & 0xFF) << 24);
+        int f1 = (f32[8] & 0xFF) | ((f32[9] & 0xFF) << 8) | ((f32[10] & 0xFF) << 16) | ((f32[11] & 0xFF) << 24);
+        int f2 = (f32[16] & 0xFF) | ((f32[17] & 0xFF) << 8) | ((f32[18] & 0xFF) << 16) | ((f32[19] & 0xFF) << 24);
+        assertTrue(Math.abs(Float.intBitsToFloat(f0) - 0.0f) < 1e-6f, "f32 frame 0 scaled to 0");
+        assertTrue(Math.abs(Float.intBitsToFloat(f1) - 0.5f) < 1e-6f, "f32 frame 1 scaled to 0.5");
+        assertTrue(Math.abs(Float.intBitsToFloat(f2) - 1.0f) < 1e-6f, "f32 frame 2 untouched");
+
+        // Fade-in ramp verification (16-bit signed PCM mono, 4 frames).
+        byte[] s16 = new byte[4 * 2];
+        for (int f = 0; f < 4; f++) {
+            short v = 10000;
+            s16[f * 2] = (byte) (v & 0xFF);
+            s16[f * 2 + 1] = (byte) ((v >>> 8) & 0xFF);
+        }
+        assertEq(2, AudioLink.applyFadeIn(s16, s16.length, 1, 16, 0, 2), "s16 fade cursor");
+        short s0 = (short) ((s16[0] & 0xFF) | ((s16[1] & 0xFF) << 8));
+        short s1 = (short) ((s16[2] & 0xFF) | ((s16[3] & 0xFF) << 8));
+        short s2 = (short) ((s16[4] & 0xFF) | ((s16[5] & 0xFF) << 8));
+        assertEq(0, (int) s0, "s16 frame 0 scaled to 0");
+        assertEq(5000, (int) s1, "s16 frame 1 scaled to 5000");
+        assertEq(10000, (int) s2, "s16 frame 2 untouched");
 
         AudioIdlePolicy policy = new AudioIdlePolicy();
         policy.setBackground(true);
@@ -689,22 +735,41 @@ public final class UpstreamSyncTestSuite {
     }
 
     private static void testUpstreamB39c8ec7Additions() throws IOException {
-        // #4218: packed Annex B SPS+PPS in a single ByteBuffer without mutating position/limit
+        // #4287 (updated from #4218): packed Annex B SPS+PPS in a single ByteBuffer & split csd0/csd1
         byte[] packed = new byte[] {
             0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1e,
             0, 0, 0, 1, 0x68, (byte) 0xce, 0x38, (byte) 0x80
         };
         java.nio.ByteBuffer csd = java.nio.ByteBuffer.wrap(packed);
         csd.position(0).limit(packed.length);
-        byte[] sps = AvcProtocol.encoderParameterSet(csd, 7);
-        assertEq(0, csd.position(), "encoderParameterSet leaves position intact after SPS");
-        assertEq(packed.length, csd.limit(), "encoderParameterSet leaves limit intact after SPS");
-        assertEq(4, sps.length, "SPS length");
-        assertEq(0x67, sps[0] & 0xff, "SPS header");
-        byte[] pps = AvcProtocol.encoderParameterSet(csd, 8);
-        assertEq(0, csd.position(), "encoderParameterSet leaves position intact after PPS");
-        assertEq(4, pps.length, "PPS length");
-        assertEq(0x68, pps[0] & 0xff, "PPS header");
+        byte[][] sets = AvcProtocol.encoderParameterSets(csd, null);
+        assertEq(0, csd.position(), "encoderParameterSets leaves csd0 position intact");
+        assertEq(packed.length, csd.limit(), "encoderParameterSets leaves csd0 limit intact");
+        assertEq(4, sets[0].length, "SPS length");
+        assertEq(0x67, sets[0][0] & 0xff, "SPS header");
+        assertEq(4, sets[1].length, "PPS length");
+        assertEq(0x68, sets[1][0] & 0xff, "PPS header");
+
+        java.nio.ByteBuffer spsBuf = java.nio.ByteBuffer.wrap(new byte[] {0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1e});
+        java.nio.ByteBuffer ppsBuf = java.nio.ByteBuffer.wrap(new byte[] {0, 0, 0, 1, 0x68, (byte) 0xce, 0x38, (byte) 0x80});
+        byte[][] splitSets = AvcProtocol.encoderParameterSets(spsBuf, ppsBuf);
+        assertEq(0, spsBuf.position(), "split sps position intact");
+        assertEq(0, ppsBuf.position(), "split pps position intact");
+        assertEq(0x67, splitSets[0][0] & 0xff, "split SPS header");
+        assertEq(0x68, splitSets[1][0] & 0xff, "split PPS header");
+
+        boolean rejectedExtra = false;
+        try {
+            byte[] extra = new byte[] {
+                0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1e,
+                0, 0, 0, 1, 0x68, (byte) 0xce, 0x38, (byte) 0x80,
+                0, 0, 0, 1, 0x68, (byte) 0xce, 0x38, (byte) 0x81
+            };
+            AvcProtocol.encoderParameterSets(java.nio.ByteBuffer.wrap(extra), null);
+        } catch (IOException expected) {
+            rejectedExtra = true;
+        }
+        assertTrue(rejectedExtra, "encoderParameterSets rejects extra parameter set");
 
         // #4312: GpuHost.cachedDriver
         assertEq("none", GpuHost.cachedDriver(Collections.emptyList(), "s1"), "empty cached driver");
@@ -783,6 +848,213 @@ public final class UpstreamSyncTestSuite {
                 "missing persisted mode falls back to settings/host/marker");
         assertTrue(!Kernel.expectsGpu(false, false, false, null, true, true, true),
                 "no-gpu marker disables GPU expectation");
+    }
+
+    private static void testBootReadyTimeoutPolicy() {
+        assertEq(300_000L, ContainerActivity.bootReadyTimeoutMs(true, true),
+                "CPU mode first boot timeout is 300s");
+        assertEq(150_000L, ContainerActivity.bootReadyTimeoutMs(true, false),
+                "GPU mode first boot timeout is 150s");
+        assertEq(150_000L, ContainerActivity.bootReadyTimeoutMs(false, true),
+                "CPU mode warm boot timeout is 150s");
+        assertEq(90_000L, ContainerActivity.bootReadyTimeoutMs(false, false),
+                "GPU mode warm boot timeout is 90s");
+    }
+
+    private static void testMediaBridgeNowPlayingParse() {
+        MediaBridge.NowPlayingState empty = MediaBridge.NowPlayingState.parse(null);
+        assertTrue(!empty.hasTrack(), "null json is inactive");
+        MediaBridge.NowPlayingState inactive = MediaBridge.NowPlayingState.parse("{\"active\":false}\n");
+        assertTrue(!inactive.hasTrack(), "active=false has no track");
+
+        String sample = "{\"active\":true,\"playing\":true,\"title\":\"Track \\\"A\\\"\\n1\","
+                + "\"artist\":\"Artist\\u0020One\",\"album\":\"Album X\",\"app\":\"Music\","
+                + "\"bundle\":\"com.apple.Music\",\"durationMs\":240000,\"elapsedMs\":60000,"
+                + "\"rate\":1.000,\"updatedMs\":1000000,\"artHash\":\"0123456789abcdef\"}\n";
+        MediaBridge.NowPlayingState st = MediaBridge.NowPlayingState.parse(sample);
+        assertTrue(st.hasTrack(), "valid json has track");
+        assertTrue(st.playing, "playing parsed");
+        assertEq("Track \"A\"\n1", st.title, "escaped title");
+        assertEq("Artist One", st.artist, "unicode escaped artist");
+        assertEq("Artist One · Album X", st.subtitle(), "subtitle format");
+        assertEq("com.apple.Music", st.bundleId, "bundleId");
+        assertEq(240000L, st.durationMs, "durationMs");
+        assertEq(65000L, st.estimatedPositionMs(1005000L), "live estimated position");
+        assertEq(240000L, st.estimatedPositionMs(2000000L), "clamped to duration");
+        MediaBridge.NowPlayingState paused = st.withPlaying(false, 1005000L);
+        assertTrue(!paused.playing, "optimistic pause");
+        assertEq(65000L, paused.estimatedPositionMs(1015000L), "paused position stops advancing");
+        assertEq("0123456789abcdef", st.artHash, "artHash parsed");
+    }
+
+    private static void testUpstream4e0982a3Additions() throws IOException {
+        // #4334: ExitReport.archiveDetail filters strictly by version, system, valid time, and unexpected code
+        java.util.Map<String, Object> rec = new java.util.HashMap<>();
+        rec.put("latest", "uuid-1");
+        rec.put("version", "0.28.0");
+        rec.put("system", "iOS");
+        rec.put("code", 137);
+        rec.put("seconds", 42L);
+        rec.put("time", "2026-12-22T10:00:00Z");
+        String detail = ExitReport.archiveDetail(rec, "0.28.0", "iOS");
+        assertTrue(detail.contains("Last recorded iOS failure"), "matching failure summary included");
+        assertTrue(detail.contains("status 137 after 42 s"), "failure code and duration included");
+        assertEq("", ExitReport.archiveDetail(rec, "0.27.0", "iOS"), "version mismatch excluded");
+        assertEq("", ExitReport.archiveDetail(rec, "0.28.0", "iPadOS"), "system mismatch excluded");
+        rec.put("code", 0);
+        assertTrue(ExitReport.archiveDetail(rec, "0.28.0", "iOS").contains("kernel launch failed"), "code 0 launch failure");
+        rec.put("code", 143);
+        assertEq("", ExitReport.archiveDetail(rec, "0.28.0", "iOS"), "expected exit code excluded");
+
+        // #4335: LogShare.writeLogcat coverage report, ring truncation, and partial read preservation
+        String logBody = "12-22 10:00:01.000  100  200 I Tag: first\n"
+                + "12-22 10:05:02.500  100  200 I Tag: last\n";
+        java.io.ByteArrayOutputStream zipBuf = new java.io.ByteArrayOutputStream();
+        try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(zipBuf)) {
+            LogShare.writeLogcat(zos, new java.io.ByteArrayInputStream(logBody.getBytes(StandardCharsets.UTF_8)), 1024);
+        }
+        java.util.Map<String, String> entries = readZipEntries(zipBuf.toByteArray());
+        assertEq(logBody, entries.get("logcat.txt"), "complete logcat preserved");
+        String cov = entries.get("logcat-coverage.txt");
+        assertTrue(cov != null && cov.contains("Bytes omitted by IpaBox: 0"), "zero omitted bytes");
+        assertTrue(cov.contains("Read completed: true"), "read completed true");
+        assertTrue(cov.contains("12-22 10:00:01.000 to 12-22 10:05:02.500"), "threadtime range parsed");
+
+        // Ring truncation + IOException partial read
+        java.io.InputStream failing = new java.io.InputStream() {
+            final byte[] data = "12-22 11:00:00.000  1  1 I A: line1\n12-22 11:01:00.000  1  1 I A: line2\n"
+                    .getBytes(StandardCharsets.UTF_8);
+            int idx;
+            @Override public int read() throws IOException {
+                if (idx >= data.length) throw new IOException("simulated read error");
+                return data[idx++] & 0xff;
+            }
+        };
+        java.io.ByteArrayOutputStream partZip = new java.io.ByteArrayOutputStream();
+        try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(partZip)) {
+            LogShare.writeLogcat(zos, failing, 40);
+        }
+        java.util.Map<String, String> partEntries = readZipEntries(partZip.toByteArray());
+        assertEq(40, partEntries.get("logcat.txt").getBytes(StandardCharsets.UTF_8).length, "ring tail length capped");
+        String partCov = partEntries.get("logcat-coverage.txt");
+        assertTrue(partCov.contains("Read completed: false"), "partial read flagged");
+        assertTrue(partCov.contains("Bytes omitted by IpaBox: 32"), "omitted bytes recorded");
+    }
+
+    private static void testMicAndHapticFixes() {
+        assertTrue(RichTapHaptics.blockedBySystem(37, "Xiaomi", "duchamp"), "Xiaomi API 37 duchamp blocked");
+        assertTrue(RichTapHaptics.blockedBySystem(37, "Xiaomi", "warsaw"), "Xiaomi API 37 warsaw blocked");
+        assertTrue(RichTapHaptics.blockedBySystem(37, "xiaomi", "pudding"), "xiaomi API 37 pudding blocked");
+        assertTrue(!RichTapHaptics.blockedBySystem(34, "Xiaomi", "xaga"), "Xiaomi API 34 xaga allowed");
+        assertTrue(!RichTapHaptics.blockedBySystem(37, "vivo", "PD2419"), "vivo API 37 allowed");
+
+        assertTrue(MicLink.shouldNotifyRestartOnGrant(true, true, false), "phone newly granted notifies restart");
+        assertTrue(!MicLink.shouldNotifyRestartOnGrant(true, true, true), "phone already available does not notify");
+        assertTrue(!MicLink.shouldNotifyRestartOnGrant(true, false, false), "phone denied does not notify");
+        assertTrue(!MicLink.shouldNotifyRestartOnGrant(false, true, false), "iPad granted does not notify");
+    }
+
+    private static void testCarPlaySync4213And4291() {
+        assertEq(1, BootStats.optionWidth("--carplay"), "carplay optionWidth");
+        assertEq(1, BootStats.optionWidth("--carplay-bluetooth"), "carplay-bluetooth optionWidth");
+
+        List<String> args1 = new ArrayList<>(Arrays.asList("--sileo", "--carplay", "--serial", "ABC"));
+        assertTrue(BootStats.takeCarPlay(args1), "takeCarPlay removes flag");
+        assertEq(Arrays.asList("--sileo", "--serial", "ABC"), args1, "other flags preserved");
+
+        List<String> args2 = new ArrayList<>(Arrays.asList("--serial", "--carplay"));
+        assertTrue(!BootStats.takeCarPlay(args2), "carplay as option value ignored");
+        assertEq(Arrays.asList("--serial", "--carplay"), args2, "value untouched");
+
+        List<String> args3 = new ArrayList<>(Arrays.asList("--carplay-bluetooth", "/sbin/launchd", "--carplay"));
+        assertTrue(!BootStats.takeCarPlay(args3), "post-program --carplay rejected");
+        assertTrue(!BootStats.takeCarPlayBluetooth(args3), "post-program stops takeCarPlayBluetooth too");
+
+        List<String> args4 = new ArrayList<>(Arrays.asList("--carplay-bluetooth", "--sileo"));
+        assertTrue(BootStats.takeCarPlayBluetooth(args4), "takeCarPlayBluetooth removes flag");
+        assertEq(Collections.singletonList("--sileo"), args4, "sileo preserved");
+
+        assertTrue(CarPlayRoute.ipv4("192.168.43.1") != null, "valid unicast ipv4");
+        assertTrue(CarPlayRoute.ipv4("127.0.0.1") == null, "loopback rejected");
+        assertTrue(CarPlayRoute.ipv4("224.0.0.1") == null, "multicast rejected");
+        assertTrue(CarPlayRoute.ipv4("192.168.01.1") == null, "leading zero rejected");
+        assertTrue(CarPlayRoute.ipv4("bad.host") == null, "hostname rejected");
+        assertTrue(CarPlayRoute.onLink(CarPlayRoute.ipv4("192.168.43.2"), 24, CarPlayRoute.ipv4("192.168.43.1")), "same /24 onLink");
+        assertTrue(!CarPlayRoute.onLink(CarPlayRoute.ipv4("192.168.44.2"), 24, CarPlayRoute.ipv4("192.168.43.1")), "different /24 offLink");
+
+        // BluetoothHandoff: iAP2 link packet wrapping CarPlayStartSession (0x4301) with Wi-Fi group + endpoint port
+        final String[] got = new String[4];
+        BluetoothHandoff handoff = new BluetoothHandoff((ssid, pass, host, port) -> {
+            got[0] = ssid;
+            got[1] = pass;
+            got[2] = host;
+            got[3] = Integer.toString(port);
+        });
+        handoff.accept(buildCarPlayStartSessionPacket("CarAP", "pass1234", "172.20.10.1", 5000));
+        assertEq("CarAP", got[0], "handoff ssid");
+        assertEq("pass1234", got[1], "handoff passphrase");
+        assertEq("172.20.10.1", got[2], "handoff host");
+        assertEq("5000", got[3], "handoff port");
+    }
+
+    private static byte[] buildIapParam(int type, byte[] val) {
+        ByteBuffer b = ByteBuffer.allocate(4 + val.length);
+        b.putShort((short) (4 + val.length));
+        b.putShort((short) type);
+        b.put(val);
+        return b.array();
+    }
+
+    private static byte[] buildIapCStringParam(int type, String text) {
+        byte[] utf8 = (text + "\0").getBytes(StandardCharsets.UTF_8);
+        return buildIapParam(type, utf8);
+    }
+
+    private static byte[] buildCarPlayStartSessionPacket(String ssid, String pass, String host, int port) {
+        ByteArrayOutputStream group = new ByteArrayOutputStream();
+        try {
+            group.write(buildIapCStringParam(0, ssid));
+            group.write(buildIapCStringParam(1, pass));
+            group.write(buildIapCStringParam(3, host));
+            group.write(buildIapParam(4, new byte[]{2}));
+            byte[] wifiGroup = buildIapParam(1, group.toByteArray());
+            byte[] portParam = buildIapParam(2, new byte[]{0, 0, (byte) (port >> 8), (byte) port});
+            int msgLen = 6 + wifiGroup.length + portParam.length;
+            ByteArrayOutputStream msg = new ByteArrayOutputStream();
+            msg.write(new byte[]{0x40, 0x40, (byte) (msgLen >> 8), (byte) msgLen, 0x43, 0x01});
+            msg.write(wifiGroup);
+            msg.write(portParam);
+            byte[] payload = msg.toByteArray();
+            int pktLen = 9 + payload.length + 1;
+            byte[] hdr = new byte[]{(byte) 0xff, 0x5a, (byte) (pktLen >> 8), (byte) pktLen, 0, 0, 0, 1, 0};
+            int hsum = 0;
+            for (int i = 0; i < 8; i++) hsum += hdr[i];
+            hdr[8] = (byte) (-hsum);
+            int psum = 0;
+            for (byte v : payload) psum += v;
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            out.write(hdr);
+            out.write(payload);
+            out.write((byte) (-psum));
+            return out.toByteArray();
+        } catch (IOException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static java.util.Map<String, String> readZipEntries(byte[] zipBytes) throws IOException {
+        java.util.Map<String, String> map = new java.util.HashMap<>();
+        try (java.util.zip.ZipInputStream zis = new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(zipBytes))) {
+            java.util.zip.ZipEntry e;
+            while ((e = zis.getNextEntry()) != null) {
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                byte[] b = new byte[1024];
+                int n;
+                while ((n = zis.read(b)) > 0) out.write(b, 0, n);
+                map.put(e.getName(), out.toString("UTF-8"));
+            }
+        }
+        return map;
     }
 
     private static void deleteRec(Path p) throws IOException {

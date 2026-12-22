@@ -301,6 +301,7 @@ private fun SetupScreen(
     }
     var firstBootElapsedSec by remember { mutableIntStateOf(0) }
     var firstBootIconReady by remember { mutableStateOf(false) }
+    var firstBootOnCpu by remember { mutableStateOf(false) }
     var firstBootPhantomKilled by remember { mutableStateOf(false) }
     var firstBootNeeded by remember { mutableStateOf(true) }
     var firstBootAttempt by remember { mutableIntStateOf(0) }
@@ -366,12 +367,14 @@ private fun SetupScreen(
         }
         firstBootElapsedSec = 0
         firstBootIconReady = false
+        firstBootOnCpu = false
         firstBootPhantomKilled = false
         val bootState = withContext(Dispatchers.IO) { Kernel.boot(appContext) }
         if (bootState != Kernel.State.RUNNING) {
             firstBootInitState = FirstBootInitState.FAILED
             return@LaunchedEffect
         }
+        firstBootOnCpu = withContext(Dispatchers.IO) { Kernel.isRunningOnCpu(appContext) }
         val bootGen = Kernel.generation()
         val startMs = SystemClock.uptimeMillis()
         while (isActive) {
@@ -395,7 +398,8 @@ private fun SetupScreen(
                 firstBootInitState = FirstBootInitState.FAILED
                 break
             }
-            if (elapsedSec >= 180) {
+            val timeoutSec = if (firstBootOnCpu) 300 else 180
+            if (elapsedSec >= timeoutSec) {
                 firstBootInitState = FirstBootInitState.TIMEOUT
                 break
             }
@@ -762,7 +766,10 @@ private fun SetupScreen(
                                             style = MaterialTheme.typography.bodyMedium,
                                         )
                                         Text(
-                                            text = stringResource(R.string.first_boot_init_elapsed, firstBootElapsedSec),
+                                            text = stringResource(
+                                                if (firstBootOnCpu) R.string.first_boot_init_elapsed_cpu else R.string.first_boot_init_elapsed,
+                                                firstBootElapsedSec,
+                                            ),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )

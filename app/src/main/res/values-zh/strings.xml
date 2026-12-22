@@ -4,6 +4,7 @@
     <string name="app_name">IpaBox</string>
     <string name="launcher_subtitle">iOS 应用容器</string>
     <string name="container_running">运行中 · %1$s</string>
+    <string name="container_initializing">首次初始化中 · %1$s</string>
     <string name="container_stopped">待机中 · %1$s</string>
     <string name="container_need_setup">需要初始化运行时</string>
     <string name="container_mode_gpu">Vulkan GPU 加速</string>
@@ -172,6 +173,7 @@
     <string name="first_boot_init_booting">正在启动内核与 Vulkan GPU 运行时…</string>
     <string name="first_boot_init_building">正在后台构建 iOS 应用注册库与系统服务…</string>
     <string name="first_boot_init_elapsed">已耗时 %1$d 秒 · 通常需要约 45～60 秒</string>
+    <string name="first_boot_init_elapsed_cpu">已耗时 %1$d 秒 · 当前为 CPU 软渲染模式，首次通常需要 2～4 分钟</string>
     <string name="first_boot_init_done">容器首次初始化已完成，可以直接导入和运行 IPA。</string>
     <string name="first_boot_init_failed">初始化期间容器未能正常启动，可重试或稍后在设置中分享日志。</string>
     <string name="first_boot_init_timeout">初始化耗时超出预期，你可以重试或先进入主页。</string>
@@ -310,6 +312,11 @@
     <string name="settings_app_permissions_detail">一键前往开启「桌面快捷方式」、「自启动」与后台高耗电</string>
     <string name="settings_open_app_info">打开应用权限设置</string>
     <string name="notification_channel_keep_alive">运行中的容器</string>
+    <string name="notification_channel_media">媒体播放控制</string>
+    <string name="media_action_play">播放</string>
+    <string name="media_action_pause">暂停</string>
+    <string name="media_action_next">下一曲</string>
+    <string name="media_action_previous">上一曲</string>
     <string name="notification_title_keep_alive">IpaBox 容器正在运行</string>
     <string name="notification_text_keep_alive">热启动已就绪 · 点击返回容器主页</string>
 
@@ -344,6 +351,9 @@
     <string name="launching_app_hint">正在 iOS 容器中拉起应用</string>
     <string name="waiting_ios_boot_hint">正在等待 iOS 系统启动就绪…</string>
     <string name="waiting_ios_first_boot_hint">首次启动正在初始化系统，耗时较长请稍候…</string>
+    <string name="waiting_ios_boot_elapsed_hint">正在等待 iOS 系统启动就绪（已等待 %1$d 秒）…</string>
+    <string name="waiting_ios_first_boot_elapsed_hint">首次启动正在初始化系统，耗时较长请稍候（已等待 %1$d 秒）…</string>
+    <string name="waiting_ios_first_boot_cpu_hint">当前为 CPU 软渲染模式，首次初始化约需 2～4 分钟（已等待 %1$d 秒）…</string>
     <string name="ios_boot_timed_out">iOS 系统启动超时，请在设置中停止容器后重试，或导出日志反馈。</string>
     <string name="direct_launch_failed">直启 %1$s 失败（%2$s），可在容器内手动打开。</string>
     <string name="app_exited_unexpectedly">%1$s 已意外退出。</string>
@@ -531,6 +541,9 @@
     <string name="settings_mic_denied">请在 Android 设置中允许 IpaBox 使用麦克风，然后返回这里打开麦克风开关。</string>
     <string name="settings_mic_revoked">已开启，缺少录音权限。点按关闭。</string>
     <string name="settings_summary_mic_on">麦克风开</string>
+    <string name="mic_granted_restart_hint">麦克风权限已授权，请在设置中重启容器后生效。</string>
+    <string name="settings_carplay">无线 CarPlay（实验）</string>
+    <string name="settings_carplay_detail">将已配对的无线 CarPlay 车机通过蓝牙与局域网 Wi-Fi 桥接到 iOS（需 Android 16+ 及蓝牙/Wi-Fi/定位权限，重启容器后生效）</string>
     <string name="settings_gpu_driver">GPU 驱动</string>
     <string name="settings_gpu_driver_detail">选择 Vulkan 驱动策略（重启容器生效）</string>
     <string name="settings_gpu_driver_auto">自动</string>

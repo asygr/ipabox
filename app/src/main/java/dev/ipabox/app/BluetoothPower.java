@@ -59,6 +59,7 @@ final class BluetoothPower {
 
     void stop() {
         focused = false;
+        pairing.stopCarInquiry();
         pairing.audio.clear();
         pairing.stop();
         closeLink();
@@ -87,6 +88,7 @@ final class BluetoothPower {
     }
 
     private void off() {
+        BluetoothOutput.stopLive();
         if (link != null) link.accessResult(false);
         if (ContainerDevice.current(activity).isPhone())
             IpaInstaller.quickAction(activity, (byte)'B');  // guest BluetoothManager only

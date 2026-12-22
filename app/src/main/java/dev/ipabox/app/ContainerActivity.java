@@ -96,8 +96,18 @@ public class ContainerActivity extends Activity {
     }
     private static final long REVEAL_LATCH_MS = 16L;
     private static final long BOOT_READY_HINT_DELAY_MS = 15_000L;
+    private static final long BOOT_READY_FIRST_BOOT_HINT_DELAY_MS = 5_000L;
     private static final long BOOT_READY_TIMEOUT_MS = 90_000L;
+    private static final long BOOT_READY_CPU_TIMEOUT_MS = 150_000L;
     private static final long BOOT_READY_FIRST_BOOT_TIMEOUT_MS = 150_000L;
+    private static final long BOOT_READY_CPU_FIRST_BOOT_TIMEOUT_MS = 300_000L;
+
+    static long bootReadyTimeoutMs(boolean firstBoot, boolean cpuMode) {
+        if (firstBoot) {
+            return cpuMode ? BOOT_READY_CPU_FIRST_BOOT_TIMEOUT_MS : BOOT_READY_FIRST_BOOT_TIMEOUT_MS;
+        }
+        return cpuMode ? BOOT_READY_CPU_TIMEOUT_MS : BOOT_READY_TIMEOUT_MS;
+    }
     private static final long TERMINATE_DEDUP_MS = 2000L;
     private static final long SUPPRESS_WINDOW_MS = 3000L;
     private static final long RECONCILE_GRACE_MS = 2000L;
@@ -1745,6 +1755,16 @@ public class ContainerActivity extends Activity {
             sharedCamera.permissionResult(results.length > 0 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED);
         } else if (request == LocationLink.REQUEST) {
             LocationLink.start(this);
+            MicLink.ask(this);
+        } else if (request == MicLink.REQUEST) {
+            boolean granted = results.length > 0
+                    && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            if (MicLink.shouldNotifyRestartOnGrant(
+                    ContainerDevice.current(this).isPhone(),
+                    granted,
+                    MicLink.available(getApplicationContext()))) {
+                Toast.makeText(this, R.string.mic_granted_restart_hint, Toast.LENGTH_LONG).show();
+            }
         } else if (request == BluetoothPower.PERMISSION) {
             bluetooth.permissionResult(results.length > 0);
         } else if (request == BluetoothPairing.PERMISSION) {
@@ -1804,6 +1824,7 @@ public class ContainerActivity extends Activity {
                 boolean gone = !ended && !Kernel.isRunning(app);
                 if (!ended && !gone) continue;
                 AudioLink.stopLive(boot);
+                BluetoothOutput.stopLive(boot);
                 boolean phantom = ended && Kernel.awaitPhantomKill(boot, 1500);
                 String why = phantom ? null : Kernel.why(app);
                 runOnUiThread(() -> {
@@ -1881,6 +1902,7 @@ public class ContainerActivity extends Activity {
         if (!ContainerSettings.isBackgroundAudioEnabled(this)) {
             AudioLink.setBackgroundMode(false);
             AudioLink.stopLive();
+            BluetoothOutput.stopLive();
         } else {
             AudioLink.setBackgroundMode(true);
             if (Kernel.isRunning(this) && !ContainerKeepAliveService.isRunning()) {
@@ -2156,19 +2178,26 @@ public class ContainerActivity extends Activity {
                     || launchDispatchedAtMs != 0L || activeLaunchBundleId == null) {
                 return;
             }
-            if (Kernel.ended()) {
+            android.content.Context app = getApplicationContext();
+            if (Kernel.ended() || (kernelReadyForLaunch && !Kernel.isRunning(app))) {
                 if (panel != null) panel.setAppRevealAllowed(true);
                 hideLaunchOverlayImmediate();
                 return;
             }
             long elapsedMs = SystemClock.uptimeMillis() - launchOverlayShownAtMs;
-            boolean firstBoot = Setup.firstBoot(getApplicationContext());
-            if (elapsedMs >= BOOT_READY_HINT_DELAY_MS && launchSubtitleView != null) {
-                launchSubtitleView.setText(firstBoot
-                        ? R.string.waiting_ios_first_boot_hint
-                        : R.string.waiting_ios_boot_hint);
+            int elapsedSec = (int) (elapsedMs / 1000L);
+            boolean firstBoot = Setup.firstBoot(app);
+            boolean cpuMode = Kernel.isRunningOnCpu(app);
+            if (launchSubtitleView != null) {
+                if (firstBoot && elapsedMs >= BOOT_READY_FIRST_BOOT_HINT_DELAY_MS) {
+                    launchSubtitleView.setText(cpuMode
+                            ? getString(R.string.waiting_ios_first_boot_cpu_hint, elapsedSec)
+                            : getString(R.string.waiting_ios_first_boot_elapsed_hint, elapsedSec));
+                } else if (!firstBoot && elapsedMs >= BOOT_READY_HINT_DELAY_MS) {
+                    launchSubtitleView.setText(getString(R.string.waiting_ios_boot_elapsed_hint, elapsedSec));
+                }
             }
-            long timeoutMs = firstBoot ? BOOT_READY_FIRST_BOOT_TIMEOUT_MS : BOOT_READY_TIMEOUT_MS;
+            long timeoutMs = bootReadyTimeoutMs(firstBoot, cpuMode);
             if (elapsedMs >= timeoutMs) {
                 String target = activeLaunchBundleId;
                 Log.w("IpaBox", target + " timed out waiting for iOS home-ready (" + elapsedMs + "ms), returning to IpaBox");

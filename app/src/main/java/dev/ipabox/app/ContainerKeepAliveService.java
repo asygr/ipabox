@@ -12,6 +12,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
 import android.graphics.drawable.Icon;
 import android.media.AudioManager;
 import android.os.Build;
@@ -31,6 +32,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class ContainerKeepAliveService extends Service {
     private static final String ACTION_START = "dev.ipabox.app.keepalive.START";
     private static final String ACTION_STOP = "dev.ipabox.app.keepalive.STOP";
+    static final String ACTION_MEDIA_PREV = "dev.ipabox.app.keepalive.MEDIA_PREV";
+    static final String ACTION_MEDIA_PLAY_PAUSE = "dev.ipabox.app.keepalive.MEDIA_PLAY_PAUSE";
+    static final String ACTION_MEDIA_NEXT = "dev.ipabox.app.keepalive.MEDIA_NEXT";
     private static final String CHANNEL = "ipabox_container_alive";
     private static final int NOTIFICATION_ID = 3;
     private static final long HEALTH_CHECK_INTERVAL_MS = 5000L;
@@ -110,9 +114,29 @@ public final class ContainerKeepAliveService extends Service {
         return instance != null;
     }
 
+    static PendingIntent mediaActionIntent(Context c, String action, int requestCode) {
+        return PendingIntent.getService(
+                c,
+                requestCode,
+                new Intent(c, ContainerKeepAliveService.class).setAction(action),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? ACTION_START : intent.getAction();
+        if (ACTION_MEDIA_PREV.equals(action)) {
+            MediaBridge.handleControlAction(getApplicationContext(), "prev");
+            return START_NOT_STICKY;
+        }
+        if (ACTION_MEDIA_PLAY_PAUSE.equals(action)) {
+            MediaBridge.handleControlAction(getApplicationContext(), "play_pause");
+            return START_NOT_STICKY;
+        }
+        if (ACTION_MEDIA_NEXT.equals(action)) {
+            MediaBridge.handleControlAction(getApplicationContext(), "next");
+            return START_NOT_STICKY;
+        }
         if (ACTION_STOP.equals(action)) {
             stopRingerWatch();
             handler.removeCallbacks(healthCheck);
@@ -126,7 +150,8 @@ public final class ContainerKeepAliveService extends Service {
         }
         instance = this;
         startedAtMs = SystemClock.uptimeMillis();
-        activeMediaToken = AudioLink.liveMediaSessionToken();
+        MediaBridge.start(getApplicationContext());
+        activeMediaToken = MediaBridge.sessionToken();
         VolumeSync.attachBackground(getApplicationContext());
         Notification n = notification();
         if (Build.VERSION.SDK_INT >= 29) {
@@ -143,6 +168,10 @@ public final class ContainerKeepAliveService extends Service {
     }
 
     static void onMediaSessionChanged(Context c, android.media.session.MediaSession.Token token) {
+        onMediaStateChanged(c, token);
+    }
+
+    static void onMediaStateChanged(Context c, android.media.session.MediaSession.Token token) {
         ContainerKeepAliveService svc = instance;
         if (svc == null) return;
         svc.handler.post(() -> {
@@ -220,6 +249,55 @@ public final class ContainerKeepAliveService extends Service {
                 new Intent(this, ContainerKeepAliveService.class).setAction(ACTION_STOP),
                 PendingIntent.FLAG_IMMUTABLE);
 
+        MediaBridge.NowPlayingState np = MediaBridge.currentNowPlaying();
+        android.media.session.MediaSession.Token token = activeMediaToken != null
+                ? activeMediaToken : MediaBridge.sessionToken();
+        if (np != null && np.hasTrack() && token != null) {
+            Intent target = !np.bundleId.isEmpty()
+                    ? ContainerActivity.launchIntent(this, np.bundleId, np.appName)
+                    : new Intent(this, LauncherActivity.class)
+                            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            PendingIntent mediaOpen = PendingIntent.getActivity(
+                    this, 22, target, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            Bitmap art = MediaBridge.currentArtwork();
+            String subtitle = np.subtitle();
+            Notification.Builder builder = new Notification.Builder(this, CHANNEL)
+                    .setSmallIcon(R.drawable.ic_stat_ipabox)
+                    .setLargeIcon(art != null ? Icon.createWithBitmap(art)
+                            : Icon.createWithResource(this, R.mipmap.ic_launcher))
+                    .setContentTitle(np.title)
+                    .setContentText(subtitle.isEmpty()
+                            ? getString(R.string.notification_text_keep_alive) : subtitle)
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(true)
+                    .setVisibility(Notification.VISIBILITY_PUBLIC)
+                    .setCategory(Notification.CATEGORY_TRANSPORT)
+                    .setContentIntent(mediaOpen)
+                    .addAction(new Notification.Action.Builder(
+                            Icon.createWithResource(this, R.drawable.ic_media_prev),
+                            getString(R.string.media_action_previous),
+                            mediaActionIntent(this, ACTION_MEDIA_PREV, 23)).build())
+                    .addAction(new Notification.Action.Builder(
+                            Icon.createWithResource(this,
+                                    np.playing ? R.drawable.ic_media_pause : R.drawable.ic_media_play),
+                            getString(np.playing ? R.string.media_action_pause : R.string.media_action_play),
+                            mediaActionIntent(this, ACTION_MEDIA_PLAY_PAUSE, 24)).build())
+                    .addAction(new Notification.Action.Builder(
+                            Icon.createWithResource(this, R.drawable.ic_media_next),
+                            getString(R.string.media_action_next),
+                            mediaActionIntent(this, ACTION_MEDIA_NEXT, 25)).build())
+                    .addAction(new Notification.Action.Builder(
+                            Icon.createWithResource(this, R.drawable.ic_stat_ipabox),
+                            getString(R.string.btn_stop_container),
+                            stopIntent).build());
+            try {
+                builder.setStyle(new Notification.MediaStyle()
+                        .setMediaSession(token)
+                        .setShowActionsInCompactView(0, 1, 2));
+            } catch (RuntimeException ignored) { }
+            return builder.build();
+        }
+
         Notification.Builder builder = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_ipabox)
                 .setLargeIcon(Icon.createWithResource(this, R.mipmap.ic_launcher))
@@ -232,7 +310,6 @@ public final class ContainerKeepAliveService extends Service {
                         Icon.createWithResource(this, R.drawable.ic_stat_ipabox),
                         getString(R.string.btn_stop_container),
                         stopIntent).build());
-        android.media.session.MediaSession.Token token = activeMediaToken;
         if (token != null) {
             try {
                 builder.setStyle(new Notification.MediaStyle().setMediaSession(token));

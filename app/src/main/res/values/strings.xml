@@ -4,6 +4,7 @@
     <string name="app_name">IpaBox</string>
     <string name="launcher_subtitle">iOS App Container</string>
     <string name="container_running">Running · %1$s</string>
+    <string name="container_initializing">Initializing · %1$s</string>
     <string name="container_stopped">Standby · %1$s</string>
     <string name="container_need_setup">Runtime setup needed</string>
     <string name="container_mode_gpu">Vulkan GPU</string>
@@ -172,6 +173,7 @@
     <string name="first_boot_init_booting">Starting kernel &amp; Vulkan GPU runtime…</string>
     <string name="first_boot_init_building">Building iOS app registry &amp; services in background…</string>
     <string name="first_boot_init_elapsed">Elapsed %1$d s · usually takes ~45–60 s</string>
+    <string name="first_boot_init_elapsed_cpu">Elapsed %1$d s · CPU fallback mode usually takes 2–4 min</string>
     <string name="first_boot_init_done">First-time container initialization complete.</string>
     <string name="first_boot_init_failed">Container failed to start during initialization. Check logs or retry.</string>
     <string name="first_boot_init_timeout">Initialization is taking longer than expected. You can retry or enter IpaBox now.</string>
@@ -310,6 +312,11 @@
     <string name="settings_app_permissions_detail">Enable Home Screen shortcuts, Auto-start, and Background activity</string>
     <string name="settings_open_app_info">Open App Permissions</string>
     <string name="notification_channel_keep_alive">Running Container</string>
+    <string name="notification_channel_media">Media playback</string>
+    <string name="media_action_play">Play</string>
+    <string name="media_action_pause">Pause</string>
+    <string name="media_action_next">Next</string>
+    <string name="media_action_previous">Previous</string>
     <string name="notification_title_keep_alive">IpaBox container running</string>
     <string name="notification_text_keep_alive">Warm launch ready · Tap to return home</string>
 
@@ -344,6 +351,9 @@
     <string name="launching_app_hint">Starting inside iOS container</string>
     <string name="waiting_ios_boot_hint">Waiting for iOS system to finish starting…</string>
     <string name="waiting_ios_first_boot_hint">First iOS boot initialization takes longer, please wait…</string>
+    <string name="waiting_ios_boot_elapsed_hint">Waiting for iOS system to finish starting (%1$d s)…</string>
+    <string name="waiting_ios_first_boot_elapsed_hint">First iOS boot initialization takes longer, please wait (%1$d s)…</string>
+    <string name="waiting_ios_first_boot_cpu_hint">Running in CPU mode; first-time initialization usually takes 2–4 min (%1$d s)…</string>
     <string name="ios_boot_timed_out">iOS took too long to finish starting. Try stopping the container in Settings and retrying, or export logs.</string>
     <string name="direct_launch_failed">Direct launch failed for %1$s (%2$s). You can open it manually inside the container.</string>
     <string name="app_exited_unexpectedly">%1$s exited unexpectedly.</string>
@@ -531,6 +541,9 @@
     <string name="settings_mic_denied">Allow microphone access for IpaBox in Android settings, then return here and turn on the microphone.</string>
     <string name="settings_mic_revoked">On, permission missing. Tap to turn off.</string>
     <string name="settings_summary_mic_on">Mic on</string>
+    <string name="mic_granted_restart_hint">Microphone permission granted. Restart the container in Settings to activate recording.</string>
+    <string name="settings_carplay">Wireless CarPlay (Experimental)</string>
+    <string name="settings_carplay_detail">Bridge a paired Wireless CarPlay head unit over Bluetooth &amp; local Wi-Fi (Android 16+, requires Bluetooth, Wi-Fi &amp; Location; restart container to apply)</string>
     <string name="settings_gpu_driver">GPU Driver</string>
     <string name="settings_gpu_driver_detail">Choose Vulkan driver preference (restart container to apply)</string>
     <string name="settings_gpu_driver_auto">Auto</string>

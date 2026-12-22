@@ -32,6 +32,7 @@
 #define DARWIN_WIFEXITED(x) (DARWIN_WSTATUS(x) == 0)
 #define DARWIN_WEXITSTATUS(x) (((x) >> 8) & 0xff)
 #define DARWIN_QOS_CLASS_USER_INITIATED 0x19
+#define DARWIN_CLOCK_REALTIME 0
 #define DARWIN_CLOCK_MONOTONIC 6
 #define DARWIN_DISPATCH_TIME_NOW 0ULL
 #define CF_STRING_ENCODING_UTF8 0x08000100u
@@ -110,6 +111,10 @@ static const char kPhotoResultPath[] = "/private/var/mobile/Media/IpaBoxControl/
 static const char kPhotoResultPart[] = "/private/var/mobile/Media/IpaBoxControl/.photo-import.part";
 static const char kUninstallResultPath[] = "/private/var/mobile/Media/IpaBoxControl/.uninstall-result";
 static const char kUninstallResultPart[] = "/private/var/mobile/Media/IpaBoxControl/.uninstall-result.part";
+static const char kNowPlayingPath[] = "/private/var/mobile/Media/IpaBoxControl/.now-playing.json";
+static const char kNowPlayingPart[] = "/private/var/mobile/Media/IpaBoxControl/.now-playing.json.part";
+static const char kNowPlayingArtPath[] = "/private/var/mobile/Media/IpaBoxControl/.now-playing-art";
+static const char kNowPlayingArtPart[] = "/private/var/mobile/Media/IpaBoxControl/.now-playing-art.part";
 static const char kPendingUninstallsPath[] = "/private/var/mobile/Media/IpaBoxControl/.pending-uninstalls";
 static const char kPendingUninstallsWork[] = "/private/var/mobile/Media/IpaBoxControl/.pending-uninstalls.work";
 static const char kHomeReady[] = "/private/var/idroid/home-ready";
@@ -132,6 +137,28 @@ static void* g_fbs_monitor = NULL;
 static void* g_photo_queue = NULL;
 static void* g_photo_pending_url = NULL;
 static int g_photo_pending_is_video = 0;
+static void* g_media_queue = NULL;
+static volatile int g_media_initialized = 0;
+static volatile int g_media_playing = 0;
+static volatile int g_media_has_is_playing = 0;
+static volatile int g_media_has_track = 0;
+static volatile int g_media_refresh_pending = 0;
+static volatile int64_t g_media_refresh_started_ms = 0;
+static volatile int g_media_refresh_calls = 0;
+static volatile int g_media_playing_cb_count = 0;
+static volatile int g_media_info_cb_count = 0;
+static int g_media_cb_warn_logged = 0;
+static int g_media_playing_cb_logged = 0;
+static int g_media_empty_logged = 0;
+static char g_last_fg_bundle[256];
+static uint64_t g_media_art_hash = 0;
+static char g_media_last_log_sig[320];
+static void* g_mr_handle = NULL;
+static void (*g_mr_register_notifs)(void*) = NULL;
+static void (*g_mr_get_info)(void*, void (^)(void*)) = NULL;
+static void (*g_mr_get_playing)(void*, void (^)(unsigned char)) = NULL;
+static unsigned char (*g_mr_send_command)(uint32_t, void*) = NULL;
+static void (*g_mr_set_elapsed)(double) = NULL;
 static void* g_uninstall_queue = NULL;
 static volatile int g_launch_in_flight = 0;
 static volatile int g_launch_completed = 0;
@@ -623,6 +650,7 @@ static void foreground_watch_work(void* ctx) {
         // fg_home: SpringBoard is zooming the app out of the Home Screen; the host keeps its
         // cover up until that animation has finished so the Home Screen never shows.
         write_foreground("ACTIVE", target, from_home ? "fg_home" : "fg");
+        snprintf(g_last_fg_bundle, sizeof g_last_fg_bundle, "%s", target);
         log_msg("app foreground: %s (%ld ms, from_home=%d)", target, elapsed_ms, from_home);
       } else if (leaving) {
         write_foreground("ACTIVE", target, "back");
@@ -657,6 +685,7 @@ static void foreground_watch_work(void* ctx) {
         switch_streak = 0;
         last_switch_ms = 0;
         write_foreground("ACTIVE", target, "ios_switch");
+        snprintf(g_last_fg_bundle, sizeof g_last_fg_bundle, "%s", target);
       }
     } else if (rc == 0) {
       switch_streak = 0;
@@ -1531,6 +1560,533 @@ static void schedule_photo_inbox_scan(void) {
   if (g_photo_queue) dispatch_async_f(g_photo_queue, NULL, photo_inbox_work);
 }
 
+// --- MediaRemote NowPlaying & remote command bridge ---
+
+#define MEDIA_MAX_ARTWORK_BYTES (2u * 1024u * 1024u)
+
+struct media_cmd_req {
+  char arg[128];
+};
+
+static int64_t wall_clock_ms(void) {
+  struct darwin_timespec ts;
+  ts.tv_sec = 0;
+  ts.tv_nsec = 0;
+  if (clock_gettime(DARWIN_CLOCK_REALTIME, &ts) != 0) return 0;
+  return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+}
+
+static uint64_t parse_u64_str(const char* s) {
+  uint64_t v = 0;
+  if (!s) return 0;
+  while (*s == ' ' || *s == '\t') ++s;
+  while (*s >= '0' && *s <= '9') {
+    v = v * 10u + (uint64_t)(*s - '0');
+    ++s;
+  }
+  return v;
+}
+
+static uint64_t fnv1a_64(const uint8_t* data, size_t len) {
+  uint64_t h = 14695981039346656037ULL;
+  for (size_t i = 0; i < len; ++i) {
+    h ^= (uint64_t)data[i];
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
+
+static void json_append_raw(char* dst, size_t cap, size_t* pos, const char* s) {
+  if (!dst || !pos || !s || *pos + 1 >= cap) return;
+  while (*s && *pos + 1 < cap) {
+    dst[(*pos)++] = *s++;
+  }
+  dst[*pos] = '\0';
+}
+
+static void json_append_str(char* dst, size_t cap, size_t* pos, const char* s) {
+  if (!dst || !pos || *pos + 2 >= cap) return;
+  dst[(*pos)++] = '"';
+  if (s) {
+    const unsigned char* p = (const unsigned char*)s;
+    while (*p && *pos + 7 < cap) {
+      unsigned char c = *p++;
+      if (c == '"' || c == '\\') {
+        dst[(*pos)++] = '\\';
+        dst[(*pos)++] = (char)c;
+      } else if (c == '\n') {
+        dst[(*pos)++] = '\\';
+        dst[(*pos)++] = 'n';
+      } else if (c == '\r') {
+        dst[(*pos)++] = '\\';
+        dst[(*pos)++] = 'r';
+      } else if (c == '\t') {
+        dst[(*pos)++] = '\\';
+        dst[(*pos)++] = 't';
+      } else if (c < 0x20) {
+        int n = snprintf(dst + *pos, cap - *pos, "\\u%04x", (unsigned)c);
+        if (n > 0 && *pos + (size_t)n < cap) *pos += (size_t)n;
+      } else {
+        dst[(*pos)++] = (char)c;
+      }
+    }
+  }
+  if (*pos + 1 < cap) dst[(*pos)++] = '"';
+  dst[*pos] = '\0';
+}
+
+static void* media_queue(void) {
+  if (!g_media_queue) {
+    void* q = dispatch_queue_create("dev.ipabox.media-remote", NULL);
+    if (q && !__sync_bool_compare_and_swap(&g_media_queue, NULL, q)) {
+      // Another thread initialized g_media_queue first.
+    }
+  }
+  return g_media_queue;
+}
+
+static void* load_mediaremote(void) {
+  static int tried = 0;
+  if (!tried) {
+    tried = 1;
+    g_mr_handle = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote",
+                         DARWIN_RTLD_NOW);
+    if (g_mr_handle) {
+      g_mr_register_notifs = (void (*)(void*))dlsym(
+          g_mr_handle, "MRMediaRemoteRegisterForNowPlayingNotifications");
+      g_mr_get_info = (void (*)(void*, void (^)(void*)))dlsym(
+          g_mr_handle, "MRMediaRemoteGetNowPlayingInfo");
+      g_mr_get_playing = (void (*)(void*, void (^)(unsigned char)))dlsym(
+          g_mr_handle, "MRMediaRemoteGetNowPlayingApplicationIsPlaying");
+      g_mr_send_command = (unsigned char (*)(uint32_t, void*))dlsym(
+          g_mr_handle, "MRMediaRemoteSendCommand");
+      g_mr_set_elapsed = (void (*)(double))dlsym(
+          g_mr_handle, "MRMediaRemoteSetElapsedTime");
+    }
+  }
+  return g_mr_handle;
+}
+
+static void* mr_const_key(const char* sym_name, const char* fallback) {
+  if (g_mr_handle && sym_name) {
+    void** sym = (void**)dlsym(g_mr_handle, sym_name);
+    if (sym && *sym) return *sym;
+  }
+  return ns_str(fallback);
+}
+
+static void write_file_atomic(const char* part_path, const char* final_path,
+                              const void* data, size_t len) {
+  int fd = open(part_path, DARWIN_O_WRONLY | DARWIN_O_CREAT | DARWIN_O_TRUNC | DARWIN_O_CLOEXEC,
+                0644);
+  if (fd < 0) return;
+  const uint8_t* p = (const uint8_t*)data;
+  size_t left = len;
+  bool ok = true;
+  while (left > 0) {
+    long nw = write(fd, p, left);
+    if (nw <= 0) {
+      if (nw < 0 && *__error() == DARWIN_EINTR) continue;
+      ok = false;
+      break;
+    }
+    p += (size_t)nw;
+    left -= (size_t)nw;
+  }
+  if (close(fd) != 0) ok = false;
+  if (ok) {
+    rename(part_path, final_path);
+  } else {
+    unlink(part_path);
+  }
+}
+
+static void write_now_playing_inactive(void) {
+  if (g_media_art_hash != 0) {
+    unlink(kNowPlayingArtPath);
+    g_media_art_hash = 0;
+  }
+  static const char kInactive[] = "{\"active\":false}\n";
+  write_file_atomic(kNowPlayingPart, kNowPlayingPath, kInactive, sizeof(kInactive) - 1);
+  if (g_media_last_log_sig[0] != '\0') {
+    g_media_last_log_sig[0] = '\0';
+    log_msg("media now-playing cleared");
+  }
+}
+
+static const char* dict_str_val(void* dict, const char* sym_name, const char* fallback_key) {
+  if (!dict) return NULL;
+  void* key = mr_const_key(sym_name, fallback_key);
+  if (!key) return NULL;
+  void* val = msg1(dict, "objectForKey:", key);
+  if (!val) return NULL;
+  void* str_cls = objc_getClass("NSString");
+  if (str_cls && !objc_opt_isKindOfClass(val, str_cls)) return NULL;
+  return ns_utf8(val);
+}
+
+static bool dict_double_val(void* dict, const char* sym_name, const char* fallback_key,
+                            double* out) {
+  if (!dict || !out) return false;
+  void* key = mr_const_key(sym_name, fallback_key);
+  if (!key) return false;
+  void* val = msg1(dict, "objectForKey:", key);
+  if (!val) return false;
+  if (!msg_bool1(val, "respondsToSelector:", sel("doubleValue"))) return false;
+  *out = ((double (*)(void*, void*))objc_msgSend)(val, sel("doubleValue"));
+  return true;
+}
+
+static bool dict_timestamp_ms(void* dict, int64_t* out_ms) {
+  if (!dict || !out_ms) return false;
+  void* key = mr_const_key("kMRMediaRemoteNowPlayingInfoTimestamp",
+                           "kMRMediaRemoteNowPlayingInfoTimestamp");
+  if (!key) return false;
+  void* val = msg1(dict, "objectForKey:", key);
+  if (!val) return false;
+  if (!msg_bool1(val, "respondsToSelector:", sel("timeIntervalSince1970"))) return false;
+  double sec = ((double (*)(void*, void*))objc_msgSend)(val, sel("timeIntervalSince1970"));
+  if (sec <= 1000000000.0 || sec >= 4000000000.0) return false;
+  *out_ms = (int64_t)(sec * 1000.0);
+  return true;
+}
+
+static void (^const kMediaInfoBlock)(void*) = ^(void* info) {
+  __sync_fetch_and_add(&g_media_info_cb_count, 1);
+  void* pool = objc_autoreleasePoolPush();
+  if (!info || !msg_bool1(info, "respondsToSelector:", sel("objectForKey:"))) {
+    if (!g_media_empty_logged) {
+      g_media_empty_logged = 1;
+      log_msg("media info empty: info=%d keys=0 playing=%d", info != NULL, g_media_playing);
+    }
+    g_media_has_track = 0;
+    write_now_playing_inactive();
+    g_media_refresh_pending = 0;
+    objc_autoreleasePoolPop(pool);
+    return;
+  }
+
+  const char* title = dict_str_val(info, "kMRMediaRemoteNowPlayingInfoTitle",
+                                   "kMRMediaRemoteNowPlayingInfoTitle");
+  if (!title || !title[0]) {
+    title = dict_str_val(info, "kMRMediaRemoteNowPlayingInfoDisplayName",
+                         "kMRMediaRemoteNowPlayingInfoDisplayName");
+  }
+  if (!title || !title[0]) {
+    if (!g_media_empty_logged) {
+      g_media_empty_logged = 1;
+      uintptr_t kc = msg_bool1(info, "respondsToSelector:", sel("count"))
+                         ? msg_uint0(info, "count") : 0;
+      char key_sample[384];
+      key_sample[0] = '\0';
+      if (kc > 0 && msg_bool1(info, "respondsToSelector:", sel("allKeys"))) {
+        void* keys = msg0(info, "allKeys");
+        uintptr_t nkeys = keys ? msg_uint0(keys, "count") : 0;
+        if (nkeys > 6) nkeys = 6;
+        size_t kp = 0;
+        for (uintptr_t i = 0; i < nkeys && kp + 2 < sizeof key_sample; ++i) {
+          void* kobj = msg_at(keys, i);
+          const char* ks = kobj ? ns_utf8(kobj) : NULL;
+          if (!ks || !ks[0]) continue;
+          if (kp > 0) key_sample[kp++] = ',';
+          int w = snprintf(key_sample + kp, sizeof key_sample - kp, "%s", ks);
+          if (w > 0) {
+            if (kp + (size_t)w >= sizeof key_sample) {
+              kp = sizeof key_sample - 1;
+              break;
+            }
+            kp += (size_t)w;
+          }
+        }
+        key_sample[kp] = '\0';
+      }
+      if (key_sample[0]) {
+        log_msg("media info empty: info=1 keys=%lu playing=%d sample=[%s]",
+                (unsigned long)kc, g_media_playing, key_sample);
+      } else {
+        log_msg("media info empty: info=1 keys=%lu playing=%d", (unsigned long)kc, g_media_playing);
+      }
+    }
+    g_media_has_track = 0;
+    write_now_playing_inactive();
+    g_media_refresh_pending = 0;
+    objc_autoreleasePoolPop(pool);
+    return;
+  }
+  g_media_empty_logged = 0;
+  g_media_has_track = 1;
+  const char* artist = dict_str_val(info, "kMRMediaRemoteNowPlayingInfoArtist",
+                                    "kMRMediaRemoteNowPlayingInfoArtist");
+  const char* album = dict_str_val(info, "kMRMediaRemoteNowPlayingInfoAlbum",
+                                   "kMRMediaRemoteNowPlayingInfoAlbum");
+  double duration_sec = 0.0;
+  double elapsed_sec = 0.0;
+  double rate = 0.0;
+  bool has_dur = dict_double_val(info, "kMRMediaRemoteNowPlayingInfoDuration",
+                                 "kMRMediaRemoteNowPlayingInfoDuration", &duration_sec);
+  bool has_elapsed = dict_double_val(info, "kMRMediaRemoteNowPlayingInfoElapsedTime",
+                                     "kMRMediaRemoteNowPlayingInfoElapsedTime", &elapsed_sec);
+  bool has_rate = dict_double_val(info, "kMRMediaRemoteNowPlayingInfoPlaybackRate",
+                                  "kMRMediaRemoteNowPlayingInfoPlaybackRate", &rate);
+  if (duration_sec < 0.0 || !has_dur) duration_sec = 0.0;
+  if (elapsed_sec < 0.0 || !has_elapsed) elapsed_sec = 0.0;
+  int playing = 0;
+  if (g_media_has_is_playing) {
+    playing = g_media_playing ? 1 : 0;
+    if (playing && has_rate && rate <= 0.01) {
+      playing = 0;
+    }
+  } else if (has_rate) {
+    playing = rate > 0.01 ? 1 : 0;
+  } else {
+    playing = 1;
+  }
+  if (!has_rate) rate = playing ? 1.0 : 0.0;
+  if (rate < 0.0) rate = 0.0;
+
+  int64_t now_ms = wall_clock_ms();
+  int64_t updated_ms = now_ms;
+  int64_t ts_ms = 0;
+  if (dict_timestamp_ms(info, &ts_ms)) {
+    int64_t diff = now_ms - ts_ms;
+    if (diff < 0) diff = -diff;
+    if (diff <= 3600000LL) updated_ms = ts_ms;
+  }
+
+  char art_hash_hex[24];
+  art_hash_hex[0] = '\0';
+  void* art_key = mr_const_key("kMRMediaRemoteNowPlayingInfoArtworkData",
+                               "kMRMediaRemoteNowPlayingInfoArtworkData");
+  void* art_obj = art_key ? msg1(info, "objectForKey:", art_key) : NULL;
+  if (art_obj && msg_bool1(art_obj, "respondsToSelector:", sel("bytes")) &&
+      msg_bool1(art_obj, "respondsToSelector:", sel("length"))) {
+    uintptr_t art_len = msg_uint0(art_obj, "length");
+    const uint8_t* art_bytes = (const uint8_t*)msg0(art_obj, "bytes");
+    if (art_bytes && art_len > 0 && art_len <= MEDIA_MAX_ARTWORK_BYTES) {
+      uint64_t h = fnv1a_64(art_bytes, (size_t)art_len);
+      if (h == 0) h = 1;
+      if (h != g_media_art_hash) {
+        write_file_atomic(kNowPlayingArtPart, kNowPlayingArtPath, art_bytes, (size_t)art_len);
+        g_media_art_hash = h;
+      }
+      snprintf(art_hash_hex, sizeof art_hash_hex, "%016llx", (unsigned long long)h);
+    } else if (g_media_art_hash != 0) {
+      unlink(kNowPlayingArtPath);
+      g_media_art_hash = 0;
+    }
+  } else if (g_media_art_hash != 0) {
+    unlink(kNowPlayingArtPath);
+    g_media_art_hash = 0;
+  }
+
+  long long dur_ms = (long long)(duration_sec * 1000.0);
+  long long elap_ms = (long long)(elapsed_sec * 1000.0);
+  char json[4096];
+  size_t pos = 0;
+  json[0] = '\0';
+  json_append_raw(json, sizeof json, &pos, "{\"active\":true,\"playing\":");
+  json_append_raw(json, sizeof json, &pos, playing ? "true" : "false");
+  json_append_raw(json, sizeof json, &pos, ",\"title\":");
+  json_append_str(json, sizeof json, &pos, title);
+  json_append_raw(json, sizeof json, &pos, ",\"artist\":");
+  json_append_str(json, sizeof json, &pos, artist ? artist : "");
+  json_append_raw(json, sizeof json, &pos, ",\"album\":");
+  json_append_str(json, sizeof json, &pos, album ? album : "");
+  json_append_raw(json, sizeof json, &pos, ",\"app\":");
+  json_append_str(json, sizeof json, &pos, "");
+  json_append_raw(json, sizeof json, &pos, ",\"bundle\":");
+  json_append_str(json, sizeof json, &pos, g_last_fg_bundle);
+  char numbuf[192];
+  int nn = snprintf(numbuf, sizeof numbuf,
+                    ",\"durationMs\":%lld,\"elapsedMs\":%lld,\"rate\":%.3f,\"updatedMs\":%lld,\"artHash\":",
+                    dur_ms, elap_ms, rate, (long long)updated_ms);
+  if (nn > 0) json_append_raw(json, sizeof json, &pos, numbuf);
+  json_append_str(json, sizeof json, &pos, art_hash_hex);
+  json_append_raw(json, sizeof json, &pos, "}\n");
+  write_file_atomic(kNowPlayingPart, kNowPlayingPath, json, pos);
+
+  char sig[320];
+  snprintf(sig, sizeof sig, "%d|%s|%s|%s", playing, g_last_fg_bundle, title, artist ? artist : "");
+  if (strcmp(sig, g_media_last_log_sig) != 0) {
+    snprintf(g_media_last_log_sig, sizeof g_media_last_log_sig, "%s", sig);
+    log_msg("media now-playing: playing=%d app=%s title=%s artist=%s dur=%lldms",
+            playing, g_last_fg_bundle[0] ? g_last_fg_bundle : "?", title, artist ? artist : "", dur_ms);
+  }
+  g_media_refresh_pending = 0;
+  objc_autoreleasePoolPop(pool);
+};
+
+static void request_media_info_step(void) {
+  void* q = media_queue();
+  if (g_mr_get_info && q) {
+    g_mr_get_info(q, kMediaInfoBlock);
+  } else {
+    g_media_refresh_pending = 0;
+  }
+}
+
+static void schedule_media_refresh(void);
+
+static void (^const kMediaPlayingBlock)(unsigned char) = ^(unsigned char is_playing) {
+  __sync_fetch_and_add(&g_media_playing_cb_count, 1);
+  int prev = g_media_playing;
+  g_media_playing = is_playing ? 1 : 0;
+  g_media_has_is_playing = 1;
+  if (!g_media_playing_cb_logged) {
+    g_media_playing_cb_logged = 1;
+    log_msg("media playing cb: is_playing=%d", g_media_playing);
+  }
+  if (prev != g_media_playing && !g_media_refresh_pending) {
+    schedule_media_refresh();
+  }
+};
+
+static void media_refresh_work(void* ctx) {
+  (void)ctx;
+  if (!g_mr_get_info) {
+    g_media_refresh_pending = 0;
+    return;
+  }
+  int calls = __sync_add_and_fetch(&g_media_refresh_calls, 1);
+  if (calls >= 3 && g_media_info_cb_count == 0 && !g_media_cb_warn_logged) {
+    g_media_cb_warn_logged = 1;
+    log_msg("media warn: info callback not invoked after %d refreshes (playing_cb=%d)",
+            calls, g_media_playing_cb_count);
+  }
+  void* q = media_queue();
+  if (g_mr_get_playing && q) {
+    g_mr_get_playing(q, kMediaPlayingBlock);
+  }
+  request_media_info_step();
+}
+
+static void schedule_media_refresh(void) {
+  if (!g_mr_get_info) return;
+  int64_t now = monotonic_ms();
+  if (g_media_refresh_pending) {
+    if (now - g_media_refresh_started_ms < 2000LL) return;
+  }
+  g_media_refresh_pending = 1;
+  g_media_refresh_started_ms = now;
+  void* q = media_queue();
+  if (q) dispatch_async_f(q, NULL, media_refresh_work);
+}
+
+static void media_followup_refresh_work(void* ctx) {
+  (void)ctx;
+  usleep(250000);
+  schedule_media_refresh();
+  usleep(600000);
+  schedule_media_refresh();
+}
+
+static void (^const kMediaNotifBlock)(void*) = ^(void* note) {
+  (void)note;
+  schedule_media_refresh();
+};
+
+static void media_init_work(void* ctx) {
+  (void)ctx;
+  void* pool = objc_autoreleasePoolPush();
+  for (int i = 0; i < 1200 && access(kHomeReady, DARWIN_F_OK) != 0; ++i) {
+    usleep(100000);
+  }
+  if (!load_mediaremote()) {
+    log_msg("MediaRemote.framework unavailable");
+    objc_autoreleasePoolPop(pool);
+    return;
+  }
+  log_msg("MediaRemote loaded: reg=%d info=%d playing=%d cmd=%d seek=%d",
+          g_mr_register_notifs != NULL, g_mr_get_info != NULL, g_mr_get_playing != NULL,
+          g_mr_send_command != NULL, g_mr_set_elapsed != NULL);
+
+  void* nc = msg0(cls_named("NSNotificationCenter"), "defaultCenter");
+  if (nc && msg_bool1(nc, "respondsToSelector:",
+                      sel("addObserverForName:object:queue:usingBlock:"))) {
+    static const char* const kNotifs[] = {
+        "kMRMediaRemoteNowPlayingInfoDidChangeNotification",
+        "kMRMediaRemoteNowPlayingApplicationIsPlayingDidChangeNotification",
+        "kMRMediaRemoteNowPlayingApplicationDidChangeNotification",
+        "kMRMediaRemoteNowPlayingPlaybackQueueChangedNotification",
+    };
+    for (size_t i = 0; i < sizeof(kNotifs) / sizeof(kNotifs[0]); ++i) {
+      void* name = mr_const_key(kNotifs[i], kNotifs[i]);
+      if (name) {
+        ((void* (*)(void*, void*, void*, void*, void*, void (^)(void*)))objc_msgSend)(
+            nc, sel("addObserverForName:object:queue:usingBlock:"), name, NULL, NULL,
+            kMediaNotifBlock);
+      }
+    }
+  }
+  void* q = media_queue();
+  if (g_mr_register_notifs && q) {
+    g_mr_register_notifs(q);
+  }
+  g_media_initialized = 1;
+  schedule_media_refresh();
+  objc_autoreleasePoolPop(pool);
+  for (;;) {
+    usleep((g_media_has_track || g_media_playing) ? 2000000u : 4000000u);
+    schedule_media_refresh();
+  }
+}
+
+static void schedule_media_init(void) {
+  void* q = dispatch_get_global_queue(DARWIN_QOS_CLASS_USER_INITIATED, 0);
+  if (q) dispatch_async_f(q, NULL, media_init_work);
+}
+
+static void media_cmd_work(void* ctx) {
+  struct media_cmd_req* req = (struct media_cmd_req*)ctx;
+  if (!req) return;
+  void* pool = objc_autoreleasePoolPush();
+  if (!g_media_initialized) load_mediaremote();
+  const char* arg = req->arg;
+  int rc = 0;
+  if (strcmp(arg, "refresh") == 0) {
+    schedule_media_refresh();
+    free(req);
+    objc_autoreleasePoolPop(pool);
+    return;
+  } else if (strcmp(arg, "play") == 0) {
+    if (g_mr_send_command) rc = g_mr_send_command(0, NULL) ? 1 : 0;
+  } else if (strcmp(arg, "pause") == 0) {
+    if (g_mr_send_command) rc = g_mr_send_command(1, NULL) ? 1 : 0;
+  } else if (strcmp(arg, "toggle") == 0) {
+    if (g_mr_send_command) rc = g_mr_send_command(2, NULL) ? 1 : 0;
+  } else if (strcmp(arg, "stop") == 0) {
+    if (g_mr_send_command) rc = g_mr_send_command(3, NULL) ? 1 : 0;
+  } else if (strcmp(arg, "next") == 0) {
+    if (g_mr_send_command) rc = g_mr_send_command(4, NULL) ? 1 : 0;
+  } else if (strcmp(arg, "prev") == 0) {
+    if (g_mr_send_command) rc = g_mr_send_command(5, NULL) ? 1 : 0;
+  } else if (strncmp(arg, "seek:", 5) == 0) {
+    uint64_t ms = parse_u64_str(arg + 5);
+    double sec = (double)ms / 1000.0;
+    if (g_mr_set_elapsed) {
+      g_mr_set_elapsed(sec);
+      rc = 1;
+    } else if (g_mr_send_command) {
+      void* num_cls = cls_named("NSNumber");
+      void* dict_cls = cls_named("NSDictionary");
+      void* key = mr_const_key("kMRMediaRemoteOptionPlaybackPosition",
+                               "kMRMediaRemoteOptionPlaybackPosition");
+      void* num = num_cls ? ((void* (*)(void*, void*, double))objc_msgSend)(
+                                num_cls, sel("numberWithDouble:"), sec)
+                          : NULL;
+      void* dict = (dict_cls && key && num)
+                       ? msg2(dict_cls, "dictionaryWithObject:forKey:", num, key)
+                       : NULL;
+      rc = g_mr_send_command(24, dict) ? 1 : 0;
+    }
+  }
+  log_msg("media cmd=%s ok=%d", arg, rc);
+  free(req);
+  void* bg = dispatch_get_global_queue(DARWIN_QOS_CLASS_USER_INITIATED, 0);
+  if (bg) dispatch_async_f(bg, NULL, media_followup_refresh_work);
+  objc_autoreleasePoolPop(pool);
+}
+
 static void scan_control(void) {
   void* pool = objc_autoreleasePoolPush();
   void* fm = msg0(cls_named("NSFileManager"), "defaultManager");
@@ -1592,6 +2148,17 @@ static void scan_control(void) {
           }
         } else if (strcmp(verb, "import_photos") == 0) {
           schedule_photo_inbox_scan();
+        } else if (strcmp(verb, "media") == 0) {
+          struct media_cmd_req* req = (struct media_cmd_req*)malloc(sizeof *req);
+          if (req) {
+            snprintf(req->arg, sizeof req->arg, "%s", bid);
+            void* mq = media_queue();
+            if (mq) {
+              dispatch_async_f(mq, req, media_cmd_work);
+            } else {
+              media_cmd_work(req);
+            }
+          }
         }
       }
     }
@@ -1650,6 +2217,7 @@ int main(int argc, char** argv) {
   log_msg("starting guest control daemon");
 
   schedule_photo_inbox_scan();
+  schedule_media_init();
   schedule_pending_uninstalls();
   control_watcher_work(NULL);
   objc_autoreleasePoolPop(pool);

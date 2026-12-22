@@ -94,8 +94,12 @@ final class HapticLink implements Closeable {
                     }
                     // play() drains and discards records until the Home Screen guard opens, then
                     // starts detection fresh on that same connection.
-                    if (peer.getPeerCredentials().getUid() == android.os.Process.myUid()) {
+                    int peerUid = peer.getPeerCredentials().getUid();
+                    if (peerUid == android.os.Process.myUid()) {
+                        Log.i(TAG, "haptic peer connected (homeReady=" + HomeReady.isSince(app, STARTED_MS) + ")");
                         play(peer.getFileDescriptor());
+                    } else {
+                        Log.w(TAG, "haptic peer rejected (uid=" + peerUid + ")");
                     }
                 } catch (ErrnoException | IOException e) {  // this connection's: the next may do
                     Log.w(TAG, "haptic link", e);
@@ -119,12 +123,14 @@ final class HapticLink implements Closeable {
         StructPollfd poll = new StructPollfd();
         poll.fd = fd;
         poll.events = (short) OsConstants.POLLIN;
+        boolean loggedActive = false;
         try {
             while (!closed) {
                 if (detector == null) {
                     if (HomeReady.isSince(app, STARTED_MS)) {
                         detector = new HapticDetector(RATE, sink);
                     } else if (System.currentTimeMillis() > deadline) {
+                        Log.w(TAG, "haptic peer timed out waiting for HomeReady");
                         return;
                     }
                 }
@@ -139,7 +145,13 @@ final class HapticLink implements Closeable {
                 if (detector == null && HomeReady.isSince(app, STARTED_MS)) {
                     detector = new HapticDetector(RATE, sink);
                 }
-                if (detector != null) detector.feed(record, n);
+                if (detector != null) {
+                    detector.feed(record, n);
+                    if (!loggedActive && detector.active()) {
+                        loggedActive = true;
+                        Log.i(TAG, "haptic waveform active (bytes=" + n + ")");
+                    }
+                }
             }
         } catch (java.io.InterruptedIOException e) {
             // The connection ends with it.
@@ -155,6 +167,7 @@ final class HapticLink implements Closeable {
         private final Handler handler;
         private long lastDeadline;
         private long sustainDelay = -1;
+        private boolean loggedDispatch;
         private boolean closed;
 
         DelayedSink(java.util.function.Supplier<HapticDetector.Sink> factory, IntSupplier delayMs) {
@@ -186,6 +199,10 @@ final class HapticLink implements Closeable {
             if (closed) return;
             long now = SystemClock.uptimeMillis();
             long delay = sustain && sustainDelay >= 0 ? sustainDelay : delayMs.getAsInt();
+            if (target != null && !loggedDispatch) {
+                loggedDispatch = true;
+                Log.i(TAG, "haptic dispatched (sustain=" + sustain + ", delayMs=" + delay + ")");
+            }
             lastDeadline = Math.max(lastDeadline, now + delay);
             if (sustain && sustainDelay < 0) sustainDelay = lastDeadline - now;
             handler.postAtTime(() -> {

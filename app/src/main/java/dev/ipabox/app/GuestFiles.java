@@ -31,15 +31,18 @@ final class GuestFiles {
     @SuppressWarnings("deprecation")
     static String installStamp(Context c) {
         String lite = ContainerSettings.isLiteModeEnabled(c) ? "1" : "0";
-        String mic = MicLink.available(c) ? "1" : "0";
+        String mic = MicLink.desired(c) ? "1" : "0";
         String sileo = ContainerSettings.isSileoEnabled(c) ? "1" : "0";
+        String carplay = (ContainerDevice.current(c).isPhone()
+                && (CarPlay.enabled(c) || ContainerSettings.isCarPlayEnabled(c))) ? "1" : "0";
         try {
             android.content.pm.PackageInfo info = c.getPackageManager().getPackageInfo(c.getPackageName(), 0);
             long ver = android.os.Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
             return info.lastUpdateTime + " " + ver + " " + android.os.Build.FINGERPRINT
-                    + " lite=" + lite + " mic=" + mic + " sileo=" + sileo;
+                    + " lite=" + lite + " mic=" + mic + " sileo=" + sileo + " carplay=" + carplay;
         } catch (Exception e) {
-            return android.os.Build.FINGERPRINT + " lite=" + lite + " mic=" + mic + " sileo=" + sileo;
+            return android.os.Build.FINGERPRINT + " lite=" + lite + " mic=" + mic
+                    + " sileo=" + sileo + " carplay=" + carplay;
         }
     }
 
@@ -57,7 +60,9 @@ final class GuestFiles {
                 && (!ContainerBridge.hasDirectLaunchDaemon(c)
                         || new File(root, "usr/libexec/ipabox-daemon").isFile())
                 && new File(root, "usr/libexec/idroid-dns").isFile()
-                && new File(root, "private/var/Managed Preferences/mobile/.GlobalPreferences.plist").isFile();
+                && new File(root, "private/var/Managed Preferences/mobile/.GlobalPreferences.plist").isFile()
+                && (!CarPlay.enabled(c)
+                        || new File(root, "System/Library/VideoEncoders/H264H7.videoencoder").isFile());
     }
 
     private static void writeStamp(File stampFile, String value) {
@@ -86,15 +91,23 @@ final class GuestFiles {
                 camera(c, root);
             }
             prepareSileo(c, root, enableSileo);
-            daemonJobs(c, root, enableSileo && SileoBootstrap.isInstalled(root));
+            boolean jobsReady = daemonJobs(c, root, enableSileo && SileoBootstrap.isInstalled(root));
+            if (!jobsReady && CarPlay.enabled(c)) {
+                Log.w(TAG, "CarPlay disabled for this boot: the guest services could not be prepared");
+                CarPlay.stop();
+            }
             return;
         }
         MicLink.prepare(c, Kernel.home(c));
         copy(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
         installDaemons(c, root);
-        // The HEVC encoder of screen mirroring. The cache patch it needs is the phone's (tools/fwprep/cache.go).
-        if (ContainerDevice.current(c).isPhone()) {
-            copy(c, "assets/airplay/", new File(root, "System/Library/VideoEncoders"));
+        // The HEVC (screen mirroring) and opt-in CarPlay ftvc encoders in H264H7.videoencoder.
+        // The cache patch mirroring needs is the phone's (tools/fwprep/cache.go).
+        int videoEncoders = ContainerDevice.current(c).isPhone()
+                ? copy(c, "assets/airplay/", new File(root, "System/Library/VideoEncoders")) : 0;
+        if (CarPlay.enabled(c) && videoEncoders == 0) {
+            Log.w(TAG, "CarPlay disabled for this boot: the display encoder could not be installed");
+            CarPlay.stop();
         }
         shallowFramebuffer(root);
         registry(c, root);
@@ -102,7 +115,11 @@ final class GuestFiles {
             camera(c, root);
         }
         prepareSileo(c, root, enableSileo);
-        daemonJobs(c, root, enableSileo && SileoBootstrap.isInstalled(root));
+        boolean jobsReady = daemonJobs(c, root, enableSileo && SileoBootstrap.isInstalled(root));
+        if (!jobsReady && CarPlay.enabled(c)) {
+            Log.w(TAG, "CarPlay disabled for this boot: the guest services could not be prepared");
+            CarPlay.stop();
+        }
         writeStamp(new File(Kernel.home(c), STAMP_FILE), installStamp(c));
     }
 
@@ -305,19 +322,22 @@ final class GuestFiles {
         return isPhone && cutoutStyle == ContainerSettings.CUTOUT_ISLAND ? "yes" : "no";
     }
 
-    private static void daemonJobs(Context c, File root, boolean packages) {
+    private static boolean daemonJobs(Context c, File root, boolean packages) {
         if (!new File(root, "System/Library/xpc/launchd.plist").exists()
-                && !new File(root, "System/Library/xpc/launchd.plist.orig").exists()) return;
+                && !new File(root, "System/Library/xpc/launchd.plist.orig").exists()) return false;
         try {
             File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
             if (!fwprep.exists()) {
                 Log.w(TAG, "no fwprep in this build: cannot register guest daemons");
-                return;
+                return false;
             }
             java.util.List<String> cmd = new java.util.ArrayList<>(
                     Arrays.asList(fwprep.getPath(), "job", "-root", root.getPath()));
             if (ContainerSettings.isLiteModeEnabled(c) && fwprepJobSupportsLite(fwprep)) {
                 cmd.add("-lite");
+            }
+            if (CarPlay.enabled(c) && fwprepJobSupportsCarPlay(fwprep)) {
+                cmd.add("-carplay");
             }
             if (fwprepJobSupportsIslandFill(fwprep)) {
                 cmd.add("-island-fill");
@@ -329,23 +349,27 @@ final class GuestFiles {
                     .redirectOutput(new File(root.getParentFile(), "fwprep-job.log"))
                     .start();
             if (!BootWait.exited(p, 30)) p.destroy();
-            else if (p.exitValue() != 0) Log.w(TAG, "fwprep job failed (files/fwprep-job.log)");
+            else if (p.exitValue() == 0) return true;
+            else Log.w(TAG, "fwprep job failed (files/fwprep-job.log)");
         } catch (IOException e) {
             Log.w(TAG, "cannot register guest daemons", e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+        return false;
     }
 
     private static volatile String cachedFwprepKey;
     private static volatile boolean cachedFwprepLite;
     private static volatile boolean cachedFwprepIslandFill;
+    private static volatile boolean cachedFwprepCarPlay;
 
     private static synchronized void probeFwprepJob(File fwprep) {
         String key = fwprep.getPath() + ":" + fwprep.length() + ":" + fwprep.lastModified();
         if (key.equals(cachedFwprepKey)) return;
         boolean lite = false;
         boolean islandFill = false;
+        boolean carPlay = false;
         try {
             Process p = new ProcessBuilder(fwprep.getPath(), "job", "-h")
                     .redirectErrorStream(true)
@@ -355,6 +379,7 @@ final class GuestFiles {
             String help = new String(out, StandardCharsets.UTF_8);
             lite = help.contains("  -lite");
             islandFill = help.contains("  -island-fill");
+            carPlay = help.contains("  -carplay");
         } catch (IOException ignored) {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -362,6 +387,7 @@ final class GuestFiles {
         cachedFwprepKey = key;
         cachedFwprepLite = lite;
         cachedFwprepIslandFill = islandFill;
+        cachedFwprepCarPlay = carPlay;
         if (!lite) Log.w(TAG, "libfwprep.so job lacks -lite; skipping");
     }
 
@@ -373,6 +399,11 @@ final class GuestFiles {
     private static boolean fwprepJobSupportsIslandFill(File fwprep) {
         probeFwprepJob(fwprep);
         return cachedFwprepIslandFill;
+    }
+
+    private static boolean fwprepJobSupportsCarPlay(File fwprep) {
+        probeFwprepJob(fwprep);
+        return cachedFwprepCarPlay;
     }
 
     private static byte[] readApkAsset(Context c, String entryName) {

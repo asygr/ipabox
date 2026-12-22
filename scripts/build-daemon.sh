@@ -10,7 +10,7 @@ if [[ "$(uname -s)" == "Darwin" ]] && command -v xcrun >/dev/null 2>&1; then
     -framework Foundation -framework CoreFoundation \
     guest/ipabox-daemon/ipabox-daemon.c -o "$OUT/ipabox-daemon"
   rm -rf "$OUT/ipabox-daemon.dSYM"
-  codesign -f -s - --entitlements guest/ipabox-daemon/entitlements.plist "$OUT/ipabox-daemon" 2>/dev/null || true
+  codesign -f -s - -i com.apple.ipabox-daemon --entitlements guest/ipabox-daemon/entitlements.plist "$OUT/ipabox-daemon" 2>/dev/null || true
 else
   NDK_DIR="${ANDROID_NDK:-/home/wkbin/idroid-gpu-build/ndk/android-ndk-r29}"
   BIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -29,7 +29,7 @@ else
     "$STUBS/libSystem.B.tbd" "$STUBS/libobjc.A.tbd" \
     "$STUBS/CoreFoundation.tbd" "$STUBS/Foundation.tbd"
   rm -f "$OBJ"
-  python3 scripts/codesign-macho.py "$OUT/ipabox-daemon" guest/ipabox-daemon/entitlements.plist ipabox-daemon
+  python3 scripts/codesign-macho.py "$OUT/ipabox-daemon" guest/ipabox-daemon/entitlements.plist com.apple.ipabox-daemon
 fi
 
 ls -l "$OUT/ipabox-daemon"
