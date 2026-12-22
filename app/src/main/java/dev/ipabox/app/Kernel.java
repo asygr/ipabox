@@ -39,6 +39,7 @@ final class Kernel {
     private static volatile File lastPanelSocket;
     private static final String AVC_DECODER = "--avc-decoder";
     private static final String HEVC_DECODER = "--hevc-decoder";
+    private static final String BOOT_MODE_FILE = ".boot-mode";
     private static Process process;
     private static VideoDecoderLink video;
     private static volatile boolean bootedWithGpu;
@@ -101,12 +102,47 @@ final class Kernel {
         return false;
     }
 
+    private static void writeBootMode(File home, String mode) {
+        if (home == null || mode == null) return;
+        try {
+            java.nio.file.Files.write(
+                    new File(home, BOOT_MODE_FILE).toPath(),
+                    (mode + "\n").getBytes(StandardCharsets.UTF_8));
+        } catch (IOException ignored) { }
+    }
+
+    private static String readBootMode(File home) {
+        if (home == null) return null;
+        List<String> lines = lines(new File(home, BOOT_MODE_FILE));
+        return lines.isEmpty() ? null : lines.get(0);
+    }
+
+    private static void clearBootMode(File home) {
+        if (home == null) return;
+        new File(home, BOOT_MODE_FILE).delete();
+    }
+
+    static boolean expectsGpu(boolean hasProcess, boolean safeMode, boolean bootedWithGpu,
+                              String persistedMode, boolean gpuSettingOn,
+                              boolean hostExists, boolean noGpuFile) {
+        if (safeMode) return false;
+        if (hasProcess) return bootedWithGpu;
+        if ("cpu".equals(persistedMode) || "safe".equals(persistedMode)) return false;
+        if ("gpu".equals(persistedMode)) return true;
+        return gpuSettingOn && hostExists && !noGpuFile;
+    }
+
     static boolean isHealthy(Context c) {
         if (!isRunning(c)) return false;
-        boolean expectGpu = !bootedInSafeMode && (bootedWithGpu
-                || (ContainerSettings.isGpuEnabled(c)
-                    && new File(c.getApplicationInfo().nativeLibraryDir, GpuHost.HOST).exists()
-                    && !new File(home(c), "no-gpu").exists()));
+        File home = home(c);
+        boolean expectGpu = expectsGpu(
+                process != null,
+                bootedInSafeMode,
+                bootedWithGpu,
+                process == null ? readBootMode(home) : null,
+                ContainerSettings.isGpuEnabled(c),
+                new File(c.getApplicationInfo().nativeLibraryDir, GpuHost.HOST).exists(),
+                new File(home, "no-gpu").exists());
         return !expectGpu || isGpuHostRunning();
     }
 
@@ -271,6 +307,7 @@ final class Kernel {
         boolean tweaks = sileo && ContainerSettings.isTweaksEnabled(c);
         bootedInSafeMode = safe;
         bootedWithGpu = !gpu.isEmpty();
+        writeBootMode(home, safe ? "safe" : (bootedWithGpu ? "gpu" : "cpu"));
         cmd.addAll(gpu);
         boolean cpuCompositor = gpu.isEmpty() || gpu.contains("backboardd");
         if (cpuCompositor) {
@@ -586,6 +623,7 @@ final class Kernel {
         process = null;
         bootedWithGpu = false;
         bootedInSafeMode = false;
+        clearBootMode(home(c));
         SafeModeNotice.forget(c);
         HomeReady.forget(c);
         OrientationLockSync.forget(c);
@@ -654,6 +692,7 @@ final class Kernel {
 
     static synchronized void shutdown(Context c) {
         shutdown();
+        clearBootMode(home(c));
         SafeModeNotice.forget(c);
         HomeReady.forget(c);
         OrientationLockSync.forget(c);

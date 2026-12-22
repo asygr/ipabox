@@ -9,7 +9,11 @@ import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioTimestamp;
 import android.media.AudioTrack;
+import android.media.MediaMetadata;
+import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
 import android.os.Build;
+import android.os.PowerManager;
 import android.os.Process;
 import android.util.Log;
 
@@ -36,6 +40,41 @@ final class AudioLink {
     private static final int DEFAULT_HAL_MS = 25;
     /** Retry cadence for a denied/delayed focus request that got no callback. */
     private static final long FOCUS_RETRY_MS = 1000;
+
+    static final class AudioProfile {
+        final int bufferMs;
+        final int targetMs;
+        final int maxLagMs;
+        final int idleMs;
+        final int drainMs;
+        final boolean lowLatency;
+
+        private AudioProfile(int bufferMs, int targetMs, int maxLagMs, int idleMs, int drainMs, boolean lowLatency) {
+            this.bufferMs = bufferMs;
+            this.targetMs = targetMs;
+            this.maxLagMs = maxLagMs;
+            this.idleMs = idleMs;
+            this.drainMs = drainMs;
+            this.lowLatency = lowLatency;
+        }
+
+        static AudioProfile forMode(boolean background) {
+            return background
+                    ? new AudioProfile(320, 120, 600, 150, 600, false)
+                    : new AudioProfile(BUFFER_MS, TARGET_MS, MAX_LAG_MS, IDLE_MS, MAX_SYNC_MS, true);
+        }
+    }
+
+    private static volatile boolean backgroundMode;
+    private static volatile MediaSession.Token liveMediaToken;
+
+    static void setBackgroundMode(boolean background) {
+        backgroundMode = background;
+    }
+
+    static MediaSession.Token liveMediaSessionToken() {
+        return liveMediaToken;
+    }
 
     private final Context app;
     private final AudioManager audioManager;
@@ -64,6 +103,9 @@ final class AudioLink {
     private boolean focusLostForBurst;
     private volatile boolean trackWantsFocus;
     private long nextFocusRetryMs;
+    private PowerManager.WakeLock wakeLock;
+    private MediaSession mediaSession;
+    private boolean playbackKeepAliveHeld;
 
     private static AudioLink live;
     private File livePath;
@@ -274,6 +316,100 @@ final class AudioLink {
         }
     }
 
+    private void setPlaybackKeepAlive(boolean active) {
+        if (active == playbackKeepAliveHeld) return;
+        if (active) {
+            try {
+                if (wakeLock == null) {
+                    PowerManager pm = app.getSystemService(PowerManager.class);
+                    if (pm != null) {
+                        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "IpaBox:audio");
+                        wakeLock.setReferenceCounted(false);
+                    }
+                }
+                if (wakeLock != null && !wakeLock.isHeld()) {
+                    wakeLock.acquire();
+                }
+            } catch (RuntimeException e) {
+                Log.w(TAG, "audio wake lock acquire failed", e);
+            }
+            try {
+                if (mediaSession == null) {
+                    mediaSession = new MediaSession(app, "IpaBoxAudio");
+                    mediaSession.setMetadata(new MediaMetadata.Builder()
+                            .putString(MediaMetadata.METADATA_KEY_TITLE, "IpaBox")
+                            .build());
+                }
+                mediaSession.setPlaybackState(new PlaybackState.Builder()
+                        .setState(PlaybackState.STATE_PLAYING, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1f)
+                        .build());
+                mediaSession.setActive(true);
+                liveMediaToken = mediaSession.getSessionToken();
+                ContainerKeepAliveService.onMediaSessionChanged(app, liveMediaToken);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "audio media session activate failed", e);
+            }
+            playbackKeepAliveHeld = true;
+        } else {
+            liveMediaToken = null;
+            ContainerKeepAliveService.onMediaSessionChanged(app, null);
+            try {
+                if (mediaSession != null) {
+                    mediaSession.setPlaybackState(new PlaybackState.Builder()
+                            .setState(PlaybackState.STATE_PAUSED, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 0f)
+                            .build());
+                    mediaSession.setActive(false);
+                }
+            } catch (RuntimeException e) {
+                Log.w(TAG, "audio media session pause failed", e);
+            }
+            try {
+                if (wakeLock != null && wakeLock.isHeld()) {
+                    wakeLock.release();
+                }
+            } catch (RuntimeException e) {
+                Log.w(TAG, "audio wake lock release failed", e);
+            }
+            playbackKeepAliveHeld = false;
+        }
+    }
+
+    private void releasePlaybackKeepAlive() {
+        setPlaybackKeepAlive(false);
+        try {
+            if (mediaSession != null) {
+                mediaSession.release();
+            }
+        } catch (RuntimeException ignored) {
+        } finally {
+            mediaSession = null;
+            wakeLock = null;
+        }
+    }
+
+    private static AudioTrack buildAudioTrack(AudioAttributes attrs, int rate, int mask,
+                                              int encoding, int frame, int minBytes,
+                                              AudioProfile profile) {
+        int bufBytes = Math.max(minBytes, rate * profile.bufferMs / 1000 * frame);
+        bufBytes += (frame - bufBytes % frame) % frame;
+        int perfMode = profile.lowLatency
+                ? AudioTrack.PERFORMANCE_MODE_LOW_LATENCY
+                : AudioTrack.PERFORMANCE_MODE_NONE;
+        AudioTrack built = new AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(new AudioFormat.Builder()
+                        .setSampleRate(rate).setChannelMask(mask)
+                        .setEncoding(encoding).build())
+                .setBufferSizeInBytes(bufBytes)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .setPerformanceMode(perfMode)
+                .build();
+        int bufFrames = Math.max(1, built.getBufferSizeInFrames());
+        int target = Math.min(rate * profile.targetMs / 1000, Math.max(1, bufFrames / 2));
+        if (Build.VERSION.SDK_INT >= 31) built.setStartThresholdInFrames(target);
+        return built;
+    }
+
     private static void raiseAudioPriority() {
         try {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO);
@@ -311,25 +447,17 @@ final class AudioLink {
                 int mask = channels == 1 ? AudioFormat.CHANNEL_OUT_MONO : AudioFormat.CHANNEL_OUT_STEREO;
                 int minBytes = AudioTrack.getMinBufferSize(rate, mask, encoding);
                 if (minBytes <= 0) throw new IOException("AudioTrack.getMinBufferSize: " + minBytes);
-                int bufBytes = Math.max(minBytes, rate * BUFFER_MS / 1000 * frame);
+                boolean activeBg = backgroundMode;
+                AudioProfile profile = AudioProfile.forMode(activeBg);
+                int bufBytes = Math.max(minBytes, rate * profile.bufferMs / 1000 * frame);
                 bufBytes += (frame - bufBytes % frame) % frame;
-                // Always prefer low latency so ringtone and haptic-sync stay tight.
-                AudioTrack.Builder trackBuilder = new AudioTrack.Builder()
-                        .setAudioAttributes(attrs)
-                        .setAudioFormat(new AudioFormat.Builder()
-                                .setSampleRate(rate).setChannelMask(mask)
-                                .setEncoding(encoding).build())
-                        .setBufferSizeInBytes(bufBytes)
-                        .setTransferMode(AudioTrack.MODE_STREAM)
-                        .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY);
-                track = trackBuilder.build();
+                track = buildAudioTrack(attrs, rate, mask, encoding, frame, minBytes, profile);
                 appliedGain = -1f;
                 int bufFrames = Math.max(1, track.getBufferSizeInFrames());
-                int target = Math.min(rate * TARGET_MS / 1000, Math.max(1, bufFrames / 2));
+                int target = Math.min(rate * profile.targetMs / 1000, Math.max(1, bufFrames / 2));
                 int holdChunkFrames = Math.min(target, Math.max(1, rate * AudioIdlePolicy.HOLD_CHUNK_MS / 1000));
                 int holdKeepFrames = Math.min(target, Math.max(holdChunkFrames, rate * AudioIdlePolicy.HOLD_KEEP_MS / 1000));
-                if (Build.VERSION.SDK_INT >= 31) track.setStartThresholdInFrames(target);
-                int maxLagBytes = Math.max(bufBytes, rate * MAX_LAG_MS / 1000 * frame);
+                int maxLagBytes = Math.max(bufBytes, rate * profile.maxLagMs / 1000 * frame);
                 int keepBytes = (target + rate * 15 / 1000) * frame;
                 byte[] buf = new byte[Math.max(frame, rate / 100 * frame)];
                 byte[] cushion = new byte[target * frame];
@@ -346,7 +474,53 @@ final class AudioLink {
                 long drainDeadline = 0;
                 int halLatencyMs = DEFAULT_HAL_MS;
                 AudioIdlePolicy idlePolicy = new AudioIdlePolicy();
+                idlePolicy.setBackground(activeBg);
                 while (running) {
+                    if (backgroundMode != activeBg) {
+                        activeBg = backgroundMode;
+                        profile = AudioProfile.forMode(activeBg);
+                        idlePolicy.setBackground(activeBg);
+                        if (track != null) {
+                            if (trackActive) {
+                                try { track.stop(); } catch (IllegalStateException ignored) { }
+                            }
+                            track.release();
+                        }
+                        bufBytes = Math.max(minBytes, rate * profile.bufferMs / 1000 * frame);
+                        bufBytes += (frame - bufBytes % frame) % frame;
+                        track = buildAudioTrack(attrs, rate, mask, encoding, frame, minBytes, profile);
+                        appliedGain = -1f;
+                        bufFrames = Math.max(1, track.getBufferSizeInFrames());
+                        target = Math.min(rate * profile.targetMs / 1000, Math.max(1, bufFrames / 2));
+                        holdChunkFrames = Math.min(target, Math.max(1, rate * AudioIdlePolicy.HOLD_CHUNK_MS / 1000));
+                        holdKeepFrames = Math.min(target, Math.max(holdChunkFrames, rate * AudioIdlePolicy.HOLD_KEEP_MS / 1000));
+                        maxLagBytes = Math.max(bufBytes, rate * profile.maxLagMs / 1000 * frame);
+                        keepBytes = (target + rate * 15 / 1000) * frame;
+                        cushion = new byte[target * frame];
+                        pcm = ByteBuffer.allocateDirect(Math.max(buf.length, cushion.length));
+                        written = 0;
+                        played = 0;
+                        realEndFrame = 0;
+                        lastHead = track.getPlaybackHeadPosition();
+                        playing = rate;
+                        rateAdjustable = true;
+                        level = target;
+                        if (trackActive) {
+                            float gain = focusGain;
+                            try {
+                                track.setVolume(gain);
+                                appliedGain = gain;
+                            } catch (IllegalStateException e) {
+                                return;
+                            }
+                            int cw = writeFully(track, pcm, cushion, cushion.length);
+                            written += cw / frame;
+                            track.play();
+                            s.setSoTimeout(profile.idleMs);
+                        }
+                        Log.i(TAG, "audio profile switched: background=" + activeBg
+                                + " bufMs=" + profile.bufferMs + " lowLatency=" + profile.lowLatency);
+                    }
                     if (trackActive) retryFocusIfNeeded();
                     float gain = focusGain;
                     if (gain != appliedGain) {
@@ -395,7 +569,7 @@ final class AudioLink {
                                 }
                             }
                             long now = android.os.SystemClock.uptimeMillis();
-                            if (drainDeadline == 0) drainDeadline = now + MAX_SYNC_MS;
+                            if (drainDeadline == 0) drainDeadline = now + profile.drainMs;
                             int delta = track.getPlaybackHeadPosition() - lastHead;
                             if (delta > 0) {
                                 played += delta;
@@ -403,7 +577,7 @@ final class AudioLink {
                             }
                             long remainingReal = realEndFrame - played;
                             if (AudioIdlePolicy.isRealAudioRemaining(realEndFrame, played) && now < drainDeadline) {
-                                int waitMs = Math.max(1, (int) Math.min(IDLE_MS, (remainingReal * 1000 + rate - 1) / rate));
+                                int waitMs = Math.max(1, (int) Math.min(profile.idleMs, (remainingReal * 1000 + rate - 1) / rate));
                                 if (n < 0) {
                                     // EOF reads return immediately. Wait for the head instead.
                                     try {
@@ -445,6 +619,7 @@ final class AudioLink {
                             realEndFrame = 0;
                             s.setSoTimeout(0);
                             trackWantsFocus = false;
+                            setPlaybackKeepAlive(false);
                             abandonFocus();
                         }
                         if (n < 0) break;
@@ -462,10 +637,31 @@ final class AudioLink {
                     idlePolicy.onRealAudio(realNow);
                     if (drainDeadline != 0 || wasHolding) {
                         drainDeadline = 0;
-                        if (trackActive) s.setSoTimeout(IDLE_MS);
+                        if (trackActive) s.setSoTimeout(profile.idleMs);
                     }
                     if (!trackActive) {
+                        if (backgroundMode != activeBg) {
+                            activeBg = backgroundMode;
+                            profile = AudioProfile.forMode(activeBg);
+                            idlePolicy.setBackground(activeBg);
+                            if (track != null) track.release();
+                            bufBytes = Math.max(minBytes, rate * profile.bufferMs / 1000 * frame);
+                            bufBytes += (frame - bufBytes % frame) % frame;
+                            track = buildAudioTrack(attrs, rate, mask, encoding, frame, minBytes, profile);
+                            appliedGain = -1f;
+                            bufFrames = Math.max(1, track.getBufferSizeInFrames());
+                            target = Math.min(rate * profile.targetMs / 1000, Math.max(1, bufFrames / 2));
+                            holdChunkFrames = Math.min(target, Math.max(1, rate * AudioIdlePolicy.HOLD_CHUNK_MS / 1000));
+                            holdKeepFrames = Math.min(target, Math.max(holdChunkFrames, rate * AudioIdlePolicy.HOLD_KEEP_MS / 1000));
+                            maxLagBytes = Math.max(bufBytes, rate * profile.maxLagMs / 1000 * frame);
+                            keepBytes = (target + rate * 15 / 1000) * frame;
+                            cushion = new byte[target * frame];
+                            pcm = ByteBuffer.allocateDirect(Math.max(buf.length, cushion.length));
+                            Log.i(TAG, "audio profile switched before start: background=" + activeBg
+                                    + " bufMs=" + profile.bufferMs + " lowLatency=" + profile.lowLatency);
+                        }
                         trackWantsFocus = true;
+                        setPlaybackKeepAlive(true);
                         requestFocus();
                         float startGain = focusGain;
                         try {
@@ -488,7 +684,7 @@ final class AudioLink {
                         realEndFrame = written;
                         level = target;
                         latencyMs = clampSyncMs(halLatencyMs + (int) (written * 1000L / rate));
-                        s.setSoTimeout(IDLE_MS);
+                        s.setSoTimeout(profile.idleMs);
                     } else {
                         int head = track.getPlaybackHeadPosition();
                         int delta = head - lastHead;
@@ -541,6 +737,7 @@ final class AudioLink {
                 }
                 if (track != null) track.release();
                 trackWantsFocus = false;
+                releasePlaybackKeepAlive();
                 abandonFocus();
             }
             try {

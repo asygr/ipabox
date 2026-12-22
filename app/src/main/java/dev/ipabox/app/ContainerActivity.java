@@ -1607,6 +1607,7 @@ public class ContainerActivity extends Activity {
                         && !Kernel.ended()) {
                     int boot = Kernel.generation();
                     java.io.File soundPath = AudioLink.socketPath(app);
+                    AudioLink.setBackgroundMode(false);
                     AudioLink.obtain(app, soundPath, boot).start(soundPath);
                 }
             }
@@ -1779,6 +1780,7 @@ public class ContainerActivity extends Activity {
             newLink.start(PanelLink.socketPath(app));
             int boot = Kernel.generation();
             java.io.File soundPath = AudioLink.socketPath(app);
+            AudioLink.setBackgroundMode(false);
             AudioLink.obtain(app, soundPath, boot).start(soundPath);
             kernelReadyForLaunch = true;
             if (homeReady != null) {
@@ -1798,9 +1800,11 @@ public class ContainerActivity extends Activity {
                 SystemClock.sleep(2000L);
                 if (!activityStarted || sessionGen != myGen) return;
                 if (boot != Kernel.generation()) return;
-                if (!Kernel.ended()) continue;
+                boolean ended = Kernel.ended();
+                boolean gone = !ended && !Kernel.isRunning(app);
+                if (!ended && !gone) continue;
                 AudioLink.stopLive(boot);
-                boolean phantom = Kernel.awaitPhantomKill(boot, 1500);
+                boolean phantom = ended && Kernel.awaitPhantomKill(boot, 1500);
                 String why = phantom ? null : Kernel.why(app);
                 runOnUiThread(() -> {
                     if (sessionGen == myGen) {
@@ -1875,7 +1879,13 @@ public class ContainerActivity extends Activity {
         revealFramesBaseline = 0L;
         hideLaunchOverlayImmediate();
         if (!ContainerSettings.isBackgroundAudioEnabled(this)) {
+            AudioLink.setBackgroundMode(false);
             AudioLink.stopLive();
+        } else {
+            AudioLink.setBackgroundMode(true);
+            if (Kernel.isRunning(this) && !ContainerKeepAliveService.isRunning()) {
+                ContainerKeepAliveService.start(this);
+            }
         }
         if (mic != null) {
             mic.focus(false);

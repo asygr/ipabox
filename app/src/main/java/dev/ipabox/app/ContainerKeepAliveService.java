@@ -42,6 +42,7 @@ public final class ContainerKeepAliveService extends Service {
     private final ExecutorService watchdogExecutor = Executors.newSingleThreadExecutor();
     private final AtomicBoolean checkingHealth = new AtomicBoolean(false);
     private volatile long startedAtMs;
+    private volatile android.media.session.MediaSession.Token activeMediaToken;
     private BroadcastReceiver ringerMode;
     private boolean ringerRegistered;
 
@@ -125,6 +126,7 @@ public final class ContainerKeepAliveService extends Service {
         }
         instance = this;
         startedAtMs = SystemClock.uptimeMillis();
+        activeMediaToken = AudioLink.liveMediaSessionToken();
         VolumeSync.attachBackground(getApplicationContext());
         Notification n = notification();
         if (Build.VERSION.SDK_INT >= 29) {
@@ -138,6 +140,19 @@ public final class ContainerKeepAliveService extends Service {
         handler.removeCallbacks(healthCheck);
         handler.postDelayed(healthCheck, HEALTH_CHECK_INTERVAL_MS);
         return START_NOT_STICKY;
+    }
+
+    static void onMediaSessionChanged(Context c, android.media.session.MediaSession.Token token) {
+        ContainerKeepAliveService svc = instance;
+        if (svc == null) return;
+        svc.handler.post(() -> {
+            if (instance != svc) return;
+            svc.activeMediaToken = token;
+            try {
+                NotificationManager nm = svc.getSystemService(NotificationManager.class);
+                if (nm != null) nm.notify(NOTIFICATION_ID, svc.notification());
+            } catch (RuntimeException ignored) { }
+        });
     }
 
     static void refreshRingerWatch(Context c) {
@@ -205,7 +220,7 @@ public final class ContainerKeepAliveService extends Service {
                 new Intent(this, ContainerKeepAliveService.class).setAction(ACTION_STOP),
                 PendingIntent.FLAG_IMMUTABLE);
 
-        return new Notification.Builder(this, CHANNEL)
+        Notification.Builder builder = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_ipabox)
                 .setLargeIcon(Icon.createWithResource(this, R.mipmap.ic_launcher))
                 .setContentTitle(getString(R.string.notification_title_keep_alive))
@@ -216,8 +231,14 @@ public final class ContainerKeepAliveService extends Service {
                 .addAction(new Notification.Action.Builder(
                         Icon.createWithResource(this, R.drawable.ic_stat_ipabox),
                         getString(R.string.btn_stop_container),
-                        stopIntent).build())
-                .build();
+                        stopIntent).build());
+        android.media.session.MediaSession.Token token = activeMediaToken;
+        if (token != null) {
+            try {
+                builder.setStyle(new Notification.MediaStyle().setMediaSession(token));
+            } catch (RuntimeException ignored) { }
+        }
+        return builder.build();
     }
 
     @Override

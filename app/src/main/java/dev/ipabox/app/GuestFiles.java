@@ -92,6 +92,10 @@ final class GuestFiles {
         MicLink.prepare(c, Kernel.home(c));
         copy(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
         installDaemons(c, root);
+        // The HEVC encoder of screen mirroring. The cache patch it needs is the phone's (tools/fwprep/cache.go).
+        if (ContainerDevice.current(c).isPhone()) {
+            copy(c, "assets/airplay/", new File(root, "System/Library/VideoEncoders"));
+        }
         shallowFramebuffer(root);
         registry(c, root);
         if (cameraEnabled) {

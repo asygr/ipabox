@@ -47,6 +47,8 @@
     <string name="app_uninstall_system_confirm">确定卸载系统应用「%1$s」并删除其全部容器数据吗？卸载后若需恢复，需要重装系统固件或重新安装该应用包。</string>
     <string name="app_uninstalled_done">已卸载「%1$s」。</string>
     <string name="app_uninstall_failed">无法卸载「%1$s」。</string>
+    <string name="app_uninstalling">正在卸载…</string>
+    <string name="app_clearing_data">正在清理…</string>
     <string name="confirm">确定</string>
     <string name="cancel">取消</string>
     <string name="shortcut_pin_requested">已将「%1$s」添加到桌面</string>

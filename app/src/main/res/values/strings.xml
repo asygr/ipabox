@@ -47,6 +47,8 @@
     <string name="app_uninstall_system_confirm">Uninstall built-in app %1$s and delete its container data? To restore it later, you will need to reinstall the firmware or the app bundle.</string>
     <string name="app_uninstalled_done">%1$s uninstalled.</string>
     <string name="app_uninstall_failed">Could not uninstall %1$s.</string>
+    <string name="app_uninstalling">Uninstalling…</string>
+    <string name="app_clearing_data">Clearing…</string>
     <string name="confirm">Confirm</string>
     <string name="cancel">Cancel</string>
     <string name="shortcut_pin_requested">Added %1$s to Home Screen</string>

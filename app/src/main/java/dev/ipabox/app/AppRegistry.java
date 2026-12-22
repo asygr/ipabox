@@ -25,6 +25,12 @@ import java.util.Set;
  */
 final class AppRegistry {
     private static final String MCM_META = ".com.apple.mobile_container_manager.metadata.plist";
+    private static final java.util.concurrent.ExecutorService CLEANUP_EXECUTOR =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "ipabox-uninstall-cleanup");
+                t.setDaemon(true);
+                return t;
+            });
     private static final List<String> PREFERRED_SYSTEM_APPS = Arrays.asList(
             "com.apple.Preferences",
             "com.apple.mobilesafari",
@@ -361,20 +367,38 @@ final class AppRegistry {
         return total;
     }
 
+    static File moveAsideToTrash(File trashDir, File target, String prefix) {
+        if (target == null || !target.exists()) return null;
+        if (!trashDir.isDirectory()) trashDir.mkdirs();
+        File staged = new File(trashDir, prefix + "-" + System.nanoTime());
+        if (target.renameTo(staged)) return staged;
+        deleteRecursively(target);
+        return null;
+    }
+
     static boolean clearAppData(Context c, String bundleId) {
-        File dataDir = findDataContainer(c, bundleId);
+        Context appCtx = c.getApplicationContext();
+        File dataDir = findDataContainer(appCtx, bundleId);
         if (dataDir == null) return true;
-        File expectedRoot = new File(Kernel.home(c), "root/private/var/mobile/Containers/Data/Application");
+        File expectedRoot = new File(Kernel.home(appCtx), "root/private/var/mobile/Containers/Data/Application");
         if (!hasCanonicalParent(dataDir, expectedRoot)) return false;
+        File trashDir = Kernel.trash(appCtx);
+        List<File> staged = new ArrayList<>();
         File[] children = dataDir.listFiles();
         if (children != null) {
             for (File child : children) {
                 if (MCM_META.equals(child.getName())) continue;
-                deleteRecursively(child);
+                File moved = moveAsideToTrash(trashDir, child, "clear");
+                if (moved != null) staged.add(moved);
             }
         }
         for (String sub : new String[] {"Documents", "Library/Caches", "Library/Preferences", "tmp"}) {
             new File(dataDir, sub).mkdirs();
+        }
+        if (!staged.isEmpty()) {
+            CLEANUP_EXECUTOR.execute(() -> {
+                for (File item : staged) deleteRecursively(item);
+            });
         }
         return true;
     }
@@ -388,59 +412,58 @@ final class AppRegistry {
 
     static boolean uninstallApp(Context c, AppInfo app) {
         if (!canUninstall(c, app)) return false;
-        boolean hasDaemon = ContainerBridge.hasDirectLaunchDaemon(c);
-        boolean running = Kernel.isRunning(c);
-        File bundleRoot = new File(Kernel.home(c), "root/private/var/containers/Bundle/Application");
-        File dataRoot = new File(Kernel.home(c), "root/private/var/mobile/Containers/Data/Application");
+        Context appCtx = c.getApplicationContext();
+        boolean hasDaemon = ContainerBridge.hasDirectLaunchDaemon(appCtx);
+        boolean running = Kernel.isRunning(appCtx);
+        File bundleRoot = new File(Kernel.home(appCtx), "root/private/var/containers/Bundle/Application");
+        File dataRoot = new File(Kernel.home(appCtx), "root/private/var/mobile/Containers/Data/Application");
+        File trashDir = Kernel.trash(appCtx);
 
-        if (hasDaemon && running) {
-            boolean queued = ContainerBridge.requestUninstall(c, app.bundleId);
-            String res = queued ? ContainerBridge.waitForUninstallResult(c, app.bundleId, 15000L) : null;
-            boolean daemonOk = ContainerBridge.isUninstallOk(res, app.bundleId);
-            boolean deletedHostRemainder = false;
-            if (app.containerDir != null && app.containerDir.exists() && hasCanonicalParent(app.containerDir, bundleRoot)) {
-                deleteRecursively(app.containerDir);
-                deletedHostRemainder = true;
-            }
-            File dataDir = findDataContainer(c, app.bundleId);
-            if (dataDir != null && dataDir.exists() && hasCanonicalParent(dataDir, dataRoot)) {
-                deleteRecursively(dataDir);
-                deletedHostRemainder = true;
-            }
-            if (deletedHostRemainder && Kernel.isRunning(c)) {
-                boolean rebuiltQueued = ContainerBridge.requestLaunchServicesRebuild(c, app.bundleId);
-                String rebuildRes = rebuiltQueued
-                        ? ContainerBridge.waitForUninstallResult(c, app.bundleId, 10000L)
-                        : null;
-                boolean rebuildOk = ContainerBridge.isUninstallOk(rebuildRes, app.bundleId);
-                if (!rebuildOk) {
-                    ContainerBridge.queuePendingUninstall(c, app.bundleId);
-                }
-            } else if (!daemonOk) {
-                ContainerBridge.queuePendingUninstall(c, app.bundleId);
-            }
-            android.util.Log.i("IpaBox", "uninstall " + app.bundleId
-                    + " (running=true, res=" + res + ", remainder=" + deletedHostRemainder + ")");
-        } else {
-            if (running && !hasDaemon) {
-                Kernel.shutdown(c);
-            }
-            if (app.containerDir != null && app.containerDir.exists() && hasCanonicalParent(app.containerDir, bundleRoot)) {
-                deleteRecursively(app.containerDir);
-            }
-            File dataDir = findDataContainer(c, app.bundleId);
-            if (dataDir != null && dataDir.exists() && hasCanonicalParent(dataDir, dataRoot)) {
-                deleteRecursively(dataDir);
-            }
-            if (hasDaemon) {
-                ContainerBridge.queuePendingUninstall(c, app.bundleId);
-            }
-            android.util.Log.i("IpaBox", "uninstall " + app.bundleId
-                    + " (running=" + running + ", queued_pending=" + hasDaemon + ")");
+        if (running && !hasDaemon) {
+            Kernel.shutdown(appCtx);
+        } else if (running && hasDaemon) {
+            ContainerBridge.requestTerminate(appCtx, app.bundleId);
         }
-        HomeShortcuts.removeForApp(c, app.bundleId);
-        ContainerSettings.removeAppPinState(c, app.bundleId);
+
+        File movedBundle = null;
+        if (app.containerDir != null && app.containerDir.exists() && hasCanonicalParent(app.containerDir, bundleRoot)) {
+            movedBundle = moveAsideToTrash(trashDir, app.containerDir, "app");
+        }
+        File dataDir = findDataContainer(appCtx, app.bundleId);
+        File movedData = null;
+        if (dataDir != null && dataDir.exists() && hasCanonicalParent(dataDir, dataRoot)) {
+            movedData = moveAsideToTrash(trashDir, dataDir, "data");
+        }
+
+        HomeShortcuts.removeForApp(appCtx, app.bundleId);
+        ContainerSettings.removeAppPinState(appCtx, app.bundleId);
         APP_CACHE.evictAll();
+
+        final String bundleId = app.bundleId;
+        final File stagedBundle = movedBundle;
+        final File stagedData = movedData;
+        CLEANUP_EXECUTOR.execute(() -> {
+            if (stagedBundle != null) deleteRecursively(stagedBundle);
+            if (stagedData != null) deleteRecursively(stagedData);
+            if (hasDaemon) {
+                if (Kernel.isRunning(appCtx)) {
+                    boolean queued = ContainerBridge.requestUninstall(appCtx, bundleId);
+                    String res = queued ? ContainerBridge.waitForUninstallResult(appCtx, bundleId, 15000L) : null;
+                    boolean ok = ContainerBridge.isUninstallOk(res, bundleId);
+                    if (!ok) {
+                        ContainerBridge.queuePendingUninstall(appCtx, bundleId);
+                    }
+                    android.util.Log.i("IpaBox", "uninstall " + bundleId
+                            + " async cleanup (running=true, res=" + res + ", ok=" + ok + ")");
+                } else {
+                    ContainerBridge.queuePendingUninstall(appCtx, bundleId);
+                    android.util.Log.i("IpaBox", "uninstall " + bundleId
+                            + " async cleanup (running=false, queued_pending=true)");
+                }
+            } else {
+                android.util.Log.i("IpaBox", "uninstall " + bundleId + " async cleanup (daemon=false)");
+            }
+        });
         return true;
     }
 

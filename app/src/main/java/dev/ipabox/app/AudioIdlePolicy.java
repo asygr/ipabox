@@ -14,6 +14,8 @@ final class AudioIdlePolicy {
     static final int BASE_HOLD_MS = 100;
     /** Maximum silence-hold window reached during rapid burst/gap churn. */
     static final int MAX_HOLD_MS = 400;
+    /** Extended silence-hold window while backgrounded to avoid focus-churn Binder stalls. */
+    static final int BG_HOLD_MS = 2000;
     /** If audio resumes within this window after a stop, escalate the next hold duration. */
     static final int CHURN_WINDOW_MS = 2000;
     /** Continuous uninterrupted playback required to decay the hold duration one step down. */
@@ -24,6 +26,7 @@ final class AudioIdlePolicy {
     static final int HOLD_KEEP_MS = 20;
 
     private long holdMs = BASE_HOLD_MS;
+    private boolean background;
     private boolean holding;
     private long holdDeadlineMs;
     private boolean hasStopped;
@@ -39,6 +42,14 @@ final class AudioIdlePolicy {
         return holding;
     }
 
+    void setBackground(boolean bg) {
+        background = bg;
+    }
+
+    private long effectiveHoldMs() {
+        return background ? Math.max(holdMs, BG_HOLD_MS) : holdMs;
+    }
+
     /**
      * Starts (or returns the active) silence-hold deadline once the real audio tail has drained.
      * Repeated calls while already holding do not extend the deadline.
@@ -46,7 +57,7 @@ final class AudioIdlePolicy {
     long beginHold(long nowMs) {
         if (!holding) {
             holding = true;
-            holdDeadlineMs = nowMs + holdMs;
+            holdDeadlineMs = nowMs + effectiveHoldMs();
             activeTiming = false;
         }
         return holdDeadlineMs;

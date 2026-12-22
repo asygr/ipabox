@@ -33,7 +33,9 @@ public final class UpstreamSyncTestSuite {
         testUpstream2a991cbcAdditions();
         testTier1Pr4024AndPr4188();
         testRefreshLimit();
-        System.out.println("PASS: UpstreamSyncTestSuite (2a991cbc + Tier-1 PRs verified)");
+        testMoveAsideToTrash();
+        testBackgroundAudioProfileAndHold();
+        System.out.println("PASS: UpstreamSyncTestSuite (2a991cbc + Tier-1 PRs + fast uninstall + bg audio verified)");
     }
 
     private static void testBootStatsPr3470() {
@@ -634,6 +636,153 @@ public final class UpstreamSyncTestSuite {
             offset += 1000;
         }
         return out.toByteArray();
+    }
+
+    private static void testMoveAsideToTrash() throws Exception {
+        Path root = Files.createTempDirectory("trash-move-test");
+        try {
+            java.io.File trash = root.resolve("deleting").toFile();
+            java.io.File target = root.resolve("app-container").toFile();
+            java.io.File nested = new java.io.File(target, "Payload/Demo.app/Info.plist");
+            assertTrue(nested.getParentFile().mkdirs(), "create nested app dir");
+            Files.write(nested.toPath(), "plist".getBytes(StandardCharsets.UTF_8));
+
+            java.io.File moved = AppRegistry.moveAsideToTrash(trash, target, "app");
+            assertTrue(moved != null && moved.isDirectory(), "moved directory returned");
+            assertTrue(!target.exists(), "original directory disappears immediately");
+            assertEq(trash.toPath(), moved.toPath().getParent(), "moved under trash dir");
+            assertTrue(moved.getName().startsWith("app-"), "staged name uses prefix");
+            assertTrue(new java.io.File(moved, "Payload/Demo.app/Info.plist").isFile(), "nested files preserved");
+
+            assertEq(null, AppRegistry.moveAsideToTrash(trash, root.resolve("missing").toFile(), "app"),
+                    "missing target returns null");
+        } finally {
+            deleteRec(root);
+        }
+    }
+
+    private static void testBackgroundAudioProfileAndHold() {
+        AudioLink.AudioProfile fg = AudioLink.AudioProfile.forMode(false);
+        assertTrue(fg.lowLatency, "fg audio uses low latency");
+        assertEq(60, fg.bufferMs, "fg bufferMs");
+        assertEq(25, fg.targetMs, "fg targetMs");
+        assertEq(120, fg.maxLagMs, "fg maxLagMs");
+        assertEq(250, fg.drainMs, "fg drainMs");
+
+        AudioLink.AudioProfile bg = AudioLink.AudioProfile.forMode(true);
+        assertTrue(!bg.lowLatency, "bg audio disables low latency");
+        assertEq(320, bg.bufferMs, "bg bufferMs");
+        assertEq(120, bg.targetMs, "bg targetMs");
+        assertEq(600, bg.maxLagMs, "bg maxLagMs");
+        assertEq(600, bg.drainMs, "bg drainMs");
+        assertTrue(bg.drainMs > bg.bufferMs, "bg drainMs exceeds bg bufferMs");
+
+        AudioIdlePolicy policy = new AudioIdlePolicy();
+        policy.setBackground(true);
+        long bgDeadline = policy.beginHold(1000L);
+        assertTrue(bgDeadline >= 1000L + AudioIdlePolicy.BG_HOLD_MS, "bg hold >= BG_HOLD_MS");
+        assertTrue(policy.shouldKeepHolding(2500L), "bg hold remains active at 2500ms");
+        policy.onStopped(bgDeadline);
+        policy.setBackground(false);
+        long fgDeadline = policy.beginHold(10000L);
+        assertEq(10000L + AudioIdlePolicy.BASE_HOLD_MS, fgDeadline, "fg hold restored to BASE_HOLD_MS");
+    }
+
+    private static void testUpstreamB39c8ec7Additions() throws IOException {
+        // #4218: packed Annex B SPS+PPS in a single ByteBuffer without mutating position/limit
+        byte[] packed = new byte[] {
+            0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1e,
+            0, 0, 0, 1, 0x68, (byte) 0xce, 0x38, (byte) 0x80
+        };
+        java.nio.ByteBuffer csd = java.nio.ByteBuffer.wrap(packed);
+        csd.position(0).limit(packed.length);
+        byte[] sps = AvcProtocol.encoderParameterSet(csd, 7);
+        assertEq(0, csd.position(), "encoderParameterSet leaves position intact after SPS");
+        assertEq(packed.length, csd.limit(), "encoderParameterSet leaves limit intact after SPS");
+        assertEq(4, sps.length, "SPS length");
+        assertEq(0x67, sps[0] & 0xff, "SPS header");
+        byte[] pps = AvcProtocol.encoderParameterSet(csd, 8);
+        assertEq(0, csd.position(), "encoderParameterSet leaves position intact after PPS");
+        assertEq(4, pps.length, "PPS length");
+        assertEq(0x68, pps[0] & 0xff, "PPS header");
+
+        // #4312: GpuHost.cachedDriver
+        assertEq("none", GpuHost.cachedDriver(Collections.emptyList(), "s1"), "empty cached driver");
+        assertEq("system (stamp matches)",
+                GpuHost.cachedDriver(java.util.Arrays.asList("system", "s1"), "s1"),
+                "matching system driver");
+        assertEq("turnip/adapt (stale)",
+                GpuHost.cachedDriver(java.util.Arrays.asList("turnip", "old", "adapt"), "s1"),
+                "stale turnip adapt driver");
+        assertEq("invalid",
+                GpuHost.cachedDriver(java.util.Arrays.asList("bogus", "s1"), "s1"),
+                "unknown driver id");
+        assertEq("invalid",
+                GpuHost.cachedDriver(java.util.Arrays.asList("system", "s1", "badmode"), "s1"),
+                "invalid driver mode");
+
+        // #3972: OrientationLockSyncState getters
+        OrientationLockSyncState orient = new OrientationLockSyncState(false, true);
+        assertTrue(orient.androidLocked(), "orientation androidLocked getter");
+        assertTrue(orient.effectiveLocked(), "orientation effectiveLocked getter");
+
+        // #4306: ThermalSnapshot.describe on synthetic sysfs
+        Path sys = Files.createTempDirectory("ipabox-thermal-");
+        try {
+            Path cpu0 = sys.resolve("devices/system/cpu/cpufreq/policy0");
+            Files.createDirectories(cpu0);
+            Files.writeString(cpu0.resolve("scaling_cur_freq"), "2112000\n");
+            Path gpu = sys.resolve("class/kgsl/kgsl-3d0");
+            Files.createDirectories(gpu);
+            Files.writeString(gpu.resolve("gpuclk"), "680000000\n");
+            Path tz0 = sys.resolve("class/thermal/thermal_zone0");
+            Files.createDirectories(tz0);
+            Files.writeString(tz0.resolve("type"), "cpu-0\n");
+            Files.writeString(tz0.resolve("temp"), "43200\n");
+            String desc = ThermalSnapshot.describe(sys.toFile(), 1);
+            assertTrue(desc.contains("Thermal status at export: light"), "thermal status line");
+            assertTrue(desc.contains("policy0=2112000"), "cpu freq line");
+            assertTrue(desc.contains("kgsl-3d0=680000000"), "gpu freq line");
+            assertTrue(desc.contains("thermal_zone0(cpu-0)=43200"), "thermal zone line");
+        } finally {
+            deleteRec(sys);
+        }
+
+        // #4307: LogShare.keepTail preserves modification timestamp
+        Path logDir = Files.createTempDirectory("ipabox-logmtime-");
+        try {
+            java.io.File src = logDir.resolve("ikernel.log").toFile();
+            Files.writeString(src.toPath(), "line1\nline2\nline3\n");
+            long oldTime = 1700000000_000L;
+            assertTrue(src.setLastModified(oldTime), "setLastModified source");
+            LogShare.keepTail(logDir.toFile(), "ikernel.log", "prev.log", 12);
+            java.io.File prev = logDir.resolve("prev.log").toFile();
+            assertTrue(prev.isFile(), "prev.log created");
+            assertEq(oldTime / 1000L, prev.lastModified() / 1000L, "keepTail preserves mtime seconds");
+        } finally {
+            deleteRec(logDir);
+        }
+    }
+
+    private static void testCpuFallbackHealthCheck() {
+        // In-process CPU fallback must NOT expect gpu-host even when GPU setting is on.
+        assertTrue(!Kernel.expectsGpu(true, false, false, null, true, true, false),
+                "in-process CPU fallback does not expect GPU");
+        assertTrue(Kernel.expectsGpu(true, false, true, null, false, false, true),
+                "in-process GPU boot expects GPU");
+        assertTrue(!Kernel.expectsGpu(true, true, true, "gpu", true, true, false),
+                "safe mode never expects GPU");
+        // Reattaching without in-memory process respects persisted boot mode.
+        assertTrue(!Kernel.expectsGpu(false, false, false, "cpu", true, true, false),
+                "persisted cpu mode does not expect GPU");
+        assertTrue(!Kernel.expectsGpu(false, false, false, "safe", true, true, false),
+                "persisted safe mode does not expect GPU");
+        assertTrue(Kernel.expectsGpu(false, false, false, "gpu", false, false, true),
+                "persisted gpu mode expects GPU");
+        assertTrue(Kernel.expectsGpu(false, false, false, null, true, true, false),
+                "missing persisted mode falls back to settings/host/marker");
+        assertTrue(!Kernel.expectsGpu(false, false, false, null, true, true, true),
+                "no-gpu marker disables GPU expectation");
     }
 
     private static void deleteRec(Path p) throws IOException {

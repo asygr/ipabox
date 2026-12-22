@@ -137,6 +137,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingActionButton
@@ -545,6 +546,7 @@ private fun LauncherScreen(
     var showContainerSheet by remember { mutableStateOf(false) }
     var containerActionBusy by remember { mutableStateOf(false) }
     var pendingConfirm by remember { mutableStateOf<Pair<AppRegistry.AppInfo, AppConfirmAction>?>(null) }
+    var confirmActionBusy by remember { mutableStateOf(false) }
     var exportChoiceTarget by remember { mutableStateOf<AppRegistry.AppInfo?>(null) }
     var pendingSaveTarget by remember { mutableStateOf<AppRegistry.AppInfo?>(null) }
     var exportProgress by remember { mutableStateOf<IpaExportProgress?>(null) }
@@ -1856,7 +1858,7 @@ private fun LauncherScreen(
     pendingConfirm?.let { (target, action) ->
         val isUninstall = action == AppConfirmAction.UNINSTALL
         AlertDialog(
-            onDismissRequest = { pendingConfirm = null },
+            onDismissRequest = { if (!confirmActionBusy) pendingConfirm = null },
             title = {
                 Text(stringResource(if (isUninstall) R.string.app_uninstall else R.string.app_clear_data))
             },
@@ -1874,8 +1876,9 @@ private fun LauncherScreen(
             },
             confirmButton = {
                 Button(
+                    enabled = !confirmActionBusy,
                     onClick = {
-                        pendingConfirm = null
+                        confirmActionBusy = true
                         scope.launch(Dispatchers.IO) {
                             val ok = if (isUninstall) {
                                 AppRegistry.uninstallApp(appContext, target)
@@ -1883,6 +1886,9 @@ private fun LauncherScreen(
                                 AppRegistry.clearAppData(appContext, target.bundleId)
                             }
                             withContext(Dispatchers.Main) {
+                                confirmActionBusy = false
+                                pendingConfirm = null
+                                onTriggerRefresh()
                                 val toastText = context.getString(
                                     if (isUninstall) {
                                         if (ok) R.string.app_uninstalled_done else R.string.app_uninstall_failed
@@ -1892,16 +1898,27 @@ private fun LauncherScreen(
                                     target.displayName,
                                 )
                                 Toast.makeText(context, toastText, Toast.LENGTH_SHORT).show()
-                                onTriggerRefresh()
                             }
                         }
                     },
                 ) {
-                    Text(stringResource(R.string.confirm))
+                    if (confirmActionBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(stringResource(if (isUninstall) R.string.app_uninstalling else R.string.app_clearing_data))
+                    } else {
+                        Text(stringResource(R.string.confirm))
+                    }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingConfirm = null }) {
+                TextButton(
+                    enabled = !confirmActionBusy,
+                    onClick = { pendingConfirm = null },
+                ) {
                     Text(stringResource(R.string.cancel))
                 }
             },
