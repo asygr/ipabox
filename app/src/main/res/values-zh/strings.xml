@@ -575,6 +575,8 @@
     <string name="phone_quality_3x">清晰 (3x)</string>
     <string name="phone_quality_auto">自动</string>
     <string name="phone_quality_detail">画布 %1$d × %2$d（%3$dx）· 下次启动生效</string>
+    <string name="phone_immersive">沉浸式比例</string>
+    <string name="phone_immersive_detail">在高于 21:9 的长屏手机上将 iPhone 布局纵向扩展至最高 22.5:9，避免黑边。iPhone 14 界面大小预设仍保持 390 × 844 pt，可能保留黑边。下次启动 iPhone 容器时生效；像素点对点显示仍按 1:1 居中，可能保留黑边。</string>
     <string name="phone_pixel_perfect">像素点对点显示</string>
     <string name="phone_pixel_perfect_detail">居中按 1:1 原生像素显示，不放大拉伸（适合支持点对点清晰度的分辨率）</string>
     <string name="phone_next_boot">下次启动容器时生效</string>

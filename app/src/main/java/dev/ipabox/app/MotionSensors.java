@@ -41,10 +41,7 @@ final class MotionSensors implements SensorEventListener {
     private int cachedPortraitRotation = Surface.ROTATION_0;
 
     private final Sensor rotation, rate, userAcceleration;
-    private final float[] lastRate = new float[3], lastAcceleration = new float[3];
-    private long rateTime, accelerationTime;
-    private final float[] quaternion = new float[4];
-    private final float[] motionSample = new float[10];
+    private DeviceMotionListener motion;
 
     private final Sensor gravity;
     private int displayOrientation = 1;
@@ -112,13 +109,28 @@ final class MotionSensors implements SensorEventListener {
         if (us != 0) cachedPortraitRotation = readPortraitSensorRotation();
         if (sensor == DEVICE_MOTION) {
             if (rotation == null) return;
-            if (micros[sensor] != 0) manager.unregisterListener(motion);
-            micros[sensor] = us;
-            if (us == 0) return;
-            int at = Math.max(us, FASTEST_US);
-            manager.registerListener(motion, rotation, at, handler);
-            if (rate != null) manager.registerListener(motion, rate, at, handler);
-            if (userAcceleration != null) manager.registerListener(motion, userAcceleration, at, handler);
+            if (us == 0) {
+                if (motion != null) {
+                    manager.unregisterListener(motion);
+                    motion = null;
+                }
+                micros[sensor] = 0;
+            } else {
+                DeviceMotionListener prev = motion;
+                DeviceMotionListener next = new DeviceMotionListener(Math.max(us, FASTEST_US), prev);
+                if (next.start()) {
+                    motion = next;
+                    micros[sensor] = us;
+                    if (prev != null) manager.unregisterListener(prev);
+                } else {
+                    manager.unregisterListener(next);
+                    if (prev != null) {
+                        manager.unregisterListener(prev);
+                        motion = null;
+                    }
+                    micros[sensor] = 0;
+                }
+            }
         } else if (sensor == ORIENTATION) {
             if (micros[sensor] != 0 && gravity != null) manager.unregisterListener(orientation, gravity);
             micros[sensor] = us;
@@ -155,7 +167,10 @@ final class MotionSensors implements SensorEventListener {
             return;
         }
         manager.unregisterListener(this);
-        manager.unregisterListener(motion);
+        if (motion != null) {
+            manager.unregisterListener(motion);
+            motion = null;
+        }
         manager.unregisterListener(orientation);
         handler.removeCallbacks(pulseFollowup);
         java.util.Arrays.fill(micros, 0);
@@ -212,7 +227,36 @@ final class MotionSensors implements SensorEventListener {
     public void onAccuracyChanged(Sensor sensor, int accuracy) {
     }
 
-    private final SensorEventListener motion = new SensorEventListener() {
+    // Cold starts start with empty caches and drop a bogus initial identity attitude sample;
+    // non-zero rate changes keep the previous instance's caches, timestamp, and filter state.
+    private final class DeviceMotionListener implements SensorEventListener {
+        private final int at;
+        private final float[] lastRate = new float[3], lastAcceleration = new float[3];
+        private final float[] quaternion = new float[4], motionSample = new float[10];
+        private long rateTime, accelerationTime, lastAttitudeNs = -1L;
+        private boolean dropInitialIdentity;
+
+        DeviceMotionListener(int at, DeviceMotionListener prev) {
+            this.at = at;
+            if (prev != null) {
+                System.arraycopy(prev.lastRate, 0, lastRate, 0, 3);
+                rateTime = prev.rateTime;
+                System.arraycopy(prev.lastAcceleration, 0, lastAcceleration, 0, 3);
+                accelerationTime = prev.accelerationTime;
+                lastAttitudeNs = prev.lastAttitudeNs;
+                dropInitialIdentity = prev.dropInitialIdentity;
+            } else {
+                dropInitialIdentity = true;
+            }
+        }
+
+        boolean start() {
+            if (!manager.registerListener(this, rotation, at, handler)) return false;
+            if (rate != null) manager.registerListener(this, rate, at, handler);
+            if (userAcceleration != null) manager.registerListener(this, userAcceleration, at, handler);
+            return true;
+        }
+
         @Override
         public void onSensorChanged(SensorEvent e) {
             if (e.sensor == rate) {
@@ -225,8 +269,14 @@ final class MotionSensors implements SensorEventListener {
                 accelerationTime = e.timestamp;
                 return;
             }
-            int rot = cachedPortraitRotation;
+            if (e.timestamp < 0 || (lastAttitudeNs >= 0 && e.timestamp <= lastAttitudeNs)) return;
+            lastAttitudeNs = e.timestamp;
             SensorManager.getQuaternionFromVector(quaternion, e.values);
+            if (dropInitialIdentity) {
+                dropInitialIdentity = false;
+                if (MotionAxes.isExactIdentityQuaternion(quaternion)) return;
+            }
+            int rot = cachedPortraitRotation;
             float[] m = motionSample;
             java.util.Arrays.fill(m, 0f);
             MotionAxes.remapQuaternion(rot, quaternion, m);
@@ -246,7 +296,7 @@ final class MotionSensors implements SensorEventListener {
         @Override
         public void onAccuracyChanged(Sensor sensor, int accuracy) {
         }
-    };
+    }
 
     private void completeOrientationPulse() {
         if (micros[ORIENTATION] == 0) return;

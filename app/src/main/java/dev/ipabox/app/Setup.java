@@ -72,6 +72,25 @@ final class Setup {
         prefs(c).edit().remove(doneKey(c)).remove(stepKey(c)).apply();
     }
 
+    /**
+     * Picks the setup wizard's starting step so an installed runtime blocked only by
+     * Android's phantom-process limit always lands on BACKGROUND instead of looping
+     * through FIRMWARE -> FIRST_BOOT when leftover firmware files remain on disk.
+     */
+    static String resolveInitialStepName(
+            String fromBundle,
+            boolean downloadOrInstallRunning,
+            boolean hasFirmware,
+            Phantom phantom,
+            boolean hasDownloadedFiles,
+            String persisted) {
+        if (fromBundle != null) return fromBundle;
+        if (downloadOrInstallRunning) return "FIRMWARE";
+        if (hasFirmware && phantom == Phantom.ON) return "BACKGROUND";
+        if (!hasFirmware && hasDownloadedFiles) return "FIRMWARE";
+        return persisted != null ? persisted : "WELCOME";
+    }
+
     static boolean firstBoot(Context c) {
         return !new File(Kernel.home(c), "root/private/var/mobile/Library/SpringBoard/IconState.plist").exists();
     }

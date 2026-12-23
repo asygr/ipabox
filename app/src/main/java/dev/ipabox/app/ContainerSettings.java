@@ -49,6 +49,7 @@ public final class ContainerSettings {
     private static final String KEY_DISPLAY_SCALE = "display_scale";
     private static final String KEY_DISPLAY_BOOT_SCALE = "display_boot_scale";
     private static final String KEY_PIXEL_PERFECT = "pixel_perfect";
+    private static final String KEY_IMMERSIVE_DISPLAY = "immersive_display";
     private static final String KEY_PIP = "picture_in_picture";
     private static final String KEY_NAV_BAR = "keep_nav_bar";
     private static final String KEY_BOTTOM_ROOM = "bottom_gesture_room";
@@ -230,6 +231,14 @@ public final class ContainerSettings {
 
     static void setPixelPerfectEnabled(Context c, boolean enabled) {
         prefs(c).edit().putBoolean(KEY_PIXEL_PERFECT, enabled).apply();
+    }
+
+    static boolean isImmersiveDisplayEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_IMMERSIVE_DISPLAY, false);
+    }
+
+    static void setImmersiveDisplayEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean(KEY_IMMERSIVE_DISPLAY, enabled).apply();
     }
 
     static int getCutoutStyle(Context c) {

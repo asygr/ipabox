@@ -575,6 +575,8 @@
     <string name="phone_quality_3x">Sharp (3x)</string>
     <string name="phone_quality_auto">Auto</string>
     <string name="phone_quality_detail">Canvas %1$d × %2$d (%3$dx) · Next boot</string>
+    <string name="phone_immersive">Immersive</string>
+    <string name="phone_immersive_detail">Gives the iPhone layout more vertical room on phones taller than 21:9, up to 22.5:9, so the picture keeps its shape and fills the screen instead of leaving black bars. The iPhone 14 interface-size preset stays 390 × 844 pt, so that choice can still leave bars. Applies at the next iPhone boot. Pixel-perfect display still centers the picture at 1:1 and can leave black bars.</string>
     <string name="phone_pixel_perfect">Pixel-perfect display</string>
     <string name="phone_pixel_perfect_detail">Center the canvas at 1:1 native pixels without scaling when it fits the screen</string>
     <string name="phone_next_boot">Applies on next container boot</string>

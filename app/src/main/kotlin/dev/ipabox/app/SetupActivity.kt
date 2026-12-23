@@ -134,8 +134,13 @@ class SetupActivity : ComponentActivity() {
                         Setup.saveStep(this, target.name)
                     },
                     onFinishSetup = {
-                        Setup.markDone(this)
-                        finish()
+                        if (Setup.phantom(this) == Setup.Phantom.ON) {
+                            currentStep.value = Step.BACKGROUND
+                            Setup.saveStep(this, Step.BACKGROUND.name)
+                        } else {
+                            Setup.markDone(this)
+                            finish()
+                        }
                     },
                 )
             }
@@ -148,20 +153,17 @@ class SetupActivity : ComponentActivity() {
     }
 
     private fun resolveInitialStep(saved: Bundle?): Step {
-        val fromBundle = saved?.getString("step")?.let { parseStep(it) }
-        if (fromBundle != null) return fromBundle
-        if (DownloadService.running() ||
-            DownloadService.localRunning() ||
-            FirmwareDownload.downloaded(this) ||
-            FirmwareDownload.have(this) > 0L
-        ) {
-            return Step.FIRMWARE
-        }
-        if (Kernel.hasFirmware(this) && Setup.phantom(this) == Setup.Phantom.ON) {
-            return Step.BACKGROUND
-        }
-        val persisted = Setup.savedStep(this)?.let { parseStep(it) }
-        return persisted ?: Step.WELCOME
+        val fromBundle = saved?.getString("step")?.let { parseStep(it) }?.name
+        val persisted = Setup.savedStep(this)?.let { parseStep(it) }?.name
+        val name = Setup.resolveInitialStepName(
+            fromBundle,
+            DownloadService.running() || DownloadService.localRunning(),
+            Kernel.hasFirmware(this),
+            Setup.phantom(this),
+            FirmwareDownload.downloaded(this) || FirmwareDownload.have(this) > 0L,
+            persisted,
+        )
+        return parseStep(name) ?: Step.WELCOME
     }
 
     private fun parseStep(name: String): Step? {

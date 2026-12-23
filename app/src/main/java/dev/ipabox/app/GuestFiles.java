@@ -101,7 +101,7 @@ final class GuestFiles {
         MicLink.prepare(c, Kernel.home(c));
         copy(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
         installDaemons(c, root);
-        // The HEVC (screen mirroring) and opt-in CarPlay ftvc encoders in H264H7.videoencoder.
+        // The HEVC (screen mirroring) and ftvc (mirroring, CarPlay) encoders in H264H7.videoencoder.
         // The cache patch mirroring needs is the phone's (tools/fwprep/cache.go).
         int videoEncoders = ContainerDevice.current(c).isPhone()
                 ? copy(c, "assets/airplay/", new File(root, "System/Library/VideoEncoders")) : 0;

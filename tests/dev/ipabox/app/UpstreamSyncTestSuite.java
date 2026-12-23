@@ -40,7 +40,10 @@ public final class UpstreamSyncTestSuite {
         testMicAndHapticFixes();
         testCarPlaySync4213And4291();
         testUpstreamC7d081bfSync();
-        System.out.println("PASS: UpstreamSyncTestSuite (c7d081bf + CarPlay #4213/#4291 + mic/haptic verified)");
+        testUpstreamBa0340b2Sync();
+        testAudioCatchUpPr4514();
+        testSetupInitialStepPhantomRouting();
+        System.out.println("PASS: UpstreamSyncTestSuite (589b436b + PR #4514 verified)");
     }
 
     private static void testBootStatsPr3470() {
@@ -1217,6 +1220,102 @@ public final class UpstreamSyncTestSuite {
         assertTrue(idle.shouldKeepHolding(2999L) && !idle.shouldKeepHolding(3000L), "bg mid-hold extend");
         idle.setBackground(false);
         assertTrue(idle.shouldKeepHolding(1099L) && !idle.shouldKeepHolding(1100L), "fg mid-hold shrink");
+    }
+
+    private static void testUpstreamBa0340b2Sync() {
+        // 1. ExitReport.storedFailure (#4333): legacy expected exits (143) are hidden; 0 means launch failure.
+        assertTrue(ExitReport.storedFailure(0), "storedFailure(0) launch failure");
+        assertTrue(!ExitReport.storedFailure(143), "storedFailure(143) normal shutdown hidden");
+        assertTrue(ExitReport.storedFailure(1), "storedFailure(1) failure");
+        assertTrue(ExitReport.storedFailure(137), "storedFailure(137) killed");
+
+        // 2. MotionAxes.isExactIdentityQuaternion (#4242)
+        assertTrue(MotionAxes.isExactIdentityQuaternion(new float[]{1f, 0f, 0f, 0f}), "identity +1");
+        assertTrue(MotionAxes.isExactIdentityQuaternion(new float[]{-1f, 0f, 0f, 0f}), "identity -1");
+        assertTrue(!MotionAxes.isExactIdentityQuaternion(new float[]{0.99f, 0.1f, 0f, 0f}), "non-identity");
+        assertTrue(!MotionAxes.isExactIdentityQuaternion(new float[]{0f, 0f, 0f, 1f}), "wrong order");
+        assertTrue(!MotionAxes.isExactIdentityQuaternion(null), "null quaternion");
+        assertTrue(!MotionAxes.isExactIdentityQuaternion(new float[]{1f, 0f, 0f}), "short quaternion");
+
+        // 3. PhoneDisplay Immersive (#4498): >21:9 extends up to 22.5:9 when fillTall=true; IPHONE_14 stays 390x844.
+        PhoneDisplay tallOff = new PhoneDisplay(390, 3, false, 1080, 2640, false);
+        assertEq(844, tallOff.heightPoints, "22:9 without immersive falls back to 844");
+        PhoneDisplay tallOn = new PhoneDisplay(390, 3, false, 1080, 2640, true);
+        assertTrue(tallOn.heightPoints > 900 && tallOn.heightPoints <= PhoneDisplay.maxHeight(390),
+                "22:9 with immersive extends heightPoints");
+        PhoneDisplay ultraTall = new PhoneDisplay(390, 3, false, 1080, 2800, true);
+        assertEq(2 * Math.round(390 * PhoneDisplay.TALL_MAX / 2f), ultraTall.heightPoints,
+                ">22.5:9 capped at 22.5:9");
+        PhoneDisplay i14Immersive = new PhoneDisplay(PhoneDisplay.IPHONE_14, 3, false, 1080, 2640, true);
+        assertEq(844, i14Immersive.heightPoints, "IPHONE_14 stays 844 with immersive");
+        assertTrue(PhoneDisplay.parse("1080x2700@3") != null, "parse accepts 22.5:9 (360x900@3)");
+        assertTrue(PhoneDisplay.parse("1080x2706@3") == null, "parse rejects >22.5:9");
+    }
+
+    private static void testAudioCatchUpPr4514() throws Exception {
+        for (int bits : new int[]{16, 32}) {
+            int frame = 2 * bits / 8, ms = 48 * frame;
+            byte[] buf = new byte[10 * ms];
+            AudioCatchUp join = new AudioCatchUp(48000, 2, bits, buf);
+            int limit = 120 * ms, keep = 40 * ms;
+            for (int delay : new int[]{201, 276, 350}) {
+                long written = 25 * 48;
+                join.onStart(delay, written);
+                written += 10 * 48;
+                int lag = (35 + delay) * ms;
+                assertEq(0L, join.joinBytes(lag, limit, keep, written), "slowStart initial hold");
+                long previous = 25 * 48;
+                for (int tick = 0; tick < 1000 && lag > 80 * ms; tick++) {
+                    long drop = join.joinBytes(lag, limit, keep, written);
+                    if (drop == 0) {
+                        written += 10 * 48;
+                        continue;
+                    }
+                    assertTrue(written - previous >= 40 * 48, "slowStart min interval 40ms");
+                    previous = written;
+                    java.io.DataInputStream in = new java.io.DataInputStream(
+                            new java.io.ByteArrayInputStream(new byte[4 * ms]));
+                    int n = join.readJoin(in, in.available(), drop);
+                    assertEq((long) (2 * ms), drop, "slowStart 2ms overlap");
+                    assertEq(drop, (long) n, "slowStart readJoin bytes");
+                    assertEq(0, in.available(), "slowStart drained overlap");
+                    written += n / frame;
+                    lag -= n;
+                }
+                assertTrue(lag <= 80 * ms, "slowStart drained backlog");
+                assertEq(0L, join.joinBytes(lag, limit, keep, written), "slowStart settled");
+                assertEq((long) (160 * ms), join.joinBytes(200 * ms, limit, keep, written), "normal stall drop");
+            }
+            join.onStart(250, 0);
+            assertEq(0L, join.joinBytes(50 * ms, limit, keep, 0), "no startup backlog");
+            assertEq((long) (160 * ms), join.joinBytes(200 * ms, limit, keep, 0), "normal stall after reset");
+            join.onStart(350, 0);
+            join.onStart(0, 0);
+            assertEq((long) (160 * ms), join.joinBytes(200 * ms, limit, keep, 0), "second burst clears delay");
+            join.onStart(1000, 0);
+            assertEq((long) (560 * ms), join.joinBytes(600 * ms, limit, keep, 0), "stall beyond bound");
+        }
+    }
+
+    private static void testSetupInitialStepPhantomRouting() {
+        assertEq("BACKGROUND",
+                Setup.resolveInitialStepName(null, false, true, Setup.Phantom.ON, true, null),
+                "installed + phantom ON + leftover firmware goes to BACKGROUND");
+        assertEq("BACKGROUND",
+                Setup.resolveInitialStepName(null, false, true, Setup.Phantom.ON, false, "FIRST_BOOT"),
+                "installed + phantom ON overrides persisted FIRST_BOOT");
+        assertEq("FIRMWARE",
+                Setup.resolveInitialStepName(null, true, false, Setup.Phantom.ON, false, null),
+                "active download/install goes to FIRMWARE");
+        assertEq("FIRMWARE",
+                Setup.resolveInitialStepName(null, false, false, Setup.Phantom.OFF, true, null),
+                "uninstalled + downloaded files goes to FIRMWARE");
+        assertEq("WELCOME",
+                Setup.resolveInitialStepName(null, false, true, Setup.Phantom.OFF, true, null),
+                "installed + phantom OFF ignores leftover files");
+        assertEq("GPU",
+                Setup.resolveInitialStepName("GPU", true, true, Setup.Phantom.ON, true, "FIRST_BOOT"),
+                "saved instance bundle step wins");
     }
 
     private static void assertEq(Object expected, Object actual, String label) {

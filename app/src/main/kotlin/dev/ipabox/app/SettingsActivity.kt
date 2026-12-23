@@ -308,6 +308,7 @@ internal fun SettingsScreen(
     var showDisplayZoomDialog by remember { mutableStateOf(false) }
     var displayScale by remember { mutableStateOf(ContainerSettings.getDisplayScale(context)) }
     var cutoutStyle by remember { mutableIntStateOf(ContainerSettings.getCutoutStyle(context)) }
+    var immersiveDisplay by remember { mutableStateOf(ContainerSettings.isImmersiveDisplayEnabled(context)) }
     var pixelPerfect by remember { mutableStateOf(ContainerSettings.isPixelPerfectEnabled(context)) }
     var performanceOverlay by remember { mutableStateOf(PerformanceOverlay.enabled(context)) }
     var pipEnabled by remember { mutableStateOf(ContainerSettings.isPipEnabled(context)) }
@@ -511,6 +512,7 @@ internal fun SettingsScreen(
                 storageStats = null
             }
             deviceModel = ContainerSettings.getDeviceModel(appContext)
+            immersiveDisplay = ContainerSettings.isImmersiveDisplayEnabled(appContext)
             devRunning = DevBridgeService.isRunning()
             devEndpoint = DevBridgeService.bindSummary(context)
         }
@@ -1158,8 +1160,8 @@ internal fun SettingsScreen(
                             )
                             if (activeDevice.isPhone()) {
                                 HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
-                                val previewDisplay = remember(displayPoints, displayScale) {
-                                    PhoneDisplay.preview(context, displayPoints, displayScale)
+                                val previewDisplay = remember(displayPoints, displayScale, immersiveDisplay) {
+                                    PhoneDisplay.preview(context, displayPoints, displayScale, immersiveDisplay)
                                 }
                                 val pointsDetail = if (displayPoints == PhoneDisplay.IPHONE_14) {
                                     stringResource(R.string.phone_points_iphone14)
@@ -1272,6 +1274,17 @@ internal fun SettingsScreen(
                                         }
                                     }
                                 }
+                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                SettingsSwitchRow(
+                                    title = stringResource(R.string.phone_immersive),
+                                    detail = stringResource(R.string.phone_immersive_detail),
+                                    checked = immersiveDisplay,
+                                    onCheckedChange = {
+                                        immersiveDisplay = it
+                                        ContainerSettings.setImmersiveDisplayEnabled(context, it)
+                                        markRestartNeeded()
+                                    },
+                                )
                             }
                             HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
                             SettingsSwitchRow(

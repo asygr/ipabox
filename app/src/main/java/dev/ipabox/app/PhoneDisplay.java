@@ -18,6 +18,7 @@ import java.util.regex.Pattern;
  */
 final class PhoneDisplay {
     static final int AUTO = -1, IPHONE_14 = -2;
+    static final float TALL_MAX = 5f / 2;
     // 360 pt at 3x is 1080 pixels wide: on 1080 x 2340 phones, it matches the panel's own pixels.
     static final int[] WIDTHS = {320, 346, 360, 390, 406, 460, 520};
     private final int shortSide, longSide;
@@ -36,6 +37,11 @@ final class PhoneDisplay {
     }
 
     PhoneDisplay(int requested, int quality, boolean saving, int screenWidth, int screenHeight) {
+        this(requested, quality, saving, screenWidth, screenHeight, false);
+    }
+
+    PhoneDisplay(int requested, int quality, boolean saving, int screenWidth, int screenHeight,
+                 boolean fillTall) {
         int shortSide = Math.min(screenWidth, screenHeight), longSide = Math.max(screenWidth, screenHeight);
         int valid = 390;
         int hp;
@@ -47,10 +53,11 @@ final class PhoneDisplay {
         } else {
             for (int w : WIDTHS) if (w == requested) valid = w;
             requestedWidth = valid;
-            // Extend the iPhone layout on tall phones, up to 21:9. Keep the stock
-            // layout on tablets, foldable inner displays, and unusually long screens.
+            // Extend the iPhone layout on tall phones, up to 22.5:9 when Immersive is on.
+            // Keep the stock layout on tablets, foldable inner displays, and unusually long screens.
             float ratio = shortSide > 0 ? (float) longSide / shortSide : 0f;
-            if (ratio < 844f / 390f || ratio > 21f / 9f) ratio = 844f / 390f;
+            if (fillTall && ratio > 21f / 9f) ratio = Math.min(ratio, TALL_MAX);
+            else if (ratio < 844f / 390f || ratio > 21f / 9f) ratio = 844f / 390f;
             hp = 2 * Math.round(valid * ratio / 2f);
         }
         this.shortSide = shortSide;
@@ -91,14 +98,19 @@ final class PhoneDisplay {
     }
 
     static PhoneDisplay configured(Context c) {
-        return preview(c, ContainerSettings.getDisplayPoints(c), ContainerSettings.getDisplayScale(c));
+        return preview(c, ContainerSettings.getDisplayPoints(c), ContainerSettings.getDisplayScale(c),
+                ContainerSettings.isImmersiveDisplayEnabled(c));
     }
 
     static PhoneDisplay preview(Context c, int points, int quality) {
+        return preview(c, points, quality, ContainerSettings.isImmersiveDisplayEnabled(c));
+    }
+
+    static PhoneDisplay preview(Context c, int points, int quality, boolean fillTall) {
         PowerManager pm = c.getSystemService(PowerManager.class);
         boolean saving = pm != null && pm.isPowerSaveMode();
         DisplayMetrics dm = screenMetrics(c);
-        return new PhoneDisplay(points, quality, saving, dm.widthPixels, dm.heightPixels);
+        return new PhoneDisplay(points, quality, saving, dm.widthPixels, dm.heightPixels, fillTall);
     }
 
     static float snapToHostRim(float y, int hostHeight, float top, float bottom, float band) {
@@ -112,7 +124,7 @@ final class PhoneDisplay {
     }
 
     static int maxHeight(int points) {
-        return 2 * ((points * 7 + 3) / 6);
+        return 2 * ((points * 5 + 2) / 4);
     }
 
     String spec() { return mode() + "@" + scale; }

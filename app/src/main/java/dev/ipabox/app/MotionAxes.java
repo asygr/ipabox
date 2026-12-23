@@ -37,6 +37,16 @@ final class MotionAxes {
     }
 
     /**
+     * Returns true for an exact identity attitude quaternion [w=±1, x=0, y=0, z=0].
+     * Qualcomm SEE HALs can emit (0, 0, 0, 1) as the first Game Rotation Vector sample
+     * right after cold-start activation before sensor fusion initializes.
+     */
+    static boolean isExactIdentityQuaternion(float[] q) {
+        return q != null && q.length >= 4
+                && Math.abs(q[0]) == 1.0f && q[1] == 0.0f && q[2] == 0.0f && q[3] == 0.0f;
+    }
+
+    /**
      * Remaps a unit attitude quaternion {@code q} (Android's [w, x, y, z] order) into
      * screen-frame attitude {@code out} ([x, y, z, w] order, matching CMQuaternion).
      */

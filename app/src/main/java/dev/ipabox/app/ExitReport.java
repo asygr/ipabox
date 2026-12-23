@@ -106,7 +106,7 @@ final class ExitReport {
                 || !(record.get("seconds") instanceof Long) || !(record.get("time") instanceof String)) return "";
         int code = (Integer) record.get("code");
         long seconds = (Long) record.get("seconds");
-        if (seconds < 0 || (code != 0 && Kernel.expectedExit(code))) return "";
+        if (seconds < 0 || !storedFailure(code)) return "";
         Instant time;
         try {
             time = Instant.parse((String) record.get("time"));
@@ -144,10 +144,16 @@ final class ExitReport {
                 + " / iOS\n" + p.getString("time", "") + "\n" + detail;
     }
 
+    // Older builds saved normal shutdowns and restarts. A stored zero, unlike a
+    // child's zero exit status, records a failure to launch the kernel.
+    static boolean storedFailure(int code) {
+        return code == 0 || !Kernel.expectedExit(code);
+    }
+
     static synchronized Snapshot read(Context c) {
         SharedPreferences p = prefs(c);
         String id = p.getString(KEY, null);
-        if (id == null) return null;
+        if (id == null || !storedFailure(p.getInt("code", 0))) return null;
         return new Snapshot(id, format(c, p));
     }
 

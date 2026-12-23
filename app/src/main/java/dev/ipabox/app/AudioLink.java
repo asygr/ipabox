@@ -617,7 +617,9 @@ final class AudioLink {
                                 int cw = writeFully(track, pcm, cushion, cushion.length);
                                 written += cw / frame;
                                 fadeCursor = 0;
+                                long beforePlay = android.os.SystemClock.uptimeMillis();
                                 track.play();
+                                catchUp.onStart(android.os.SystemClock.uptimeMillis() - beforePlay, written);
                                 s.setSoTimeout(profile.idleMs);
                             }
                             Log.i(TAG, "audio profile switched: background=" + activeBg
@@ -655,8 +657,9 @@ final class AudioLink {
                         long effectiveMaxLagBytes = profileSettleUntilMs > 0L
                                 ? Math.max(maxLagBytes, (long) rate * TRACK_CAPACITY_MS / 1000 * frame)
                                 : maxLagBytes;
-                        if (totalLagBytes > effectiveMaxLagBytes && avail >= frame) {
-                            joined = catchUp.readJoin(in, avail, totalLagBytes - keepBytes);
+                        long join = catchUp.joinBytes(totalLagBytes, effectiveMaxLagBytes, keepBytes, written);
+                        if (join > 0 && avail >= frame) {
+                            joined = catchUp.readJoin(in, avail, join);
                         }
                     }
                     int n = joined;
@@ -836,7 +839,9 @@ final class AudioLink {
                         int cw = writeFully(track, pcm, cushion, cushion.length);
                         written += cw / frame;
                         latencyMs = clampSyncMs(halLatencyMs + target * 1000 / rate);
+                        long beforePlay = android.os.SystemClock.uptimeMillis();
                         track.play();
+                        catchUp.onStart(android.os.SystemClock.uptimeMillis() - beforePlay, written);
                         trackActive = true;
                         fadeCursor = 0;
                         fadeCursor = applyFadeIn(buf, usable, channels, bits, fadeCursor, fadeFramesTotal);
