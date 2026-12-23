@@ -569,6 +569,7 @@
     <string name="phone_zoom">Display zoom</string>
     <string name="phone_points">%1$d pt</string>
     <string name="phone_points_native">this screen\'s native resolution at 3×, nothing scaled</string>
+    <string name="phone_points_iphone14">iPhone 14 · 390 × 844 pt for apps with keyboard overlap</string>
     <string name="phone_quality">Render quality</string>
     <string name="phone_quality_2x">Saver (2x)</string>
     <string name="phone_quality_3x">Sharp (3x)</string>

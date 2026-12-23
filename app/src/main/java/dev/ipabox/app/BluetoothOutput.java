@@ -14,6 +14,7 @@ import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioTrack;
 import android.net.LocalSocket;
+import android.os.Build;
 import android.os.PowerManager;
 import android.os.Process;
 import android.os.SystemClock;
@@ -31,7 +32,9 @@ import java.util.Locale;
 /** Guest A2DP media output on one connected Android A2DP route (API 37+), surviving backgrounding. */
 final class BluetoothOutput implements BluetoothSink.Output, Runnable {
     private static final int BUFFER_MS = 320;
+    private static final int START_THRESHOLD_MS = 30;
     private static final long ROUTE_CHECK_INTERVAL_MS = 250L;
+    private static final long FOCUS_RETRY_MS = 1000L;
     private static final AudioAttributes MEDIA = new AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build();
@@ -51,6 +54,9 @@ final class BluetoothOutput implements BluetoothSink.Output, Runnable {
     private AudioFocusRequest focusRequest;
     private int focusGeneration;
     private boolean focusGranted;
+    private boolean focusPending;
+    private boolean focusLostForBurst;
+    private long nextFocusRetryMs;
     private volatile float focusGain = 1f;
     private float appliedGain = -1f;
     private PowerManager.WakeLock wakeLock;
@@ -170,6 +176,8 @@ final class BluetoothOutput implements BluetoothSink.Output, Runnable {
         switch (change) {
             case AudioManager.AUDIOFOCUS_GAIN:
                 focusGranted = true;
+                focusPending = false;
+                focusLostForBurst = false;
                 focusGain = 1f;
                 break;
             case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
@@ -180,7 +188,10 @@ final class BluetoothOutput implements BluetoothSink.Output, Runnable {
                 break;
             case AudioManager.AUDIOFOCUS_LOSS:
                 focusGranted = false;
+                focusPending = false;
+                focusLostForBurst = true;
                 focusGain = 0f;
+                abandonFocusLocked();
                 break;
             default:
                 break;
@@ -208,13 +219,25 @@ final class BluetoothOutput implements BluetoothSink.Output, Runnable {
             r = AudioManager.AUDIOFOCUS_REQUEST_FAILED;
         }
         focusGranted = r == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        focusPending = r == AudioManager.AUDIOFOCUS_REQUEST_DELAYED;
         if (focusGranted) {
             focusGain = 1f;
-        } else if (r == AudioManager.AUDIOFOCUS_REQUEST_DELAYED) {
+            nextFocusRetryMs = 0L;
+        } else if (focusPending) {
             focusGain = 0f;
+            nextFocusRetryMs = 0L;
         } else {
             abandonFocusLocked();
             focusGain = 0f;
+            nextFocusRetryMs = SystemClock.elapsedRealtime() + FOCUS_RETRY_MS;
+        }
+    }
+
+    private synchronized void retryFocusIfNeededLocked(long nowMs) {
+        if (audioManager == null || stopped || track == null) return;
+        if (focusRequest != null || focusLostForBurst) return;
+        if (nextFocusRetryMs != 0L && nowMs >= nextFocusRetryMs) {
+            requestFocusLocked();
         }
     }
 
@@ -222,8 +245,10 @@ final class BluetoothOutput implements BluetoothSink.Output, Runnable {
         AudioFocusRequest req = focusRequest;
         focusRequest = null;
         focusGranted = false;
-        focusGain = 1f;
+        focusPending = false;
+        focusGain = audioManager == null ? 1f : 0f;
         appliedGain = -1f;
+        nextFocusRetryMs = 0L;
         if (req != null && audioManager != null) {
             try {
                 audioManager.abandonAudioFocusRequest(req);
@@ -336,12 +361,22 @@ final class BluetoothOutput implements BluetoothSink.Output, Runnable {
                         .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_NONE)
                         .build();
                 if (!track.setPreferredDevice(target)) throw new IOException();
+                if (Build.VERSION.SDK_INT >= 31) {
+                    int bufFrames = Math.max(1, track.getBufferSizeInFrames());
+                    int startFrames = Math.min(
+                            Math.max(1, rate * START_THRESHOLD_MS / 1000),
+                            Math.max(1, bufFrames / 2));
+                    track.setStartThresholdInFrames(startFrames);
+                }
+                focusLostForBurst = false;
                 acquireKeepAliveLocked();
                 appliedGain = -1f;
                 track.setVolume(focusGain);
                 appliedGain = focusGain;
                 track.play();
                 nextRouteCheckAtMs = 0L;
+            } else {
+                retryFocusIfNeededLocked(SystemClock.elapsedRealtime());
             }
             player = track;
             long now = SystemClock.elapsedRealtime();

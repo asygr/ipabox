@@ -1161,11 +1161,15 @@ internal fun SettingsScreen(
                                 val previewDisplay = remember(displayPoints, displayScale) {
                                     PhoneDisplay.preview(context, displayPoints, displayScale)
                                 }
-                                val pointsLabelBase = stringResource(R.string.phone_points, displayPoints)
-                                val pointsDetail = if (PhoneDisplay.preview(context, displayPoints, 3).nativeFit()) {
-                                    "$pointsLabelBase · ${stringResource(R.string.phone_points_native)}"
+                                val pointsDetail = if (displayPoints == PhoneDisplay.IPHONE_14) {
+                                    stringResource(R.string.phone_points_iphone14)
                                 } else {
-                                    pointsLabelBase
+                                    val pointsLabelBase = stringResource(R.string.phone_points, displayPoints)
+                                    if (PhoneDisplay.preview(context, displayPoints, 3).nativeFit()) {
+                                        "$pointsLabelBase · ${stringResource(R.string.phone_points_native)}"
+                                    } else {
+                                        pointsLabelBase
+                                    }
                                 }
                                 SettingsClickRow(
                                     title = stringResource(R.string.phone_zoom),
@@ -2342,7 +2346,7 @@ internal fun SettingsScreen(
             title = { Text(stringResource(R.string.phone_zoom)) },
             text = {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    PhoneDisplay.WIDTHS.forEach { pts ->
+                    (listOf(PhoneDisplay.IPHONE_14) + PhoneDisplay.WIDTHS.toList()).forEach { pts ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
@@ -2359,11 +2363,15 @@ internal fun SettingsScreen(
                         ) {
                             RadioButton(selected = displayPoints == pts, onClick = null)
                             Spacer(modifier = Modifier.width(8.dp))
-                            val optionBase = stringResource(R.string.phone_points, pts)
-                            val optionLabel = if (PhoneDisplay.preview(context, pts, 3).nativeFit()) {
-                                "$optionBase · ${stringResource(R.string.phone_points_native)}"
+                            val optionLabel = if (pts == PhoneDisplay.IPHONE_14) {
+                                stringResource(R.string.phone_points_iphone14)
                             } else {
-                                optionBase
+                                val optionBase = stringResource(R.string.phone_points, pts)
+                                if (PhoneDisplay.preview(context, pts, 3).nativeFit()) {
+                                    "$optionBase · ${stringResource(R.string.phone_points_native)}"
+                                } else {
+                                    optionBase
+                                }
                             }
                             Text(
                                 text = optionLabel,

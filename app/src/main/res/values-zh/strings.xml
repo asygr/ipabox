@@ -569,6 +569,7 @@
     <string name="phone_zoom">屏幕缩放</string>
     <string name="phone_points">%1$d pt</string>
     <string name="phone_points_native">本机 3× 原生分辨率，无缩放</string>
+    <string name="phone_points_iphone14">iPhone 14 · 390 × 844 点，适用于键盘遮挡输入框的应用</string>
     <string name="phone_quality">渲染画质</string>
     <string name="phone_quality_2x">省电 (2x)</string>
     <string name="phone_quality_3x">清晰 (3x)</string>

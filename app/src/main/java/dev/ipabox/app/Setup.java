@@ -188,6 +188,10 @@ final class Setup {
 
     enum Phantom { NONE, OFF, ADB, ON }
 
+    static boolean phantomComputerOnly(int sdkInt) {
+        return sdkInt >= 31 && sdkInt < 33;
+    }
+
     static Phantom phantom(Context c) {
         if (Build.VERSION.SDK_INT < 31) return Phantom.NONE;
         final String flag = "settings_enable_monitor_phantom_procs";
@@ -197,7 +201,8 @@ final class Setup {
         } catch (RuntimeException ignored) { }
         if (v == null || v.isEmpty()) v = property("persist.sys.fflag.override." + flag);
         if (!flagOn(v)) return Phantom.OFF;
-        return prefs(c).getBoolean(PHANTOM_ADB, false) ? Phantom.ADB : Phantom.ON;
+        return phantomComputerOnly(Build.VERSION.SDK_INT) && prefs(c).getBoolean(PHANTOM_ADB, false)
+                ? Phantom.ADB : Phantom.ON;
     }
 
     private static boolean flagOn(String v) {

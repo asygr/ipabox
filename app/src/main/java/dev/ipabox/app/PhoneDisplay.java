@@ -17,11 +17,11 @@ import java.util.regex.Pattern;
  * Follows tall Android screens edge to edge (up to 12:5) instead of boxing to 390x844.
  */
 final class PhoneDisplay {
-    static final int AUTO = -1;
+    static final int AUTO = -1, IPHONE_14 = -2;
     // 360 pt at 3x is 1080 pixels wide: on 1080 x 2340 phones, it matches the panel's own pixels.
     static final int[] WIDTHS = {320, 346, 360, 390, 406, 460, 520};
     private final int shortSide, longSide;
-    final int points, quality, scale, heightPoints, width, height;
+    final int requestedWidth, points, quality, scale, heightPoints, width, height;
 
     PhoneDisplay(int requested, int quality) {
         this(requested, quality, false);
@@ -36,14 +36,23 @@ final class PhoneDisplay {
     }
 
     PhoneDisplay(int requested, int quality, boolean saving, int screenWidth, int screenHeight) {
-        int valid = 390;
-        for (int w : WIDTHS) if (w == requested) valid = w;
         int shortSide = Math.min(screenWidth, screenHeight), longSide = Math.max(screenWidth, screenHeight);
-        // Extend the iPhone layout on tall phones, up to 21:9. Keep the stock
-        // layout on tablets, foldable inner displays, and unusually long screens.
-        float ratio = shortSide > 0 ? (float) longSide / shortSide : 0f;
-        if (ratio < 844f / 390f || ratio > 21f / 9f) ratio = 844f / 390f;
-        int hp = 2 * Math.round(valid * ratio / 2f);
+        int valid = 390;
+        int hp;
+        if (requested == IPHONE_14) {
+            // Some apps estimate keyboard height from a table of known screen sizes.
+            // A 390 pt width alone can still be taller than the iPhone 14 (#3834).
+            requestedWidth = IPHONE_14;
+            hp = 844;
+        } else {
+            for (int w : WIDTHS) if (w == requested) valid = w;
+            requestedWidth = valid;
+            // Extend the iPhone layout on tall phones, up to 21:9. Keep the stock
+            // layout on tablets, foldable inner displays, and unusually long screens.
+            float ratio = shortSide > 0 ? (float) longSide / shortSide : 0f;
+            if (ratio < 844f / 390f || ratio > 21f / 9f) ratio = 844f / 390f;
+            hp = 2 * Math.round(valid * ratio / 2f);
+        }
         this.shortSide = shortSide;
         this.longSide = longSide;
         points = valid;
@@ -57,6 +66,7 @@ final class PhoneDisplay {
     private PhoneDisplay(int points, int scale, int heightPoints) {
         this.shortSide = 0;
         this.longSide = 0;
+        this.requestedWidth = points;
         this.points = points;
         this.quality = scale;
         this.scale = scale;

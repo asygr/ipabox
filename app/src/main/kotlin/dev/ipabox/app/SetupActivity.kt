@@ -1034,19 +1034,24 @@ private fun BackgroundStepContent(
             }
         }
 
+        val computerOnly = Setup.phantomComputerOnly(Build.VERSION.SDK_INT)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilledTonalButton(onClick = onCopyAdb) {
                 Text(stringResource(if (copiedAdb) R.string.phantom_copied else R.string.phantom_copy))
             }
-            FilledTonalButton(onClick = onConfirmedAdb) {
-                Text(stringResource(R.string.phantom_did_adb))
+            if (computerOnly) {
+                FilledTonalButton(onClick = onConfirmedAdb) {
+                    Text(stringResource(R.string.phantom_did_adb))
+                }
             }
         }
-        Text(
-            text = stringResource(R.string.phantom_adb_note),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        if (computerOnly) {
+            Text(
+                text = stringResource(R.string.phantom_adb_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 
     val batteryOk = ui.batteryOk

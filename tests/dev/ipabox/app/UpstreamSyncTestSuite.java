@@ -39,7 +39,8 @@ public final class UpstreamSyncTestSuite {
         testUpstream4e0982a3Additions();
         testMicAndHapticFixes();
         testCarPlaySync4213And4291();
-        System.out.println("PASS: UpstreamSyncTestSuite (d0697505 + CarPlay #4213/#4291 + mic/haptic verified)");
+        testUpstreamC7d081bfSync();
+        System.out.println("PASS: UpstreamSyncTestSuite (c7d081bf + CarPlay #4213/#4291 + mic/haptic verified)");
     }
 
     private static void testBootStatsPr3470() {
@@ -1065,6 +1066,157 @@ public final class UpstreamSyncTestSuite {
         }
         Collections.reverse(paths);
         for (Path item : paths) Files.deleteIfExists(item);
+    }
+
+    private static void testUpstreamC7d081bfSync() throws Exception {
+        // 1. AudioCatchUp (#4459): crossfade PCM discontinuities across all rates/channels/bits
+        for (int rate : new int[]{8000, 44100, 48000, 192000}) {
+            for (int channels : new int[]{1, 2}) {
+                for (int bits : new int[]{16, 32}) {
+                    for (boolean silent : new boolean[]{false, true}) {
+                        int frame = channels * bits / 8;
+                        int fade = rate / 500, skip = rate / 10;
+                        byte[] buf = new byte[rate / 100 * frame];
+                        AudioCatchUp join = new AudioCatchUp(rate, channels, bits, buf);
+                        ByteBuffer data = ByteBuffer.allocate((skip + fade + 1) * frame).order(ByteOrder.LITTLE_ENDIAN);
+                        for (int i = 0; i < skip + fade; i++) {
+                            for (int ch = 0; ch < channels; ch++) {
+                                int sign = (i < skip ? -1 : 1) * (ch == 0 ? 1 : -1);
+                                if (bits == 32) data.putFloat(sign);
+                                else data.putShort((short) (sign * 32000));
+                            }
+                        }
+                        java.io.DataInputStream in = new java.io.DataInputStream(
+                                new java.io.ByteArrayInputStream(data.array()));
+                        int n = join.readJoin(in, in.available(), (long) skip * frame);
+                        assertEq(fade * frame, n, "AudioCatchUp bytes");
+                        assertEq(frame, in.available(), "AudioCatchUp remainder");
+                        join.blend(n, silent);
+                        ByteBuffer out = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN);
+                        for (int i = 0; i < fade; i++) {
+                            for (int ch = 0; ch < channels; ch++) {
+                                double value = bits == 32 ? out.getFloat() : out.getShort() / 32000.0;
+                                double w = (i + 1.0) / (fade + 1);
+                                double expected = silent ? w : 2 * w - 1;
+                                assertTrue(Math.abs(value - (ch == 0 ? expected : -expected)) < 0.00002,
+                                        "AudioCatchUp sample " + rate + "/" + channels + "/" + bits);
+                            }
+                        }
+                        for (int available = 0; available < 8 * frame; available++) {
+                            in = new java.io.DataInputStream(
+                                    new java.io.ByteArrayInputStream(data.array(), 0, available));
+                            n = join.readJoin(in, available, Long.MAX_VALUE);
+                            assertEq(available / frame / 2 * frame, n, "AudioCatchUp short bytes");
+                            assertEq(available % frame, in.available(), "AudioCatchUp short remainder");
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. RichTapWorker (#4359): guard vendor executor thread without swallowing OOM
+        java.util.Queue<Throwable> fatal = new java.util.concurrent.ConcurrentLinkedQueue<>();
+        Thread.UncaughtExceptionHandler prevHandler = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> fatal.add(e));
+        try {
+            // Working executor
+            java.util.concurrent.ExecutorService okExec = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = java.util.concurrent.Executors.defaultThreadFactory().newThread(r);
+                t.setDaemon(true);
+                return t;
+            });
+            java.util.concurrent.atomic.AtomicInteger okRan = new java.util.concurrent.atomic.AtomicInteger();
+            RichTapWorker okGuard = new RichTapWorker(okExec, e -> { throw new AssertionError(e); });
+            for (int i = 0; i < 3; i++) {
+                okGuard.arm();
+                okExec.execute(okRan::incrementAndGet);
+            }
+            okExec.shutdown();
+            assertTrue(okExec.awaitTermination(2, java.util.concurrent.TimeUnit.SECONDS), "okExec done");
+            assertEq(3, okRan.get(), "okExec count");
+            assertTrue(!okGuard.failed() && fatal.isEmpty(), "okExec clean");
+
+            // Failing RuntimeException caught + single report + queued behind failure
+            java.util.List<Thread> failThreads = new ArrayList<>();
+            java.util.concurrent.ExecutorService failExec = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = java.util.concurrent.Executors.defaultThreadFactory().newThread(r);
+                t.setDaemon(true);
+                synchronized (failThreads) { failThreads.add(t); }
+                return t;
+            });
+            java.util.concurrent.atomic.AtomicInteger reports = new java.util.concurrent.atomic.AtomicInteger();
+            java.util.concurrent.CountDownLatch gate = new java.util.concurrent.CountDownLatch(1);
+            RichTapWorker failGuard = new RichTapWorker(failExec, e -> reports.incrementAndGet());
+            failExec.execute(() -> {
+                try { gate.await(); } catch (InterruptedException e) { throw new AssertionError(e); }
+            });
+            for (int i = 0; i < 3; i++) {
+                failGuard.arm();
+                failExec.execute(() -> { throw new NullPointerException("vibrator service"); });
+            }
+            gate.countDown();
+            failExec.shutdown();
+            assertTrue(failExec.awaitTermination(2, java.util.concurrent.TimeUnit.SECONDS), "failExec done");
+            for (Thread t : failThreads) t.join();
+            assertTrue(failGuard.failed(), "failGuard marked failed");
+            assertEq(1, reports.get(), "failGuard single report");
+            assertTrue(fatal.isEmpty(), "RuntimeException must not reach default handler");
+
+            // OutOfMemoryError is NOT swallowed
+            java.util.List<Thread> oomThreads = new ArrayList<>();
+            java.util.concurrent.ExecutorService oomExec = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = java.util.concurrent.Executors.defaultThreadFactory().newThread(r);
+                t.setDaemon(true);
+                synchronized (oomThreads) { oomThreads.add(t); }
+                return t;
+            });
+            RichTapWorker oomGuard = new RichTapWorker(oomExec, e -> { throw new AssertionError(e); });
+            Error oom = new OutOfMemoryError("test oom");
+            oomGuard.arm();
+            oomExec.execute(() -> { throw oom; });
+            oomExec.shutdown();
+            assertTrue(oomExec.awaitTermination(2, java.util.concurrent.TimeUnit.SECONDS), "oomExec done");
+            for (Thread t : oomThreads) t.join();
+            assertTrue(!oomGuard.failed(), "OOM must not flip failed");
+            assertTrue(fatal.contains(oom), "OOM must reach default handler");
+            fatal.clear();
+
+            // Null worker
+            RichTapWorker nullGuard = new RichTapWorker(null, e -> { throw new AssertionError(e); });
+            nullGuard.arm();
+            assertTrue(!nullGuard.failed(), "null worker not failed");
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(prevHandler);
+        }
+
+        // 3. PhoneDisplay.IPHONE_14 (#4112): fixed 390x844 layout even on tall panels
+        PhoneDisplay fixed = new PhoneDisplay(PhoneDisplay.IPHONE_14, 3, false, 1080, 2400);
+        assertEq(PhoneDisplay.IPHONE_14, fixed.requestedWidth, "IPHONE_14 requestedWidth");
+        assertEq(390, fixed.points, "IPHONE_14 points");
+        assertTrue(fixed.standard(), "IPHONE_14 standard 1170x2532");
+        assertEq("1170x2532@3", fixed.spec(), "IPHONE_14 3x spec");
+        assertTrue(fixed.effective(Collections.emptyList()) == null, "IPHONE_14 default effective null");
+        PhoneDisplay saver = new PhoneDisplay(PhoneDisplay.IPHONE_14, PhoneDisplay.AUTO, true, 1080, 2400);
+        assertEq("780x1688@2", saver.spec(), "IPHONE_14 auto+saving spec");
+        assertEq("1170x2598@3",
+                fixed.effective(Arrays.asList("--phone-display", "1170x2598@3")).spec(),
+                "IPHONE_14 explicit override");
+
+        // 4. Setup.phantomComputerOnly (#4396): Android 12/12L only
+        assertTrue(Setup.phantomComputerOnly(31), "phantomComputerOnly(31)");
+        assertTrue(Setup.phantomComputerOnly(32), "phantomComputerOnly(32)");
+        for (int sdk : new int[]{30, 33, 34, 35, 36, 37}) {
+            assertTrue(!Setup.phantomComputerOnly(sdk), "phantomComputerOnly(" + sdk + ") must be false");
+        }
+
+        // 5. AudioIdlePolicy mid-hold deadline recalculation on foreground/background switch
+        AudioIdlePolicy idle = new AudioIdlePolicy();
+        idle.beginHold(1000L);
+        assertTrue(idle.shouldKeepHolding(1099L) && !idle.shouldKeepHolding(1100L), "fg hold window");
+        idle.setBackground(true);
+        assertTrue(idle.shouldKeepHolding(2999L) && !idle.shouldKeepHolding(3000L), "bg mid-hold extend");
+        idle.setBackground(false);
+        assertTrue(idle.shouldKeepHolding(1099L) && !idle.shouldKeepHolding(1100L), "fg mid-hold shrink");
     }
 
     private static void assertEq(Object expected, Object actual, String label) {

@@ -28,6 +28,7 @@ final class AudioIdlePolicy {
     private long holdMs = BASE_HOLD_MS;
     private boolean background;
     private boolean holding;
+    private long holdStartMs;
     private long holdDeadlineMs;
     private boolean hasStopped;
     private long lastStopMs;
@@ -44,6 +45,9 @@ final class AudioIdlePolicy {
 
     void setBackground(boolean bg) {
         background = bg;
+        if (holding) {
+            holdDeadlineMs = holdStartMs + effectiveHoldMs();
+        }
     }
 
     private long effectiveHoldMs() {
@@ -57,6 +61,7 @@ final class AudioIdlePolicy {
     long beginHold(long nowMs) {
         if (!holding) {
             holding = true;
+            holdStartMs = nowMs;
             holdDeadlineMs = nowMs + effectiveHoldMs();
             activeTiming = false;
         }
@@ -80,6 +85,7 @@ final class AudioIdlePolicy {
     void onRealAudio(long nowMs) {
         if (holding) {
             holding = false;
+            holdStartMs = 0;
             holdDeadlineMs = 0;
             holdMs = Math.min(MAX_HOLD_MS, holdMs * 2L);
             activeSinceMs = nowMs;
@@ -113,6 +119,7 @@ final class AudioIdlePolicy {
     /** Records that the AudioTrack was stopped after the hold window expired or on EOF. */
     void onStopped(long nowMs) {
         holding = false;
+        holdStartMs = 0;
         holdDeadlineMs = 0;
         activeTiming = false;
         hasStopped = true;
@@ -123,6 +130,7 @@ final class AudioIdlePolicy {
     void reset() {
         holdMs = BASE_HOLD_MS;
         holding = false;
+        holdStartMs = 0;
         holdDeadlineMs = 0;
         hasStopped = false;
         lastStopMs = 0;

@@ -520,6 +520,7 @@ final class AudioLink {
                 int fadeFramesTotal = Math.max(1, rate * FADE_IN_MS / 1000);
                 int fadeCursor = fadeFramesTotal;
                 ByteBuffer pcm = ByteBuffer.allocateDirect(Math.max(buf.length, cushion.length));
+                AudioCatchUp catchUp = new AudioCatchUp(rate, channels, bits, buf);
                 int carry = 0;
                 float level = 0;
                 long written = 0;
@@ -529,6 +530,7 @@ final class AudioLink {
                 int playing = rate;
                 boolean rateAdjustable = true;
                 boolean trackActive = false;
+                boolean pendingStartThreshold = false;
                 long drainDeadline = 0;
                 long profileSettleUntilMs = 0L;
                 int lastUnderrunCount = track.getUnderrunCount();
@@ -558,11 +560,16 @@ final class AudioLink {
                                 pcm = ByteBuffer.allocateDirect(Math.max(buf.length, cushion.length));
                             }
                             if (trackActive) {
-                                s.setSoTimeout(profile.idleMs);
+                                pendingStartThreshold = true;
+                                long transNow = android.os.SystemClock.uptimeMillis();
+                                s.setSoTimeout(idlePolicy.isHolding()
+                                        ? idlePolicy.nextWaitMs(transNow, AudioIdlePolicy.HOLD_CHUNK_MS)
+                                        : profile.idleMs);
                                 profileSettleUntilMs = (wasBg && !activeBg)
-                                        ? android.os.SystemClock.uptimeMillis() + PROFILE_SETTLE_MS
+                                        ? transNow + PROFILE_SETTLE_MS
                                         : 0L;
                             } else {
+                                pendingStartThreshold = false;
                                 level = target;
                                 profileSettleUntilMs = 0L;
                             }
@@ -617,7 +624,7 @@ final class AudioLink {
                                     + " bufMs=" + profile.bufferMs + " lowLatency=" + profile.lowLatency);
                         }
                     }
-                    if (trackActive) retryFocusIfNeeded();
+                    if (trackWantsFocus) retryFocusIfNeeded();
                     float gain = focusGain;
                     if (gain != appliedGain) {
                         try {
@@ -627,6 +634,7 @@ final class AudioLink {
                             return;
                         }
                     }
+                    int joined = 0;
                     if (trackActive && carry == 0) {
                         int avail = in.available();
                         int head = track.getPlaybackHeadPosition();
@@ -648,20 +656,16 @@ final class AudioLink {
                                 ? Math.max(maxLagBytes, (long) rate * TRACK_CAPACITY_MS / 1000 * frame)
                                 : maxLagBytes;
                         if (totalLagBytes > effectiveMaxLagBytes && avail >= frame) {
-                            long skip = Math.min(avail, totalLagBytes - keepBytes);
-                            skip -= skip % frame;
-                            while (skip > 0) {
-                                int drop = (int) Math.min(skip, buf.length);
-                                in.readFully(buf, 0, drop);
-                                skip -= drop;
-                            }
+                            joined = catchUp.readJoin(in, avail, totalLagBytes - keepBytes);
                         }
                     }
-                    int n;
-                    try {
-                        n = in.read(buf, carry, buf.length - carry);
-                    } catch (SocketTimeoutException e) {
-                        n = 0;
+                    int n = joined;
+                    if (n == 0) {
+                        try {
+                            n = in.read(buf, carry, buf.length - carry);
+                        } catch (SocketTimeoutException e) {
+                            n = 0;
+                        }
                     }
                     // A clean speaker close can follow the final PCM write immediately.
                     // Drain on EOF too, before release discards the queued frames.
@@ -701,6 +705,10 @@ final class AudioLink {
                             if (n == 0 && running && !realAudioTimedOut) {
                                 idlePolicy.beginHold(now);
                                 if (idlePolicy.shouldKeepHolding(now)) {
+                                    // Real audio drained: end focus demand during silence hold so
+                                    // retries cannot grab focus from another app while playing silence.
+                                    trackWantsFocus = false;
+                                    abandonFocus();
                                     long aheadFrames = written - played;
                                     int pad = AudioIdlePolicy.silencePadFrames(aheadFrames, holdKeepFrames);
                                     if (pad > 0) {
@@ -728,6 +736,10 @@ final class AudioLink {
                             trackWantsFocus = false;
                             setPlaybackKeepAlive(false);
                             abandonFocus();
+                            if (pendingStartThreshold) {
+                                if (Build.VERSION.SDK_INT >= 31) track.setStartThresholdInFrames(target);
+                                pendingStartThreshold = false;
+                            }
                         }
                         if (n < 0) break;
                         continue;
@@ -744,7 +756,20 @@ final class AudioLink {
                     idlePolicy.onRealAudio(realNow);
                     if (drainDeadline != 0 || wasHolding) {
                         drainDeadline = 0;
-                        if (wasHolding) fadeCursor = 0;
+                        if (wasHolding) {
+                            fadeCursor = 0;
+                            if (trackActive) {
+                                trackWantsFocus = true;
+                                requestFocus();
+                                float resumeGain = focusGain;
+                                try {
+                                    track.setVolume(resumeGain);
+                                    appliedGain = resumeGain;
+                                } catch (IllegalStateException e) {
+                                    return;
+                                }
+                            }
+                        }
                         if (trackActive) s.setSoTimeout(profile.idleMs);
                     }
                     if (!trackActive) {
@@ -788,6 +813,10 @@ final class AudioLink {
                                         + " bufMs=" + profile.bufferMs + " lowLatency=" + profile.lowLatency);
                             }
                             profileSettleUntilMs = 0L;
+                            pendingStartThreshold = false;
+                        } else if (pendingStartThreshold) {
+                            if (Build.VERSION.SDK_INT >= 31) track.setStartThresholdInFrames(target);
+                            pendingStartThreshold = false;
                         }
                         trackWantsFocus = true;
                         setPlaybackKeepAlive(true);
@@ -826,6 +855,7 @@ final class AudioLink {
                         }
                         long ahead = written - played;
                         boolean hadUnderrun = ahead <= 0;
+                        if (joined != 0) catchUp.blend(joined, hadUnderrun);
                         if (hadUnderrun) {
                             int cw = writeFully(track, pcm, cushion, underrunCushionBytes);
                             written += cw / frame;

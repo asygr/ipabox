@@ -74,6 +74,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private int surfaceWidth, surfaceHeight;
     private int layoutWidth, layoutHeight;
     private boolean surfaceCleared;
+    private int settleFrames;
+    private static final int SETTLE_FRAMES = Build.VERSION.SDK_INT < 34 ? 2 : 1;
+    private final Runnable settle = this::settleSurface;
     private volatile boolean panelOn = true;
     private volatile float askedModeHz;
     private volatile boolean appRevealAllowed = true;
@@ -464,17 +467,30 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             surfaceCleared = false;
             surfaceWidth = width;
             surfaceHeight = height;
+            settleFrames = SETTLE_FRAMES;
         }
         if (getWidth() > 0 && getHeight() > 0) layoutScreen(getWidth(), getHeight());
         else layoutScreen(width, height);
         draw();
-        // On the window-backed path the layer inherits the last posted buffer's crop.
-        // A failed or stale clear gets one more chance even without CPU frames.
-        boolean retry;
+        removeCallbacks(settle);
+        postOnAnimation(settle);
+    }
+
+    /**
+     * Draws a resized surface again on the frames after the resize. The canvas reports the new size
+     * at once, but the buffer it is posted in can still have the previous one, and so can that of a
+     * second canvas in the same frame. Where the GPU's layer lies on the surface's window (before
+     * Android 14) it takes that buffer's scale and crop, and with no CPU frames nothing else would
+     * replace a stale one.
+     */
+    private void settleSurface() {
+        boolean more;
         synchronized (lock) {
-            retry = !surfaceCleared && frame == null && splashStart == 0;
+            if (!surfaceReady || settleFrames == 0) return;
+            more = --settleFrames > 0;
         }
-        if (retry) postOnAnimation(this::draw);
+        draw();
+        if (more) postOnAnimation(settle);
     }
 
     @Override
@@ -485,9 +501,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             Choreographer.getInstance().removeFrameCallback(tick);
         }
         synchronized (drawLock) {
+            removeCallbacks(settle);
             synchronized (lock) {
                 surfaceReady = false;
                 surfaceWidth = surfaceHeight = 0;
+                settleFrames = 0;
                 surfaceCleared = false;
             }
             DisplayLink.surface(this, null);
@@ -751,13 +769,15 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                         }
                     } finally {
                         int width = c.getWidth(), height = c.getHeight();
+                        boolean posted = true;
                         try {
                             getHolder().unlockCanvasAndPost(c);
                         } catch (IllegalStateException | IllegalArgumentException ignored) {
-                            cleared = false;
+                            posted = false;
                         }
                         synchronized (lock) {
-                            surfaceCleared = cleared && width == surfaceWidth && height == surfaceHeight;
+                            boolean sized = width == surfaceWidth && height == surfaceHeight;
+                            surfaceCleared = posted && cleared && sized && settleFrames == 0;
                         }
                     }
                 }

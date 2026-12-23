@@ -183,6 +183,7 @@ public final class ContainerSettings {
 
     static int getDisplayPoints(Context c) {
         int points = prefs(c).getInt(KEY_DISPLAY_POINTS, 390);
+        if (points == PhoneDisplay.IPHONE_14) return points;
         for (int w : PhoneDisplay.WIDTHS) {
             if (w == points) return points;
         }
@@ -191,10 +192,14 @@ public final class ContainerSettings {
 
     static void setDisplayPoints(Context c, int points) {
         int valid = 390;
-        for (int w : PhoneDisplay.WIDTHS) {
-            if (w == points) {
-                valid = w;
-                break;
+        if (points == PhoneDisplay.IPHONE_14) {
+            valid = PhoneDisplay.IPHONE_14;
+        } else {
+            for (int w : PhoneDisplay.WIDTHS) {
+                if (w == points) {
+                    valid = w;
+                    break;
+                }
             }
         }
         prefs(c).edit().putInt(KEY_DISPLAY_POINTS, valid).apply();
