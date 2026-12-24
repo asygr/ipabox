@@ -66,9 +66,6 @@
     <string name="status_failed">Container runtime did not start</string>
     <string name="status_failed_detail">Check files/ikernel.log</string>
     <string name="status_failed_phantom">Likely stopped by Android\'s 32 child-process limit. Lift it in Developer options or with ADB.</string>
-    <string name="gpu_lost_restart">The graphics driver failed. iOS is restarting.</string>
-    <string name="gpu_lost">The graphics driver failed again</string>
-    <string name="gpu_lost_detail">Leave IpaBox and open it again to start iOS. The log is files/gpu-host.lost.log</string>
 
     <!-- The first-run guide (SetupActivity). -->
     <string name="setup_step">Step %1$d of %2$d</string>
@@ -836,9 +833,6 @@
     <string name="settings_serial_restart_detail">The new serial number takes effect on the next boot. Restarting %1$s powers off the running session.</string>
     <string name="settings_serial_restart_now">Restart</string>
 
-    <string name="refresh_system_limit">Android is keeping IpaBox at %1$d Hz. For smoother motion, raise the refresh rate in Android\'s display settings.</string>
-    <string name="settings_trace_frames">Frame timing trace</string>
-    <string name="settings_trace_frames_detail">Records when each frame is drawn and shown in gpu-host.log (--trace-frames). Takes effect on next boot.</string>
     <string name="settings_performance">Performance overlay</string>
     <string name="settings_performance_detail">Delivered frame rate, screen refresh and guest target</string>
 

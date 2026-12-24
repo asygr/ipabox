@@ -31,8 +31,6 @@ public final class UpstreamSyncTestSuite {
         testResourceSavingsOptimizations();
         testDeviceModelDisplayNames();
         testUpstream2a991cbcAdditions();
-        testTier1Pr4024AndPr4188();
-        testRefreshLimit();
         testMoveAsideToTrash();
         testBackgroundAudioProfileAndHold();
         testUpstreamB39c8ec7Additions();
@@ -41,9 +39,9 @@ public final class UpstreamSyncTestSuite {
         testCarPlaySync4213And4291();
         testUpstreamC7d081bfSync();
         testUpstreamBa0340b2Sync();
-        testAudioCatchUpPr4514();
+        testIpaPayloadPr4680();
         testSetupInitialStepPhantomRouting();
-        System.out.println("PASS: UpstreamSyncTestSuite (589b436b + PR #4514 verified)");
+        System.out.println("PASS: UpstreamSyncTestSuite (f9e0bf30 + PR #4001 verified)");
     }
 
     private static void testBootStatsPr3470() {
@@ -459,119 +457,6 @@ public final class UpstreamSyncTestSuite {
             threw = true;
         }
         assertTrue(threw && cmd.isEmpty(), label);
-    }
-
-    private static void testTier1Pr4024AndPr4188() throws Exception {
-        // #4188: TorchLinkState.routesToCamera
-        assertTrue(TorchLinkState.routesToCamera("0", "2", true), "#4188 alternate rear camera has flash");
-        assertTrue(!TorchLinkState.routesToCamera("0", "2", false), "#4188 alternate rear camera without flash");
-        assertTrue(TorchLinkState.routesToCamera("1", "1", false), "#4188 exact match preserved");
-        assertTrue(!TorchLinkState.routesToCamera(null, "2", true), "#4188 null probe id rejected");
-
-        // #4024: GpuLoss.restarts boundary
-        assertEq(180_000L, GpuLoss.AGAIN_MS, "#4024 AGAIN_MS is 180 s");
-        assertTrue(GpuLoss.restarts(false, 0), "#4024 first loss restarts");
-        assertTrue(!GpuLoss.restarts(true, GpuLoss.AGAIN_MS - 1), "#4024 quick second loss does not restart");
-        assertTrue(GpuLoss.restarts(true, GpuLoss.AGAIN_MS), "#4024 second loss after window restarts");
-
-        // #4024: GpuLoss.seen + LogShare.keepTail
-        Path dir = Files.createTempDirectory("gpu-loss-suite");
-        try {
-            java.io.File log = dir.resolve("gpu-host.log").toFile();
-            Files.write(log.toPath(), "boot ok\n".getBytes(StandardCharsets.ISO_8859_1));
-            GpuLoss loss = new GpuLoss(log, log.length());
-            assertTrue(!loss.seen(), "#4024 clean log");
-            Files.write(log.toPath(), "err (rt-device-lost) fatal\n".getBytes(StandardCharsets.ISO_8859_1),
-                    java.nio.file.StandardOpenOption.APPEND);
-            assertTrue(loss.seen(), "#4024 detects rt-device-lost");
-
-            java.io.File vk = dir.resolve("gpu-vk.log").toFile();
-            Files.write(vk.toPath(), ("old " + GpuLoss.VULKAN).getBytes(StandardCharsets.ISO_8859_1));
-            GpuLoss vkLoss = new GpuLoss(vk, vk.length());
-            assertTrue(!vkLoss.seen(), "#4024 ignores vulkan marker ending before start offset");
-            Files.write(vk.toPath(), " benign\n".getBytes(StandardCharsets.ISO_8859_1),
-                    java.nio.file.StandardOpenOption.APPEND);
-            assertTrue(!vkLoss.seen(), "#4024 ignores marker completed before start offset");
-            Files.write(vk.toPath(), "vkWaitSemaphores failed: The logical device has been lost.\n"
-                    .getBytes(StandardCharsets.ISO_8859_1), java.nio.file.StandardOpenOption.APPEND);
-            assertTrue(vkLoss.seen(), "#4024 detects vulkan device-lost");
-
-            java.io.File split = dir.resolve("gpu-split.log").toFile();
-            Files.write(split.toPath(), new byte[0]);
-            GpuLoss splitLoss = new GpuLoss(split, 0);
-            Files.write(split.toPath(), "(rt-device-".getBytes(StandardCharsets.ISO_8859_1));
-            assertTrue(!splitLoss.seen(), "#4024 partial marker");
-            Files.write(split.toPath(), "lost)\n".getBytes(StandardCharsets.ISO_8859_1),
-                    java.nio.file.StandardOpenOption.APPEND);
-            assertTrue(splitLoss.seen(), "#4024 split marker across reads");
-
-            java.io.File chunk = dir.resolve("gpu-chunk.log").toFile();
-            byte[] pad = new byte[65536 - 5];
-            Arrays.fill(pad, (byte) 'a');
-            Files.write(chunk.toPath(), pad);
-            Files.write(chunk.toPath(), (GpuLoss.MARKER + "\n").getBytes(StandardCharsets.ISO_8859_1),
-                    java.nio.file.StandardOpenOption.APPEND);
-            assertTrue(new GpuLoss(chunk, 0).seen(), "#4024 marker across 64 KiB boundary");
-
-            java.io.File dst = dir.resolve("gpu-host.lost.log").toFile();
-            Files.write(log.toPath(), "first line\nsecond\nthird\n".getBytes(StandardCharsets.UTF_8));
-            LogShare.keepTail(dir.toFile(), "gpu-host.log", "gpu-host.lost.log", 10);
-            assertEq("third\n", new String(Files.readAllBytes(dst.toPath()), StandardCharsets.UTF_8),
-                    "#4024 keepTail keeps whole lines only");
-            Files.write(log.toPath(), "0123456789\n".getBytes(StandardCharsets.UTF_8));
-            LogShare.keepTail(dir.toFile(), "gpu-host.log", "gpu-host.lost.log", 4);
-            assertTrue(!dst.exists(), "#4024 keepTail deletes stale dst on overlong line");
-        } finally {
-            deleteRec(dir);
-        }
-    }
-
-    private static void testRefreshLimit() {
-        long s = RefreshLimit.SUSTAIN_MS;
-        RefreshLimit rl = new RefreshLimit();
-
-        // 144 Hz and 165 Hz asks held at 120 Hz (or ~119.5 Hz within slack) count as FULL.
-        assertEq(RefreshLimit.NONE, rl.update(0, 144f, 120f, true, false), "144/120 initial NONE");
-        assertEq(RefreshLimit.NONE, rl.update(s - 1, 144f, 120f, true, false), "144/120 before sustain");
-        assertEq(RefreshLimit.FULL, rl.update(s, 144f, 120f, true, false), "144/120 at sustain is FULL");
-
-        rl.reset();
-        assertEq(RefreshLimit.NONE, rl.update(0, 165f, 119.5f, true, false), "165/119.5 initial NONE");
-        assertEq(RefreshLimit.FULL, rl.update(s, 165f, 119.5f, true, false), "165/119.5 at sustain is FULL");
-
-        // 144 Hz held at 60 Hz reports 60 after sustain.
-        rl.reset();
-        assertEq(RefreshLimit.NONE, rl.update(0, 144f, 60f, true, false), "144/60 initial NONE");
-        assertEq(RefreshLimit.NONE, rl.update(s - 1, 144f, 60f, true, false), "144/60 before sustain");
-        assertEq(60, rl.update(s, 144f, 60f, true, false), "144/60 at sustain is 60");
-
-        // 120 Hz held at 60 Hz reports 60 after sustain.
-        rl.reset();
-        assertEq(RefreshLimit.NONE, rl.update(0, 120f, 60f, true, false), "120/60 initial NONE");
-        assertEq(60, rl.update(s, 120f, 60f, true, false), "120/60 at sustain is 60");
-
-        // 90 Hz asked: 90 Hz is FULL, 60 Hz is 60.
-        rl.reset();
-        assertEq(RefreshLimit.NONE, rl.update(0, 90f, 90f, true, false), "90/90 initial NONE");
-        assertEq(RefreshLimit.FULL, rl.update(s, 90f, 90f, true, false), "90/90 at sustain is FULL");
-        rl.reset();
-        assertEq(RefreshLimit.NONE, rl.update(0, 90f, 60f, true, false), "90/60 initial NONE");
-        assertEq(60, rl.update(s, 90f, 60f, true, false), "90/60 at sustain is 60");
-
-        // Idle (askedHz = 0) resets state and returns NONE even past sustain.
-        rl.reset();
-        assertEq(RefreshLimit.NONE, rl.update(0, 144f, 60f, true, false), "idle prep");
-        assertEq(RefreshLimit.NONE, rl.update(1000, 0f, 60f, true, false), "idle resets");
-        assertEq(RefreshLimit.NONE, rl.update(1000 + s * 2, 0f, 60f, true, false), "idle stays NONE");
-        assertEq(RefreshLimit.NONE, rl.update(2000 + s * 2, 144f, 60f, true, false), "post-idle restarts timer");
-
-        // capped=true or showing=false returns NONE.
-        rl.reset();
-        assertEq(RefreshLimit.NONE, rl.update(0, 144f, 60f, true, true), "capped initial NONE");
-        assertEq(RefreshLimit.NONE, rl.update(s * 2, 144f, 60f, true, true), "capped stays NONE");
-        rl.reset();
-        assertEq(RefreshLimit.NONE, rl.update(0, 144f, 60f, false, false), "hidden initial NONE");
-        assertEq(RefreshLimit.NONE, rl.update(s * 2, 144f, 60f, false, false), "hidden stays NONE");
     }
 
     private static void testCameraSelectionPr2529() {
@@ -1252,48 +1137,108 @@ public final class UpstreamSyncTestSuite {
         assertTrue(PhoneDisplay.parse("1080x2706@3") == null, "parse rejects >22.5:9");
     }
 
-    private static void testAudioCatchUpPr4514() throws Exception {
-        for (int bits : new int[]{16, 32}) {
-            int frame = 2 * bits / 8, ms = 48 * frame;
-            byte[] buf = new byte[10 * ms];
-            AudioCatchUp join = new AudioCatchUp(48000, 2, bits, buf);
-            int limit = 120 * ms, keep = 40 * ms;
-            for (int delay : new int[]{201, 276, 350}) {
-                long written = 25 * 48;
-                join.onStart(delay, written);
-                written += 10 * 48;
-                int lag = (35 + delay) * ms;
-                assertEq(0L, join.joinBytes(lag, limit, keep, written), "slowStart initial hold");
-                long previous = 25 * 48;
-                for (int tick = 0; tick < 1000 && lag > 80 * ms; tick++) {
-                    long drop = join.joinBytes(lag, limit, keep, written);
-                    if (drop == 0) {
-                        written += 10 * 48;
-                        continue;
-                    }
-                    assertTrue(written - previous >= 40 * 48, "slowStart min interval 40ms");
-                    previous = written;
-                    java.io.DataInputStream in = new java.io.DataInputStream(
-                            new java.io.ByteArrayInputStream(new byte[4 * ms]));
-                    int n = join.readJoin(in, in.available(), drop);
-                    assertEq((long) (2 * ms), drop, "slowStart 2ms overlap");
-                    assertEq(drop, (long) n, "slowStart readJoin bytes");
-                    assertEq(0, in.available(), "slowStart drained overlap");
-                    written += n / frame;
-                    lag -= n;
-                }
-                assertTrue(lag <= 80 * ms, "slowStart drained backlog");
-                assertEq(0L, join.joinBytes(lag, limit, keep, written), "slowStart settled");
-                assertEq((long) (160 * ms), join.joinBytes(200 * ms, limit, keep, written), "normal stall drop");
-            }
-            join.onStart(250, 0);
-            assertEq(0L, join.joinBytes(50 * ms, limit, keep, 0), "no startup backlog");
-            assertEq((long) (160 * ms), join.joinBytes(200 * ms, limit, keep, 0), "normal stall after reset");
-            join.onStart(350, 0);
-            join.onStart(0, 0);
-            assertEq((long) (160 * ms), join.joinBytes(200 * ms, limit, keep, 0), "second burst clears delay");
-            join.onStart(1000, 0);
-            assertEq((long) (560 * ms), join.joinBytes(600 * ms, limit, keep, 0), "stall beyond bound");
+    private static byte[] bplistObj(int marker, byte[] body) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(marker);
+        out.write(body);
+        return out.toByteArray();
+    }
+
+    private static byte[] bplistExtInt(long value) {
+        return new byte[]{
+            0x13,
+            (byte) (value >>> 56), (byte) (value >>> 48), (byte) (value >>> 40), (byte) (value >>> 32),
+            (byte) (value >>> 24), (byte) (value >>> 16), (byte) (value >>> 8), (byte) value
+        };
+    }
+
+    private static byte[] buildBplist(List<byte[]> objects, int top) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write("bplist00".getBytes(StandardCharsets.US_ASCII));
+        int[] offsets = new int[objects.size()];
+        for (int i = 0; i < objects.size(); i++) {
+            offsets[i] = out.size();
+            out.write(objects.get(i));
+        }
+        int table = out.size();
+        for (int off : offsets) {
+            out.write((off >>> 8) & 0xff);
+            out.write(off & 0xff);
+        }
+        ByteBuffer trailer = ByteBuffer.allocate(32);
+        trailer.position(6);
+        trailer.put((byte) 2).put((byte) 1);
+        trailer.putLong(objects.size()).putLong(top).putLong(table);
+        out.write(trailer.array());
+        return out.toByteArray();
+    }
+
+    private static void testIpaPayloadPr4680() throws Exception {
+        Path home = Files.createTempDirectory("ipapayload-4680");
+        try {
+            // 1. Valid UTF-16BE bplist00 Info.plist passes.
+            Path ok = home.resolve("ok");
+            Path okApp = ok.resolve("Payload/Reader.app");
+            Files.createDirectories(okApp);
+            List<byte[]> okObjs = Arrays.asList(
+                new byte[]{(byte) 0xd2, 1, 2, 3, 4},
+                bplistObj(0x50 | 0x0f, new byte[]{0x10, 18, 'C', 'F', 'B', 'u', 'n', 'd', 'l', 'e', 'I', 'd', 'e', 'n', 't', 'i', 'f', 'i', 'e', 'r'}),
+                bplistObj(0x50 | 0x0f, new byte[]{0x10, 16, 'C', 'F', 'B', 'u', 'n', 'd', 'l', 'e', 'E', 'x', 'e', 'c', 'u', 't', 'a', 'b', 'l', 'e'}),
+                bplistObj(0x60 | 0x0f, new byte[]{0x10, 18, 0,'c',0,'o',0,'m',0,'.',0,'e',0,'x',0,'a',0,'m',0,'p',0,'l',0,'e',0,'.',0,'r',0,'e',0,'a',0,'d',0,'e',0,'r'}),
+                bplistObj(0x60 | 0x0f, new byte[]{0x10, 6, 0,'R',0,'e',0,'a',0,'d',0,'e',0,'r'})
+            );
+            // Fix CFBundleExecutable length byte (18 chars, not 16)
+            okObjs.set(2, bplistObj(0x50 | 0x0f, new byte[]{0x10, 18, 'C', 'F', 'B', 'u', 'n', 'd', 'l', 'e', 'E', 'x', 'e', 'c', 'u', 't', 'a', 'b', 'l', 'e'}));
+            Files.write(okApp.resolve("Info.plist"), buildBplist(okObjs, 0));
+            Files.writeString(okApp.resolve("Reader"), "Mach-O");
+            assertEq(null, IpaPayload.check(ok.toFile()), "#4680 valid UTF-16BE bplist00");
+
+            // 2. CFBundleExecutable containing NUL (in bplist00) is rejected.
+            Path nul = home.resolve("nul-exe");
+            Path nulApp = nul.resolve("Payload/Reader.app");
+            Files.createDirectories(nulApp);
+            List<byte[]> nulObjs = Arrays.asList(
+                new byte[]{(byte) 0xd2, 1, 2, 3, 4},
+                bplistObj(0x50 | 0x0f, new byte[]{0x10, 18, 'C', 'F', 'B', 'u', 'n', 'd', 'l', 'e', 'I', 'd', 'e', 'n', 't', 'i', 'f', 'i', 'e', 'r'}),
+                bplistObj(0x50 | 0x0f, new byte[]{0x10, 18, 'C', 'F', 'B', 'u', 'n', 'd', 'l', 'e', 'E', 'x', 'e', 'c', 'u', 't', 'a', 'b', 'l', 'e'}),
+                bplistObj(0x50 | 0x0f, new byte[]{0x10, 18, 'c', 'o', 'm', '.', 'e', 'x', 'a', 'm', 'p', 'l', 'e', '.', 'r', 'e', 'a', 'd', 'e', 'r'}),
+                bplistObj(0x5b, new byte[]{'R', 'e', 'a', 'd', 'e', 'r', 0, 'E', 'v', 'i', 'l'})
+            );
+            Files.write(nulApp.resolve("Info.plist"), buildBplist(nulObjs, 0));
+            Files.writeString(nulApp.resolve("Reader"), "Mach-O");
+            assertEq(IpaPayload.NO_NAMES, IpaPayload.check(nul.toFile()), "#4680 NUL executable rejected");
+
+            // 3. UTF-16BE length 0x4000_0000_0000_0001 overflow rejected.
+            Path ovf = home.resolve("ovf");
+            Path ovfApp = ovf.resolve("Payload/Reader.app");
+            Files.createDirectories(ovfApp);
+            byte[] badStr = new byte[10];
+            badStr[0] = 0x6f;
+            System.arraycopy(bplistExtInt(0x4000_0000_0000_0001L), 0, badStr, 1, 9);
+            Files.write(ovfApp.resolve("Info.plist"), buildBplist(Arrays.asList(
+                new byte[]{(byte) 0xd1, 1, 2},
+                bplistObj(0x51, new byte[]{'k'}),
+                badStr
+            ), 0));
+            Files.writeString(ovfApp.resolve("Reader"), "Mach-O");
+            assertEq(IpaPayload.BAD_INFO, IpaPayload.check(ovf.toFile()), "#4680 UTF-16BE length overflow rejected");
+
+            // 4. Dictionary refs spilling past offset table start rejected.
+            Path spill = home.resolve("spill");
+            Path spillApp = spill.resolve("Payload/Reader.app");
+            Files.createDirectories(spillApp);
+            Files.write(spillApp.resolve("Info.plist"), buildBplist(Arrays.asList(
+                new byte[]{(byte) 0xd2, 1, 1, 1, 1},
+                bplistObj(0x51, new byte[]{'a'})
+            ), 0));
+            // Corrupt dict count at offset 8 from 0xd2 (2) to 0xd5 (5) so refs spill into offset table.
+            byte[] rawSpill = Files.readAllBytes(spillApp.resolve("Info.plist"));
+            rawSpill[8] = (byte) 0xd5;
+            Files.write(spillApp.resolve("Info.plist"), rawSpill);
+            Files.writeString(spillApp.resolve("Reader"), "Mach-O");
+            assertEq(IpaPayload.BAD_INFO, IpaPayload.check(spill.toFile()), "#4680 dict ref spill rejected");
+        } finally {
+            deleteRec(home);
         }
     }
 

@@ -51,7 +51,6 @@ final class LegacyYuvCameraSource implements CameraFrameSource {
     private int copyRotation;
     private int pendingPreviewShots;
     private Float zoomRatio;
-    private boolean hasFlash;
     private boolean torchOn;
     private final TorchLink.CameraTorch torch = this::setCameraTorch;
 
@@ -135,7 +134,6 @@ final class LegacyYuvCameraSource implements CameraFrameSource {
                             return;
                         }
                         camera = device;
-                        hasFlash = !front && Boolean.TRUE.equals(info.get(CameraCharacteristics.FLASH_INFO_AVAILABLE));
                         cameraRotation = rotation;
                         copyRotation = softwareRotation;
                         startPreview(opened, sizes, info, lockedPreview, lockedStill);
@@ -297,7 +295,7 @@ final class LegacyYuvCameraSource implements CameraFrameSource {
                             + " still " + still.getWidth() + "x" + still.getHeight()
                             + " copy rotation " + copyRotation);
                     configured.setRepeatingRequest(preview, null, handler);
-                    TorchLink.cameraStreaming(camera.getId(), hasFlash, torch);
+                    TorchLink.cameraStreaming(camera.getId(), torch);
                 } catch (CameraAccessException | IllegalStateException e) {
                     releaseCameraOnly();
                     sink.onError(true);

@@ -66,9 +66,6 @@
     <string name="status_failed">容器运行时未能启动</string>
     <string name="status_failed_detail">日志位于 files/ikernel.log</string>
     <string name="status_failed_phantom">可能被 Android 的 32 子进程限制终止。请在开发者选项或用 ADB 解除限制。</string>
-    <string name="gpu_lost_restart">图形驱动异常，正在自动重启 iOS…</string>
-    <string name="gpu_lost">图形驱动再次异常</string>
-    <string name="gpu_lost_detail">退出 IpaBox 后重新打开以启动 iOS。日志已保存在 files/gpu-host.lost.log</string>
 
     <!-- 首次引导（SetupActivity）。 -->
     <string name="setup_step">第 %1$d 步，共 %2$d 步</string>
@@ -836,9 +833,6 @@
     <string name="settings_serial_restart_detail">新的序列号将在下次启动时生效。立即重启将会关闭当前运行中的 %1$s 会话。</string>
     <string name="settings_serial_restart_now">重启</string>
 
-    <string name="refresh_system_limit">Android 当前将 IpaBox 限制在 %1$d Hz。如需更流畅的画面，请在系统显示设置中提高刷新率。</string>
-    <string name="settings_trace_frames">帧时间追踪</string>
-    <string name="settings_trace_frames_detail">在 gpu-host.log 中记录每帧绘制与显示耗时（--trace-frames），下次启动生效。</string>
     <string name="settings_performance">性能浮层</string>
     <string name="settings_performance_detail">显示交付帧率、屏幕刷新率和 iOS 请求帧率</string>
 

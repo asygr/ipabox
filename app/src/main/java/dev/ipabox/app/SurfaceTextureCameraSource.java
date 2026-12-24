@@ -57,7 +57,6 @@ final class SurfaceTextureCameraSource implements CameraFrameSource {
     private int scaleMode;
     private int pendingShots;
     private boolean torchOn;
-    private boolean hasFlash;
     private final TorchLink.CameraTorch torch = this::setCameraTorch;
     private CameraCharacteristics activeCharacteristics;
     private boolean loggedFirstFrame;
@@ -144,7 +143,6 @@ final class SurfaceTextureCameraSource implements CameraFrameSource {
                 return;
             }
             CameraCharacteristics info = manager.getCameraCharacteristics(camId);
-            hasFlash = !front && Boolean.TRUE.equals(info.get(CameraCharacteristics.FLASH_INFO_AVAILABLE));
             activeCharacteristics = info;
             StreamConfigurationMap map = info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             Size[] sizes = map != null ? map.getOutputSizes(SurfaceTexture.class) : null;
@@ -244,7 +242,7 @@ final class SurfaceTextureCameraSource implements CameraFrameSource {
                                 + VirtualCameraConfig.UNIFIED_HEIGHT
                                 + " sensorOrientation=" + sensorOrientation);
                         configured.setRepeatingRequest(previewReq, null, handler);
-                        TorchLink.cameraStreaming(camera.getId(), hasFlash, torch);
+                        TorchLink.cameraStreaming(camera.getId(), torch);
                     } catch (CameraAccessException | IllegalStateException e) {
                         Log.w(TAG, "Repeating request failed", e);
                         releaseCameraOnly();

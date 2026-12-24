@@ -29,7 +29,6 @@ import java.util.List;
 final class Kernel {
     private static final String TAG = "IpaBox";
     private static final long HOST_EXIT_MS = 3000;
-    private static final long PANEL_GONE_MS = 3000;
     private static final long PHANTOM_SETTLE_MS = 300;
     static final String DEFAULT_SERIAL = "F2LXJ0NN0D27";
     private static final String DEFAULT_PAD_SERIAL = "F2LXJ0NN0J31";
@@ -44,10 +43,6 @@ final class Kernel {
     private static VideoDecoderLink video;
     private static volatile boolean bootedWithGpu;
     private static volatile boolean bootedInSafeMode;
-    private static boolean restartingForGpu;
-    private static boolean gpuGaveUp;
-    static volatile Runnable onGpuLost;
-    static volatile Runnable onGpuRestarted;
     private static volatile int generation;
     private static volatile int carPlayBluetoothBoot = -1;
     private static final Object exitLock = new Object();
@@ -184,9 +179,6 @@ final class Kernel {
     }
 
     private static synchronized State boot(Context c, boolean safe) {
-        final boolean restartedForGpu = restartingForGpu;
-        restartingForGpu = false;
-        gpuGaveUp = false;
         if (!hasFirmware(c)) return State.NO_FIRMWARE;
         ExitReport.finish();
         NetworkLink.start(c, home(c));
@@ -378,8 +370,6 @@ final class Kernel {
         video = VideoDecoderLink.forBoot(home, !decoders.isEmpty());
         if (video != null) cmd.addAll(beforeExtra, decoders);
         try {
-            File gpuLog = new File(home, "gpu-host.log");
-            long gpuLogStart = gpuLog.length();
             process = new ProcessBuilder(cmd)
                     .directory(home)
                     .redirectErrorStream(true)
@@ -397,11 +387,6 @@ final class Kernel {
             }
             ExitReport.watch(c, process);
             watchUnexpectedExit(c, process, generation);
-            // Only services on the GPU: the screen is drawn on the CPU and outlives the device.
-            if (bootedWithGpu && !gpu.contains("--gpu-only")) {
-                watchGpu(c.getApplicationContext(), process, new GpuLoss(gpuLog, gpuLogStart),
-                        generation, restartedForGpu);
-            }
             Log.i(TAG, "booted: " + ikernel);
             MediaBridge.start(c);
             TorchLink.poke();
@@ -622,102 +607,10 @@ final class Kernel {
         return args;
     }
 
-    /** Whether iOS is off because a restart did not help against the loss of the GPU. */
-    static synchronized boolean gpuGaveUp() {
-        return gpuGaveUp;
-    }
-
-    /** The panel that said so was left: the next one boots. */
-    static synchronized void gpuGaveUpSeen() {
-        gpuGaveUp = false;
-    }
-
-    private static void watchGpu(Context app, Process child, GpuLoss loss, int boot, boolean restarted) {
-        final long began = android.os.SystemClock.elapsedRealtime();
-        Thread t = new Thread(() -> {
-            while (boot == generation() && child.isAlive()) {
-                if (loss.seen()) {
-                    gpuLost(app, child, boot,
-                            GpuLoss.restarts(restarted, android.os.SystemClock.elapsedRealtime() - began));
-                    return;
-                }
-                android.os.SystemClock.sleep(2000);
-            }
-        }, "gpu-loss");
-        t.setDaemon(true);
-        t.start();
-    }
-
-    private static void powerOffForGpuRestart(Context c) {
-        AudioLink.stopLive();
-        BluetoothOutput.stopLive();
-        WifiLink.stop();
-        VolumeSync.stop();
-        AndroidFolder.stop();
-        TorchLink.turnOff();
-        ExitReport.suppress();
-        killAll();
-        process = null;
-        bootedWithGpu = false;
-        bootedInSafeMode = false;
-        clearBootMode(home(c));
-        SafeModeNotice.forget(c);
-        HomeReady.forget(c);
-        OrientationLockSync.forget(c);
-        ContainerBridge.clearAllPendingCommands(c);
-        ContainerBridge.clearLastLaunchResult(c);
-        ContainerBridge.clearForegroundState(c);
-        ContainerBridge.clearNowPlayingState(c);
-        MediaBridge.stop(c);
-    }
-
-    private static boolean awaitPanelGone(Context c) {
-        long deadline = android.os.SystemClock.uptimeMillis() + PANEL_GONE_MS;
-        while (panelAnswers(c)) {
-            if (android.os.SystemClock.uptimeMillis() >= deadline) return false;
-            android.os.SystemClock.sleep(50);
-        }
-        return true;
-    }
-
-    private static synchronized void gpuLost(Context app, Process child, int boot, boolean restart) {
-        if (process != child || boot != generation) return;
-        generation++;
-        Log.e(TAG, "the GPU's device was lost: " + (restart ? "restarting" : "not restarting again"));
-        powerOffForGpuRestart(app);
-        LogShare.keepTail(home(app), "gpu-host.log", "gpu-host.lost.log", 1 << 20);
-        if (restart && !awaitPanelGone(app)) {
-            Log.e(TAG, "the old iOS still answers");
-            restart = false;
-        }
-        if (!restart) {
-            ContainerKeepAliveService.stopRunningInstance();
-            gpuGaveUp = true;
-            Runnable lost = onGpuLost;
-            if (lost != null) lost.run();
-            return;
-        }
-        restartingForGpu = true;
-        final String msg = app.getString(R.string.gpu_lost_restart);
-        new android.os.Handler(android.os.Looper.getMainLooper()).post(
-                () -> android.widget.Toast.makeText(app, msg, android.widget.Toast.LENGTH_LONG).show());
-        State state = boot(app);
-        if (state != State.RUNNING) {
-            ContainerKeepAliveService.stopRunningInstance();
-            gpuGaveUp = true;
-            Runnable lost = onGpuLost;
-            if (lost != null) lost.run();
-            return;
-        }
-        Runnable restarted = onGpuRestarted;
-        if (restarted != null) restarted.run();
-    }
-
     static synchronized void shutdown() {
         AudioLink.stopLive();
         BluetoothOutput.stopLive();
         ContainerKeepAliveService.stopRunningInstance();
-        gpuGaveUp = false;
         WifiLink.stop();
         VolumeSync.stop();
         AndroidFolder.stop();
@@ -755,7 +648,6 @@ final class Kernel {
     static synchronized void switchDevice(Context c, ContainerDevice target) {
         if (target == null || target == ContainerDevice.current(c)) return;
         shutdown(c);
-        gpuGaveUp = false;
         ContainerActivity.finishAllTasks();
         ContainerDevice.select(c, target);
         generation++;

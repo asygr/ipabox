@@ -452,9 +452,6 @@ public class ContainerActivity extends Activity {
     private static final int REQUEST_PICK_VIRTUAL_VIDEO = 73;
 
     private PanelLink link;
-    private boolean gpuLostShown;
-    private Runnable gpuLostCallback;
-    private Runnable gpuRestartedCallback;
     private MicLink mic;
     private HapticLink haptics;
     private static CameraLink sharedCamera;
@@ -601,13 +598,8 @@ public class ContainerActivity extends Activity {
         syncDisplayRefreshRate(currentDisplay());
     }
 
-    private static volatile boolean refreshLimitToastShown;
-    private final RefreshLimit refreshLimit = new RefreshLimit();
-    private final Runnable refreshLimitCheck = this::checkRefreshLimit;
-
     private void syncDisplayRefreshRate(android.view.Display d) {
         if (d == null) return;
-        checkRefreshLimit();
         android.view.Display.Mode mode = d.getMode();
         float modeHz = mode != null ? mode.getRefreshRate() : 0f;
         float liveHz = d.getRefreshRate();
@@ -628,29 +620,6 @@ public class ContainerActivity extends Activity {
         lastRefreshLiveHz = liveHz;
         lastRefreshCapped = capped;
         DisplayLink.displayRefreshRate(displayId, modeHz, liveHz, capped);
-    }
-
-    /** Reports when Android holds the display mode below the asked rate for SUSTAIN_MS (#3529). */
-    private void checkRefreshLimit() {
-        if (panel == null) return;
-        panel.removeCallbacks(refreshLimitCheck);
-        boolean showing = resumed && !isInPictureInPictureMode() && panel.isPanelOn();
-        android.view.Display d = currentDisplay();
-        android.view.Display.Mode mode = d != null ? d.getMode() : null;
-        float modeHz = mode != null ? mode.getRefreshRate() : 0f;
-        int verdict = refreshLimit.update(android.os.SystemClock.elapsedRealtime(), panel.askedModeHz(),
-                modeHz, showing, isDisplayRateCapped());
-        if (verdict == RefreshLimit.FULL) {
-            GpuHost.saveSystemRefreshLimit(this, 0);
-        } else if (verdict > 0 && verdict != GpuHost.systemRefreshLimit(this)) {
-            GpuHost.saveSystemRefreshLimit(this, verdict);
-            if (!refreshLimitToastShown) {
-                refreshLimitToastShown = true;
-                android.widget.Toast.makeText(this, getString(R.string.refresh_system_limit, verdict),
-                        android.widget.Toast.LENGTH_LONG).show();
-            }
-        }
-        if (showing) panel.postDelayed(refreshLimitCheck, RefreshLimit.SUSTAIN_MS);
     }
     private Thread bootWatch;
     private PanelView panel;
@@ -756,16 +725,6 @@ public class ContainerActivity extends Activity {
         }
         BatteryLink.start(this);
         TorchLink.start(this);
-        gpuLostCallback = () -> runOnUiThread(() -> {
-            if (!isFinishing() && !isDestroyed()) showGpuLost();
-        });
-        Kernel.onGpuLost = gpuLostCallback;
-        gpuRestartedCallback = () -> runOnUiThread(() -> {
-            if (activeSession == this && activityStarted && !isFinishing() && !isDestroyed()) {
-                reconnectAfterGpuRestart();
-            }
-        });
-        Kernel.onGpuRestarted = gpuRestartedCallback;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (Build.VERSION.SDK_INT >= 28) configureDisplayCutout();
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
@@ -1402,8 +1361,6 @@ public class ContainerActivity extends Activity {
     @Override
     protected void onPause() {
         fpsHandler.removeCallbacks(sampleDiag);
-        refreshLimit.reset();
-        if (panel != null) panel.removeCallbacks(refreshLimitCheck);
         if (mic != null) mic.focus(false);
         resumed = false;
         syncPerformanceOverlay(false);
@@ -1585,12 +1542,6 @@ public class ContainerActivity extends Activity {
         deferredPeripheralsTask = () -> ensurePeripheralsStarted(myGen);
         new Thread(() -> {
             if (sessionGen != myGen || !activityStarted) return;
-            if (Kernel.gpuGaveUp()) {
-                runOnUiThread(() -> {
-                    if (sessionGen == myGen && !isFinishing() && !isDestroyed()) showGpuLost();
-                });
-                return;
-            }
             boolean first = Setup.firstBoot(app);
             BootStats previous = Kernel.stats;
             Kernel.State state = Kernel.boot(app);
@@ -1773,45 +1724,6 @@ public class ContainerActivity extends Activity {
         }
     }
 
-    private void showGpuLost() {
-        gpuLostShown = true;
-        if (panel != null) panel.setAppRevealAllowed(true);
-        hideLaunchOverlayImmediate();
-        if (panel != null) {
-            panel.setStatus(getString(R.string.gpu_lost), getString(R.string.gpu_lost_detail));
-        }
-    }
-
-    private void reconnectAfterGpuRestart() {
-        final int myGen = sessionGen;
-        final android.content.Context app = getApplicationContext();
-        final PanelLink oldLink = link;
-        if (oldLink != null) oldLink.stop();
-        if (homeReady != null) homeReady.stop();
-        if (panel == null) return;
-        final PanelLink newLink = new PanelLink(panel, this);
-        link = newLink;
-        pendingPeripheralLink = newLink;
-        panel.setLink(newLink);
-        panel.observe(newLink, Kernel.stats, true);
-        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-        newLink.ringer(am == null || am.getRingerMode() == AudioManager.RINGER_MODE_NORMAL);
-        if (Kernel.isRunning(app)) {
-            newLink.start(PanelLink.socketPath(app));
-            int boot = Kernel.generation();
-            java.io.File soundPath = AudioLink.socketPath(app);
-            AudioLink.setBackgroundMode(false);
-            AudioLink.obtain(app, soundPath, boot).start(soundPath);
-            kernelReadyForLaunch = true;
-            if (homeReady != null) {
-                synchronized (homeReady) {
-                    if (!newLink.stopped()) homeReady.start();
-                }
-            }
-            watchBoot(app, myGen);
-        }
-    }
-
     private void watchBoot(android.content.Context app, int myGen) {
         if (bootWatch != null && bootWatch.isAlive()) return;
         final int boot = Kernel.generation();
@@ -1928,10 +1840,6 @@ public class ContainerActivity extends Activity {
 
     @Override
     protected void onStop() {
-        if (gpuLostShown && !isChangingConfigurations()) {
-            gpuLostShown = false;
-            Kernel.gpuGaveUpSeen();
-        }
         bluetooth.stop();
         if (activeSession == this) {
             detachSession();
@@ -2113,8 +2021,6 @@ public class ContainerActivity extends Activity {
                 sharedCamera = null;
             }
         }
-        if (Kernel.onGpuLost == gpuLostCallback) Kernel.onGpuLost = null;
-        if (Kernel.onGpuRestarted == gpuRestartedCallback) Kernel.onGpuRestarted = null;
         if (shouldCheckRemoved) {
             onRecentsTaskRemoved(getApplicationContext(), destroyedBundle, "activity_destroy");
         }
