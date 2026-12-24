@@ -370,10 +370,15 @@ final class Kernel {
         video = VideoDecoderLink.forBoot(home, !decoders.isEmpty());
         if (video != null) cmd.addAll(beforeExtra, decoders);
         try {
+            File kernelLog = new File(home, "ikernel.log");
+            if (kernelLog.length() > 0) {
+                LogShare.keepTail(home, "ikernel.log", "ikernel.log.prev", 2 << 20);
+            }
+            Pin.wrap(cmd);  // S20: keep ikernel and its guests off the M5 cores (#1961)
             process = new ProcessBuilder(cmd)
                     .directory(home)
                     .redirectErrorStream(true)
-                    .redirectOutput(new File(home, "ikernel.log"))
+                    .redirectOutput(kernelLog)
                     .start();
             if (enableIap) carPlayBluetoothBoot = generation;
             synchronized (boot) {

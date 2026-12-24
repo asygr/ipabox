@@ -188,6 +188,7 @@
       <select id="logSource">
         <option value="ikernel">ikernel.log (系统/容器)</option>
         <option value="gpu">gpu-host.log (GPU 渲染)</option>
+        <option value="daemon">ipabox-daemon (.daemon.log)</option>
         <option value="crash">最新 CrashReporter</option>
       </select>
       <button class="primary" id="followBtn">实时跟踪</button>
@@ -225,6 +226,14 @@
   const followBtn = document.getElementById('followBtn');
   const cliSnippet = document.getElementById('cliSnippet');
 
+  const urlParams = new URLSearchParams(location.search);
+  const queryToken = urlParams.get('token');
+  if (queryToken && queryToken.trim()) {
+    localStorage.setItem('ipabox_dev_token', queryToken.trim());
+    urlParams.delete('token');
+    const cleanSearch = urlParams.toString();
+    history.replaceState(null, '', location.pathname + (cleanSearch ? '?' + cleanSearch : '') + location.hash);
+  }
   tokenInput.value = localStorage.getItem('ipabox_dev_token') || '';
   let logAbort = null;
 
@@ -354,7 +363,7 @@
     const t = tokenInput.value.trim();
     if (t) xhr.setRequestHeader('Authorization', 'Bearer ' + t);
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-    xhr.setRequestHeader('X-Filename', file.name);
+    xhr.setRequestHeader('X-Filename', encodeURIComponent(file.name));
 
     xhr.upload.onprogress = (ev) => {
       if (ev.lengthComputable) {

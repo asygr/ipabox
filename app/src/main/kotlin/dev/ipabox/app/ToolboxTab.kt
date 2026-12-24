@@ -161,13 +161,22 @@ internal fun ToolboxTab(
     }
 
     DisposableEffect(lifecycleOwner) {
+        val devListener = Runnable {
+            devRunning = DevBridgeService.isRunning()
+            devEnabled = ContainerSettings.isDevBridgeEnabled(appContext) || devRunning
+            devEndpoint = DevBridgeService.bindSummary(appContext)
+        }
+        DevBridgeService.addListener(devListener)
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 scope.launch { refreshToolboxState() }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            DevBridgeService.removeListener(devListener)
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()

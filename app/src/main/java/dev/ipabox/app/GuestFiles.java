@@ -157,8 +157,8 @@ final class GuestFiles {
                 || !inventory.isFile()) {
             return null;
         }
-        ProcessBuilder camera = new ProcessBuilder(fwprep.getPath(), "camera", root.getPath(),
-                provider.getPath(), inventory.getPath());
+        ProcessBuilder camera = new ProcessBuilder(Pin.wrap(fwprep.getPath(), "camera", root.getPath(),
+                provider.getPath(), inventory.getPath()));
         if (microphone) camera.command().add("-microphone");
         return camera;
     }
@@ -305,6 +305,7 @@ final class GuestFiles {
                 Arrays.asList(fwprep.getPath(), "registry", "-root", root.getPath()));
         if (tree.exists()) cmd.add(tree.getPath());
         try {
+            Pin.wrap(cmd);
             Process p = new ProcessBuilder(cmd)
                     .redirectErrorStream(true)
                     .redirectOutput(new File(root.getParentFile(), "fwprep-registry.log"))
@@ -344,6 +345,7 @@ final class GuestFiles {
                 cmd.add(islandFillArg(ContainerDevice.current(c).isPhone(), ContainerSettings.getCutoutStyle(c)));
             }
             if (packages) cmd.add("-packages");
+            Pin.wrap(cmd);
             Process p = new ProcessBuilder(cmd)
                     .redirectErrorStream(true)
                     .redirectOutput(new File(root.getParentFile(), "fwprep-job.log"))
@@ -371,7 +373,7 @@ final class GuestFiles {
         boolean islandFill = false;
         boolean carPlay = false;
         try {
-            Process p = new ProcessBuilder(fwprep.getPath(), "job", "-h")
+            Process p = new ProcessBuilder(Pin.wrap(fwprep.getPath(), "job", "-h"))
                     .redirectErrorStream(true)
                     .start();
             byte[] out = readAll(p.getInputStream());

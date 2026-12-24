@@ -85,6 +85,9 @@ final class GpuHost {
             File bundleDst = new File(home, "root/System/Library/Extensions/reims-graphics.bundle");
             installBundle(c, bundleDst);
             invalidateStaleCache(c, dir, host, bundleDst);
+            if (log.length() > 0) {
+                LogShare.keepTail(home, "gpu-host.log", "gpu-host.log.prev", 2 << 20);
+            }
             log.delete();
             boolean timedOut = false;
             for (Attempt a : attempts(c, home)) {

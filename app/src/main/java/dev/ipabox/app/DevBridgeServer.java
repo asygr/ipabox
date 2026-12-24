@@ -3,8 +3,12 @@
 package dev.ipabox.app;
 
 import android.content.Context;
-import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.util.Log;
 
 import java.io.BufferedOutputStream;
@@ -63,15 +67,17 @@ final class DevBridgeServer {
 
     synchronized void start() throws IOException {
         if (running) return;
-        InetAddress bindAddr = InetAddress.getByName(allowLan ? "0.0.0.0" : "127.0.0.1");
         ServerSocket ss = new ServerSocket();
         ss.setReuseAddress(true);
-        ss.bind(new java.net.InetSocketAddress(bindAddr, port), 16);
+        java.net.InetSocketAddress bindEp = allowLan
+                ? new java.net.InetSocketAddress(port)
+                : new java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), port);
+        ss.bind(bindEp, 16);
         serverSocket = ss;
         running = true;
         acceptThread = new Thread(this::acceptLoop, "ipabox-dev-accept");
         acceptThread.start();
-        Log.i(TAG, "DevBridge listening on " + bindAddr.getHostAddress() + ":" + port);
+        Log.i(TAG, "DevBridge listening on " + ss.getLocalSocketAddress() + " (allowLan=" + allowLan + ")");
     }
 
     synchronized void stop() {
@@ -85,22 +91,138 @@ final class DevBridgeServer {
         pool.shutdownNow();
     }
 
+    static final class IfaceAddr {
+        final String iface;
+        final String ip;
+
+        IfaceAddr(String iface, String ip) {
+            this.iface = iface != null ? iface : "";
+            this.ip = ip != null ? ip : "";
+        }
+    }
+
+    private static final String[] IGNORED_IFACE_PREFIXES = {
+        "tun", "tap", "ppp", "wg", "utun", "rmnet", "r_rmnet", "ccmni",
+        "v4-rmnet", "clat", "pdp", "dummy", "sit", "ip6tnl", "epdg", "iwlan",
+    };
+
+    private static final String[] PREFERRED_IFACE_PREFIXES = {
+        "wlan", "ap", "swlan", "softap", "eth", "en",
+    };
+
+    private static boolean hasPrefix(String name, String[] prefixes) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        for (String p : prefixes) {
+            if (lower.startsWith(p)) return true;
+        }
+        return false;
+    }
+
+    private static int ipScopeRank(String ip) {
+        if (ip.startsWith("192.168.")) return 4;
+        if (ip.startsWith("172.")) {
+            int dot = ip.indexOf('.', 4);
+            if (dot > 4) {
+                try {
+                    int second = Integer.parseInt(ip.substring(4, dot));
+                    if (second >= 16 && second <= 31) return 3;
+                } catch (NumberFormatException ignored) { }
+            }
+        }
+        if (ip.startsWith("10.")) return 2;
+        return 1;
+    }
+
+    private static boolean isUsableLanIpv4(String ip) {
+        if (ip == null || ip.isEmpty()) return false;
+        if (ip.equals("0.0.0.0") || ip.startsWith("127.") || ip.startsWith("169.254.")) return false;
+        String[] parts = ip.split("\\.");
+        if (parts.length != 4) return false;
+        for (String part : parts) {
+            if (part.isEmpty()) return false;
+            try {
+                int v = Integer.parseInt(part);
+                if (v < 0 || v > 255) return false;
+            } catch (NumberFormatException e) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static String selectLanIpv4(List<IfaceAddr> candidates) {
+        String best = null;
+        int bestScore = -1;
+        for (IfaceAddr c : candidates) {
+            if (c == null || !isUsableLanIpv4(c.ip)) continue;
+            if (hasPrefix(c.iface, IGNORED_IFACE_PREFIXES)) continue;
+            int ifaceRank = hasPrefix(c.iface, PREFERRED_IFACE_PREFIXES) ? 10 : 0;
+            int score = ifaceRank + ipScopeRank(c.ip);
+            if (score > bestScore) {
+                bestScore = score;
+                best = c.ip;
+            }
+        }
+        return best;
+    }
+
+    static String findLanIpv4(Context c) {
+        if (c != null) {
+            try {
+                ConnectivityManager cm = c.getSystemService(ConnectivityManager.class);
+                if (cm != null) {
+                    List<IfaceAddr> wifi = new ArrayList<>();
+                    List<IfaceAddr> ethernet = new ArrayList<>();
+                    for (Network net : cm.getAllNetworks()) {
+                        NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+                        if (caps == null) continue;
+                        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                                || caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                            continue;
+                        }
+                        boolean isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+                        boolean isEth = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
+                        if (!isWifi && !isEth) continue;
+                        LinkProperties lp = cm.getLinkProperties(net);
+                        if (lp == null) continue;
+                        String iface = lp.getInterfaceName();
+                        for (LinkAddress la : lp.getLinkAddresses()) {
+                            InetAddress addr = la.getAddress();
+                            if (addr instanceof Inet4Address && !addr.isLoopbackAddress() && !addr.isLinkLocalAddress()) {
+                                IfaceAddr item = new IfaceAddr(iface, addr.getHostAddress());
+                                if (isWifi) wifi.add(item);
+                                else ethernet.add(item);
+                            }
+                        }
+                    }
+                    String picked = selectLanIpv4(wifi);
+                    if (picked != null) return picked;
+                    picked = selectLanIpv4(ethernet);
+                    if (picked != null) return picked;
+                }
+            } catch (RuntimeException ignored) { }
+        }
+        return findLanIpv4();
+    }
+
     static String findLanIpv4() {
+        List<IfaceAddr> candidates = new ArrayList<>();
         try {
             Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
             while (ifaces != null && ifaces.hasMoreElements()) {
                 NetworkInterface ni = ifaces.nextElement();
                 if (!ni.isUp() || ni.isLoopback() || ni.isVirtual()) continue;
+                String name = ni.getName();
                 Enumeration<InetAddress> addrs = ni.getInetAddresses();
                 while (addrs.hasMoreElements()) {
                     InetAddress addr = addrs.nextElement();
                     if (addr instanceof Inet4Address && !addr.isLoopbackAddress() && !addr.isLinkLocalAddress()) {
-                        return addr.getHostAddress();
+                        candidates.add(new IfaceAddr(name, addr.getHostAddress()));
                     }
                 }
             }
         } catch (SocketException ignored) { }
-        return null;
+        return selectLanIpv4(candidates);
     }
 
     private void acceptLoop() {
@@ -131,7 +253,7 @@ final class DevBridgeServer {
             String headerBlock = readHeaders(in);
             if (headerBlock == null) return;
 
-            String[] lines = headerBlock.split("\r\n");
+            String[] lines = headerBlock.split("\r?\n");
             if (lines.length == 0) {
                 writeJson(out, 400, "Bad Request", "{\"ok\":false,\"error\":\"Empty request\"}");
                 return;
@@ -171,6 +293,16 @@ final class DevBridgeServer {
                 return;
             }
 
+            if ("OPTIONS".equals(method)) {
+                String hdr = "HTTP/1.1 204 No Content\r\n"
+                        + "Allow: GET, POST, OPTIONS\r\n"
+                        + "Cache-Control: no-store\r\n"
+                        + "Connection: close\r\n\r\n";
+                out.write(hdr.getBytes(StandardCharsets.US_ASCII));
+                out.flush();
+                return;
+            }
+
             String origin = headers.get("origin");
             if (origin != null && !isAllowedOrigin(origin, headers.get("host"), port)) {
                 writeJson(out, 403, "Forbidden",
@@ -178,7 +310,7 @@ final class DevBridgeServer {
                 return;
             }
 
-            String supplied = extractToken(headers);
+            String supplied = extractToken(headers, method, query);
             boolean tokenRequired = allowLan || !isLoopback;
             if ((tokenRequired && !constantTimeEquals(token, supplied))
                     || (!tokenRequired && supplied != null && !supplied.isEmpty() && !constantTimeEquals(token, supplied))) {
@@ -214,7 +346,7 @@ final class DevBridgeServer {
             return;
         }
         if ("POST".equals(method) && "/v1/container/stop".equals(path)) {
-            Kernel.shutdown();
+            Kernel.shutdown(app);
             writeJson(out, 200, "OK", "{\"ok\":true}");
             return;
         }
@@ -283,7 +415,7 @@ final class DevBridgeServer {
 
     private void handleStatus(OutputStream out) throws IOException {
         boolean setupNeeded = Setup.needed(app);
-        boolean containerRunning = !setupNeeded && Kernel.isRunning();
+        boolean containerRunning = !setupNeeded && Kernel.isRunning(app);
         boolean gpu = ContainerSettings.isGpuEnabled(app);
         boolean hasDaemon = ContainerBridge.hasDirectLaunchDaemon(app);
         List<AppRegistry.AppInfo> apps = setupNeeded
@@ -337,8 +469,16 @@ final class DevBridgeServer {
             return;
         }
 
-        String filename = headers.get("x-filename");
-        if (filename == null || filename.isEmpty()) filename = "dev-upload.ipa";
+        String rawFilename = headers.get("x-filename");
+        String filename = "dev-upload.ipa";
+        if (rawFilename != null && !rawFilename.isEmpty()) {
+            try {
+                filename = URLDecoder.decode(rawFilename, "UTF-8");
+            } catch (IllegalArgumentException | IOException e) {
+                filename = rawFilename;
+            }
+            if (filename.isEmpty()) filename = "dev-upload.ipa";
+        }
         File tmpFile = new File(app.getCacheDir(), "dev-upload-" + System.currentTimeMillis() + ".ipa");
         try {
             try (OutputStream fos = new FileOutputStream(tmpFile)) {
@@ -363,7 +503,7 @@ final class DevBridgeServer {
                 return;
             }
 
-            if (!Kernel.isRunning()) {
+            if (!Kernel.isRunning(app)) {
                 Kernel.boot(app);
             }
 
@@ -518,10 +658,17 @@ final class DevBridgeServer {
     }
 
     private void launchAppUiAndDaemon(String bundleId, String appName) {
-        if (!Kernel.isRunning()) {
+        if (!Kernel.isRunning(app)) {
             Kernel.boot(app);
         }
-        app.startActivity(ContainerActivity.launchIntent(app, bundleId, appName));
+        if (ContainerBridge.hasDirectLaunchDaemon(app)) {
+            ContainerBridge.requestLaunch(app, bundleId);
+        }
+        try {
+            app.startActivity(ContainerActivity.launchIntent(app, bundleId, appName));
+        } catch (RuntimeException e) {
+            Log.w(TAG, "background startActivity blocked for " + bundleId + ": " + e.getMessage());
+        }
     }
 
     private String versionName() {
@@ -605,12 +752,16 @@ final class DevBridgeServer {
         }
     }
 
-    private static String extractToken(Map<String, String> headers) {
+    private static String extractToken(Map<String, String> headers, String method, Map<String, String> query) {
         String direct = headers.get("x-ipabox-token");
         if (direct != null && !direct.isEmpty()) return direct.trim();
         String auth = headers.get("authorization");
         if (auth != null && auth.regionMatches(true, 0, "Bearer ", 0, 7)) {
             return auth.substring(7).trim();
+        }
+        if ("GET".equals(method) && query != null) {
+            String qTok = query.get("token");
+            if (qTok != null && !qTok.isEmpty()) return qTok.trim();
         }
         return null;
     }

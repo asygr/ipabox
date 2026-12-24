@@ -344,6 +344,7 @@ internal fun SettingsScreen(
     var devToken by remember { mutableStateOf(ContainerSettings.getDevBridgeToken(context)) }
     var devEndpoint by remember { mutableStateOf(DevBridgeService.bindSummary(context)) }
     var devRunning by remember { mutableStateOf(DevBridgeService.isRunning()) }
+    var devError by remember { mutableStateOf(DevBridgeService.lastError()) }
     var checkingUpdate by remember { mutableStateOf(false) }
     var updateDetail by remember { mutableStateOf<String?>(null) }
     var updateError by remember { mutableStateOf<String?>(null) }
@@ -444,6 +445,7 @@ internal fun SettingsScreen(
                 devBridgeEnabled = ContainerSettings.isDevBridgeEnabled(context) || DevBridgeService.isRunning()
                 devRunning = DevBridgeService.isRunning()
                 devEndpoint = DevBridgeService.bindSummary(context)
+                devError = DevBridgeService.lastError()
                 micEnabled = MicLink.enabled(context)
                 cameraMode = VirtualCameraConfig.getMode(appContext)
                 virtualImageName = VirtualCameraConfig.getImageName(appContext)
@@ -472,6 +474,26 @@ internal fun SettingsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    DisposableEffect(context) {
+        val listener = Runnable {
+            devRunning = DevBridgeService.isRunning()
+            devBridgeEnabled = ContainerSettings.isDevBridgeEnabled(context) || devRunning
+            devEndpoint = DevBridgeService.bindSummary(context)
+            devError = DevBridgeService.lastError()
+        }
+        DevBridgeService.addListener(listener)
+        onDispose { DevBridgeService.removeListener(listener) }
+    }
+
+    LaunchedEffect(Unit) {
+        if (ContainerSettings.isDevBridgeEnabled(context) && !DevBridgeService.isRunning()) {
+            DevBridgeService.start(context)
+        }
+        devRunning = DevBridgeService.isRunning()
+        devEndpoint = DevBridgeService.bindSummary(context)
+        devError = DevBridgeService.lastError()
+    }
+
     LaunchedEffect(Unit) {
         storageStats = withContext(Dispatchers.IO) {
             AppRegistry.computeStorageStats(appContext)
@@ -484,12 +506,6 @@ internal fun SettingsScreen(
             val tweaks = TweakManager.listTweaks(appContext)
             tweaks.count { it.enabled } to tweaks.size
         }
-        if (ContainerSettings.isDevBridgeEnabled(context) && !DevBridgeService.isRunning()) {
-            DevBridgeService.start(context)
-            delay(250)
-        }
-        devRunning = DevBridgeService.isRunning()
-        devEndpoint = DevBridgeService.bindSummary(context)
     }
 
     LaunchedEffect(activeDevice) {
@@ -515,6 +531,7 @@ internal fun SettingsScreen(
             immersiveDisplay = ContainerSettings.isImmersiveDisplayEnabled(appContext)
             devRunning = DevBridgeService.isRunning()
             devEndpoint = DevBridgeService.bindSummary(context)
+            devError = DevBridgeService.lastError()
         }
     }
 
@@ -1850,18 +1867,15 @@ internal fun SettingsScreen(
                                     devBridgeEnabled = on
                                     ContainerSettings.setDevBridgeEnabled(context, on)
                                     if (on) {
+                                        devError = null
                                         if (Build.VERSION.SDK_INT >= 33 &&
                                             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
                                         ) {
                                             notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                         }
                                         DevBridgeService.start(context)
-                                        scope.launch {
-                                            delay(250)
-                                            devRunning = DevBridgeService.isRunning()
-                                            devEndpoint = DevBridgeService.bindSummary(context)
-                                        }
                                     } else {
+                                        devError = null
                                         DevBridgeService.stop(context)
                                         devRunning = false
                                         devEndpoint = DevBridgeService.bindSummary(context)
@@ -1877,25 +1891,32 @@ internal fun SettingsScreen(
                                     devLanAllowed = allowed
                                     ContainerSettings.setDevBridgeLanAllowed(context, allowed)
                                     DevBridgeService.restartIfRunning(context)
-                                    scope.launch {
-                                        delay(250)
-                                        devRunning = DevBridgeService.isRunning()
-                                        devEndpoint = DevBridgeService.bindSummary(context)
-                                    }
+                                    devEndpoint = DevBridgeService.bindSummary(context)
+                                    devRunning = DevBridgeService.isRunning()
                                 },
                             )
                         }
 
+                        if (devError != null) {
+                            Text(
+                                text = stringResource(R.string.settings_dev_start_failed, devError ?: ""),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = IpaBoxThemeTokens.status.error,
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                            )
+                        }
+
                         if (devBridgeEnabled || devRunning) {
-                            val hostOnly = devEndpoint.substringBefore(':')
                             val port = ContainerSettings.DEV_BRIDGE_PORT
+                            val noLanIp = devLanAllowed && devEndpoint.startsWith("0.0.0.0:")
+                            val hostOnly = devEndpoint.substringBefore(':')
                             val consoleUrl = if (devLanAllowed) "http://$devEndpoint" else "http://127.0.0.1:$port"
-                            val cmdSnippet = if (devLanAllowed) {
+                            val cmdSnippet = if (devLanAllowed && !noLanIp) {
                                 "curl -fsSL $consoleUrl/tools/ipabox-dev -o ~/.local/bin/ipabox-dev && chmod +x ~/.local/bin/ipabox-dev\n" +
                                     "ipabox-dev --host $hostOnly --token $devToken build-run --project App.xcodeproj --scheme App"
                             } else {
                                 "adb forward tcp:$port tcp:$port\n" +
-                                    "curl -fsSL $consoleUrl/tools/ipabox-dev -o ~/.local/bin/ipabox-dev && chmod +x ~/.local/bin/ipabox-dev\n" +
+                                    "curl -fsSL http://127.0.0.1:$port/tools/ipabox-dev -o ~/.local/bin/ipabox-dev && chmod +x ~/.local/bin/ipabox-dev\n" +
                                     "ipabox-dev build-run --project App.xcodeproj --scheme App"
                             }
                             Card(
@@ -1912,12 +1933,16 @@ internal fun SettingsScreen(
                                             if (devRunning) devEndpoint else stringResource(R.string.gpu_checking),
                                         ),
                                         style = MaterialTheme.typography.labelLarge,
-                                        color = IpaBoxThemeTokens.status.ok,
+                                        color = if (noLanIp) IpaBoxThemeTokens.status.warning else IpaBoxThemeTokens.status.ok,
                                     )
                                     Text(
-                                        text = stringResource(R.string.settings_dev_console_url, consoleUrl),
+                                        text = when {
+                                            noLanIp -> stringResource(R.string.settings_dev_no_lan_ip)
+                                            devLanAllowed -> stringResource(R.string.settings_dev_console_url, consoleUrl)
+                                            else -> stringResource(R.string.settings_dev_usb_hint, port)
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = if (noLanIp) IpaBoxThemeTokens.status.warning else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -1959,6 +1984,20 @@ internal fun SettingsScreen(
                                             Toast.makeText(context, R.string.settings_dev_token_regenerated, Toast.LENGTH_SHORT).show()
                                         }) {
                                             Text(stringResource(R.string.settings_dev_regen_token))
+                                        }
+                                        OutlinedButton(onClick = {
+                                            if (devRunning) DevBridgeService.restartIfRunning(context)
+                                            else if (devBridgeEnabled) DevBridgeService.start(context)
+                                            val ip = DevBridgeService.lanIp(context)
+                                            devEndpoint = if (devLanAllowed) {
+                                                "${ip ?: "0.0.0.0"}:$port"
+                                            } else {
+                                                "127.0.0.1:$port"
+                                            }
+                                            devRunning = DevBridgeService.isRunning()
+                                            devError = DevBridgeService.lastError()
+                                        }) {
+                                            Text(stringResource(R.string.settings_dev_refresh_addr))
                                         }
                                     }
                                 }

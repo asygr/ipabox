@@ -74,6 +74,7 @@ final class Locales {
         }
         accessibility(c, cmd);
         try {
+            Pin.wrap(cmd);
             Process p = new ProcessBuilder(cmd)
                     .redirectErrorStream(true)
                     .redirectOutput(new File(root.getParentFile(), "fwprep-locale.log"))
@@ -105,7 +106,7 @@ final class Locales {
         if (key.equals(cachedLocaleFwprepKey)) return cachedLocaleSupportsRT;
         boolean supported = false;
         try {
-            Process p = new ProcessBuilder(fwprep.getPath(), "locale", "-h")
+            Process p = new ProcessBuilder(Pin.wrap(fwprep.getPath(), "locale", "-h"))
                     .redirectErrorStream(true)
                     .start();
             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
@@ -149,6 +150,7 @@ final class Locales {
         cmd.add("-reducetransparency");
         cmd.add(want);
         try {
+            Pin.wrap(cmd);
             Process p = new ProcessBuilder(cmd)
                     .redirectErrorStream(true)
                     .redirectOutput(ProcessBuilder.Redirect.appendTo(new File(root.getParentFile(), "fwprep-locale.log")))

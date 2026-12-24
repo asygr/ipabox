@@ -40,6 +40,7 @@ public final class UpstreamSyncTestSuite {
         testUpstreamC7d081bfSync();
         testUpstreamBa0340b2Sync();
         testIpaPayloadPr4680();
+        testDevBridgeLanIpSelection();
         testSetupInitialStepPhantomRouting();
         System.out.println("PASS: UpstreamSyncTestSuite (f9e0bf30 + PR #4001 verified)");
     }
@@ -1240,6 +1241,30 @@ public final class UpstreamSyncTestSuite {
         } finally {
             deleteRec(home);
         }
+    }
+
+    private static void testDevBridgeLanIpSelection() {
+        assertEq("192.168.31.42", DevBridgeServer.selectLanIpv4(Arrays.asList(
+                new DevBridgeServer.IfaceAddr("rmnet_data0", "10.88.1.2"),
+                new DevBridgeServer.IfaceAddr("tun0", "198.18.0.1"),
+                new DevBridgeServer.IfaceAddr("wlan0", "192.168.31.42")
+        )), "prefers wlan0 over cellular and VPN");
+
+        assertEq(null, DevBridgeServer.selectLanIpv4(Arrays.asList(
+                new DevBridgeServer.IfaceAddr("rmnet_data0", "10.88.1.2"),
+                new DevBridgeServer.IfaceAddr("ccmni0", "10.10.10.2"),
+                new DevBridgeServer.IfaceAddr("tun0", "198.18.0.1"),
+                new DevBridgeServer.IfaceAddr("lo", "127.0.0.1")
+        )), "returns null when only cellular, VPN, or loopback exist");
+
+        assertEq("192.168.43.1", DevBridgeServer.selectLanIpv4(Arrays.asList(
+                new DevBridgeServer.IfaceAddr("rmnet_data1", "10.20.30.40"),
+                new DevBridgeServer.IfaceAddr("ap0", "192.168.43.1")
+        )), "selects hotspot ap0 over cellular");
+
+        assertEq("192.168.1.10", DevBridgeServer.selectLanIpv4(Collections.singletonList(
+                new DevBridgeServer.IfaceAddr("eth0", "192.168.1.10")
+        )), "selects eth0 LAN address");
     }
 
     private static void testSetupInitialStepPhantomRouting() {

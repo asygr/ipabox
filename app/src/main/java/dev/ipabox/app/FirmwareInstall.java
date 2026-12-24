@@ -104,6 +104,7 @@ final class FirmwareInstall {
                 b.command().add("-local-ipsw-socket");
                 b.command().add(socketPath.getAbsolutePath());
             }
+            Pin.wrap(b.command());
             process = b.start();
             if (stopped) process.destroyForcibly();
             if (fd != null && !stopped) sendFirmwareFd(socketPath, fd);

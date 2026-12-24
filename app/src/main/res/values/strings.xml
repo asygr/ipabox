@@ -286,6 +286,9 @@
     <string name="settings_dev_lan_detail">Off = USB adb forward only (recommended). On = bind LAN with token</string>
     <string name="settings_dev_endpoint">Listening on %1$s</string>
     <string name="settings_dev_console_url">Web Console: %1$s (open in browser for drag-and-drop IPA install, no repo needed)</string>
+    <string name="settings_dev_no_lan_ip">No Wi-Fi LAN IP detected. Connect phone and PC to the same Wi-Fi (or hotspot), or turn off LAN mode and use USB adb forward.</string>
+    <string name="settings_dev_usb_hint">USB mode requires running adb forward tcp:%1$d tcp:%1$d on your PC before opening http://127.0.0.1:%1$d</string>
+    <string name="settings_dev_refresh_addr">Refresh IP</string>
     <string name="settings_dev_token_label">Pairing token: %1$s</string>
     <string name="settings_dev_copy">Copy command</string>
     <string name="settings_dev_copy_token">Copy token</string>

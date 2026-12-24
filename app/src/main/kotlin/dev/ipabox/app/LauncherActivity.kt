@@ -257,6 +257,9 @@ class LauncherActivity : ComponentActivity() {
         if (Kernel.trash(this).exists()) {
             Thread({ Kernel.finishDeleting(applicationContext) }, "finish-deleting").start()
         }
+        if (ContainerSettings.isDevBridgeEnabled(applicationContext) && !DevBridgeService.isRunning()) {
+            DevBridgeService.start(applicationContext)
+        }
         if (savedInstanceState == null) {
             handleIncomingIntent(intent)
         }
