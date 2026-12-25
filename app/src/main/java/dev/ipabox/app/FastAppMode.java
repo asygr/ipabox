@@ -21,6 +21,7 @@ final class FastAppMode {
     static final String NONE = "-";
     private static volatile boolean bootedWithBoard;
     private static volatile String pendingBootBundleId;
+    private static volatile String lastWrittenPolicy;
 
     private FastAppMode() { }
 
@@ -72,6 +73,8 @@ final class FastAppMode {
             new File(idroidDir, "app-open").delete();
             new File(idroidDir, "app-back").delete();
             new File(idroidDir, "safe-area").delete();
+            new File(idroidDir, "orient-policy").delete();
+            lastWrittenPolicy = null;
             return;
         }
         syncSafeAreaConfig(c, root);
@@ -81,6 +84,10 @@ final class FastAppMode {
             String existing = readCurrentTarget(root);
             target = (existing != null && !existing.isEmpty()) ? existing : NONE;
         }
+        boolean androidLocked = android.provider.Settings.System.getInt(
+                c.getContentResolver(), android.provider.Settings.System.ACCELEROMETER_ROTATION, 0) == 0;
+        int appOrient = NONE.equals(target) ? AppPrefs.FOLLOW : AppPrefs.getOrientation(c, target);
+        writeOrientPolicyFile(root, policyName(appOrient, androidLocked));
         writeTarget(root, target);
     }
 
@@ -166,11 +173,52 @@ final class FastAppMode {
         }
     }
 
+    private static String policyName(int appOrient, boolean androidLocked) {
+        if (appOrient == AppPrefs.ORIENT_PORTRAIT) return "portrait";
+        if (appOrient == AppPrefs.ORIENT_LANDSCAPE) return "landscape";
+        return androidLocked ? "locked" : "auto";
+    }
+
+    private static boolean writeOrientPolicyFile(File root, String policy) {
+        File dir = new File(root, "private/var/idroid");
+        if (!dir.isDirectory() && !dir.mkdirs()) return false;
+        File part = new File(dir, "orient-policy.new");
+        File dst = new File(dir, "orient-policy");
+        try {
+            try (FileOutputStream out = new FileOutputStream(part)) {
+                out.write((policy + "\n").getBytes(StandardCharsets.UTF_8));
+            }
+            if (!part.renameTo(dst)) {
+                part.delete();
+                return false;
+            }
+            lastWrittenPolicy = policy;
+            return true;
+        } catch (IOException e) {
+            part.delete();
+            return false;
+        }
+    }
+
+    static void syncOrientationPolicy(Context c, int appOrient, boolean androidLocked) {
+        if (c == null) return;
+        File root = new File(Kernel.home(c), "root");
+        if (!new File(root, "private/var/idroid").isDirectory()) return;
+        String policy = policyName(appOrient, androidLocked);
+        boolean changed = !policy.equals(lastWrittenPolicy) || !new File(root, "private/var/idroid/orient-policy").isFile();
+        if (changed && writeOrientPolicyFile(root, policy) && isBoardBootActive(c)) {
+            AppBack.signalFifo(new File(root, "private/var/idroid/app-open"), (byte) 'O');
+        }
+    }
+
     /** Switches or opens {@code bundleId} inside a running ipa-board container via app-open FIFO. */
     static boolean requestOpenOrSwitch(Context c, String bundleId) {
         if (bundleId == null || bundleId.isEmpty()) return false;
         File root = new File(Kernel.home(c), "root");
         syncSafeAreaConfig(c, root);
+        boolean androidLocked = android.provider.Settings.System.getInt(
+                c.getContentResolver(), android.provider.Settings.System.ACCELEROMETER_ROTATION, 0) == 0;
+        writeOrientPolicyFile(root, policyName(AppPrefs.getOrientation(c, bundleId), androidLocked));
         String fg = ContainerBridge.readForegroundState(c);
         String activePrefix = "ACTIVE " + bundleId;
         if (fg != null && (fg.equals(activePrefix) || fg.startsWith(activePrefix + " "))) {

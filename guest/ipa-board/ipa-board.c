@@ -61,6 +61,7 @@ extern int pthread_create(void **thread, const void *attr, void *(*start)(void *
 
 static const char kConfig[] = "/private/var/idroid/app-mode";
 static const char kSafeArea[] = "/private/var/idroid/safe-area";
+static const char kOrientPolicy[] = "/private/var/idroid/orient-policy";
 static const char kHomeReady[] = "/private/var/idroid/home-ready";
 static const char kControlDir[] = "/private/var/mobile/Media/IpaBoxControl";
 static const char kLastLaunch[] = "/private/var/mobile/Media/IpaBoxControl/.last-launch";
@@ -272,9 +273,15 @@ enum {
   kMaskAllValid = kMaskPortrait | kMaskUpsideDown | kMaskLandRight | kMaskLandLeft,
   kMaskDefault = kMaskPortrait | kMaskLandRight | kMaskLandLeft
 };
+enum {
+  kPolicyAuto = 0,
+  kPolicyLocked = 1,
+  kPolicyPortrait = 2,
+  kPolicyLandscape = 3
+};
 static unsigned long g_bundleOrientMask, g_clientOrientMask, g_actionOrientMask, g_reportedMask;
 static long g_clientPreferredOrient, g_deviceOrient = 1, g_sceneOrient = 1, g_reportedOrient;
-static int g_clientOrientLocked;
+static int g_clientOrientLocked, g_orientPolicy = kPolicyLocked;
 
 // The app's runs. All on the main queue.
 enum { kMaxFails = 5, kShortRunMs = 60000, kRelaunchMs = 1000 };
@@ -697,8 +704,9 @@ static void watchBacks(void) {
   notify_register_dispatch("dev.ipabox.back.none", &token, _dispatch_main_q, ^(int t) { (void)t, answerBack('N'); });
 }
 
-// Reads kOpen: 'B' is a back, 'A' an answer (readAnswers), any other byte an open. On its own thread. The Android app sees by
-// the FIFO having a reader that ipa-board takes opens.
+static void reloadOrientPolicy(void *arg);
+
+// Reads kOpen: 'B' is a back, 'A' an answer (readAnswers), 'O' an orientation policy update, any other byte an open.
 static void *watchOpens(void *arg) {
   (void)arg;
   mkfifo(kOpen, 0666);
@@ -710,7 +718,8 @@ static void *watchOpens(void *arg) {
   char buf[16];
   ssize_t n;
   while ((n = read(fd, buf, sizeof buf)) > 0)
-    for (ssize_t i = 0; i < n; i++) onMain(0, buf[i] == 'B' ? goBack : buf[i] == 'A' ? readAnswers : openOther, 0);
+    for (ssize_t i = 0; i < n; i++)
+      onMain(0, buf[i] == 'B' ? goBack : buf[i] == 'A' ? readAnswers : buf[i] == 'O' ? reloadOrientPolicy : openOther, 0);
   blog("no more opens");
   close(fd);
   return 0;
@@ -894,8 +903,40 @@ static void writeSceneOrientStatus(unsigned long mask, long orient) {
   rename(kSceneOrientPart, kSceneOrient);
 }
 
+static int readOrientPolicyFile(void) {
+  char buf[32];
+  int fd = open(kOrientPolicy, O_RDONLY);
+  if (fd < 0) return kPolicyAuto;
+  ssize_t n = read(fd, buf, sizeof buf - 1);
+  close(fd);
+  if (n <= 0) return kPolicyAuto;
+  buf[n] = 0;
+  if (buf[0] == 'p') return kPolicyPortrait;
+  if (buf[0] == 'l' && buf[1] == 'a') return kPolicyLandscape;
+  if (buf[0] == 'l' && buf[1] == 'o') return kPolicyLocked;
+  return kPolicyAuto;
+}
+
 static long chooseSceneOrient(unsigned long mask) {
   if (!mask) mask = kMaskDefault;
+  if (g_orientPolicy == kPolicyPortrait) {
+    return 1;
+  }
+  if (g_orientPolicy == kPolicyLandscape) {
+    if ((g_deviceOrient == 3 || g_deviceOrient == 4) &&
+        ((mask & (1UL << g_deviceOrient)) || !(mask & (kMaskLandRight | kMaskLandLeft))))
+      return g_deviceOrient;
+    if (mask & kMaskLandRight) return 3;
+    if (mask & kMaskLandLeft) return 4;
+    return (g_deviceOrient == 4) ? 4 : 3;
+  }
+  if (g_orientPolicy == kPolicyLocked) {
+    // Strictly locked to match Android's screen rotation lock: no sensor-driven rotation.
+    if (mask & kMaskPortrait) return 1;
+    if (mask & kMaskLandRight) return 3;
+    if (mask & kMaskLandLeft) return 4;
+    return (mask & kMaskUpsideDown) ? 2 : 1;
+  }
   if (g_clientOrientLocked && g_sceneOrient >= 1 && g_sceneOrient <= 4 && (mask & (1UL << g_sceneOrient)))
     return g_sceneOrient;
   if (g_deviceOrient >= 1 && g_deviceOrient <= 4 && (mask & (1UL << g_deviceOrient)))
@@ -908,6 +949,14 @@ static long chooseSceneOrient(unsigned long mask) {
   if (mask & kMaskLandRight) return 3;
   if (mask & kMaskLandLeft) return 4;
   return 2;
+}
+
+static void syncSceneOrientation(void *arg);
+
+static void reloadOrientPolicy(void *arg) {
+  (void)arg;
+  g_orientPolicy = readOrientPolicyFile();
+  syncSceneOrientation(0);
 }
 
 static void syncSceneOrientation(void *arg) {
@@ -1154,6 +1203,7 @@ static void showApp(void) {
   g_clientOrientLocked = 0;
   g_reportedMask = 0;
   g_reportedOrient = 0;
+  g_orientPolicy = readOrientPolicyFile();
   g_bundleOrientMask = readBundleOrientMask(g_ident);
   id curDev = M0(id, getClass("UIDevice"), "currentDevice");
   long curDevOrient = hasSel(curDev, "orientation") ? M0(long, curDev, "orientation") : 0;

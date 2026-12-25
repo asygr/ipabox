@@ -1317,13 +1317,40 @@ public class ContainerActivity extends Activity {
     }
 
     private void applyRequestedOrientation(int orientation) {
-        int effective = orientation;
         int appOrient = AppPrefs.getOrientation(this, sessionBundleId);
+        boolean androidLocked = orientationLock != null
+                ? orientationLock.isAndroidRotationLocked()
+                : (android.provider.Settings.System.getInt(
+                        getContentResolver(), android.provider.Settings.System.ACCELEROMETER_ROTATION, 0) == 0);
+        if (orientationLock != null) {
+            orientationLock.syncPolicyForApp(appOrient);
+        } else {
+            FastAppMode.syncOrientationPolicy(this, appOrient, androidLocked);
+        }
+
+        int effective;
         if (appOrient == AppPrefs.ORIENT_PORTRAIT) {
+            // Per-app explicit Portrait override: unaffected by external Android screen lock.
             effective = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
         } else if (appOrient == AppPrefs.ORIENT_LANDSCAPE) {
+            // Per-app explicit Landscape override: unaffected by external Android screen lock.
             effective = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+        } else if (androidLocked) {
+            // Follow Android screen lock: keep container locked too.
+            // Pure landscape-only games (no portrait UI in Info.plist) stay locked in a single
+            // fixed landscape direction so they don't render 90° sideways; all other apps lock.
+            int staticMask = AppRegistry.getCachedOrientMask(sessionBundleId);
+            boolean hasPortrait = (staticMask & ((1 << 1) | (1 << 2))) != 0;
+            boolean hasLandscape = (staticMask & ((1 << 3) | (1 << 4))) != 0;
+            if (hasLandscape && !hasPortrait) {
+                effective = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE;
+            } else {
+                effective = ContainerDevice.current(this).isPad()
+                        ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LOCKED
+                        : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+            }
         } else {
+            // Android auto-rotate is enabled: allow rotation within the app's supported orientations.
             int mask = (sessionBundleId != null && sessionBundleId.equals(liveSceneOrientBundle) && liveSceneOrientMask != 0)
                     ? liveSceneOrientMask
                     : AppRegistry.getCachedOrientMask(sessionBundleId);
@@ -1333,16 +1360,22 @@ public class ContainerActivity extends Activity {
                 effective = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
             } else if (hasPortrait && !hasLandscape) {
                 effective = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
-            } else if (FastAppMode.isBoardBootActive(this)) {
+            } else {
                 effective = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER;
             }
         }
-        if (appliedOrientation != effective) {
+
+        boolean changed = (appliedOrientation != effective);
+        if (changed) {
             appliedOrientation = effective;
             setRequestedOrientation(effective);
         }
         if (panel != null) {
             panel.setPortraitLocked(effective == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+            if (changed && (effective == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    || effective == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE)) {
+                panel.resyncOrientation();
+            }
         }
     }
 

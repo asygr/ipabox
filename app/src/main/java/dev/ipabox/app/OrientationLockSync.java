@@ -55,6 +55,8 @@ final class OrientationLockSync {
     private Runnable pendingPushTask;
     private Runnable reconcileTask;
     private boolean started;
+    private volatile int appOrientOverride = AppPrefs.FOLLOW;
+    private volatile int lastEnforcedGuestLock = -1;
 
     OrientationLockSync(Context context, Listener listener, BooleanSupplier orientationSettled,
                         Runnable resyncOrientation) {
@@ -64,23 +66,50 @@ final class OrientationLockSync {
         this.resyncOrientation = resyncOrientation;
     }
 
+    boolean isAndroidRotationLocked() {
+        return readAndroidLocked();
+    }
+
+    private boolean desiredGuestLocked(boolean androidLocked) {
+        int ov = appOrientOverride;
+        if (ov == AppPrefs.ORIENT_PORTRAIT) return true;
+        if (ov == AppPrefs.ORIENT_LANDSCAPE) return false;
+        return androidLocked;
+    }
+
+    void syncPolicyForApp(int appOrient) {
+        boolean changed = (this.appOrientOverride != appOrient);
+        this.appOrientOverride = appOrient;
+        boolean androidLocked = readAndroidLocked();
+        FastAppMode.syncOrientationPolicy(app, appOrient, androidLocked);
+        if (FastAppMode.isBoardBootActive(app)) return;
+        final boolean targetGuestLock = desiredGuestLocked(androidLocked);
+        final int targetFlag = targetGuestLock ? 1 : 0;
+        if (!changed && lastEnforcedGuestLock == targetFlag) return;
+        if (!Kernel.isRunning()) return;
+        lastEnforcedGuestLock = targetFlag;
+        final boolean needResync = (appOrient == AppPrefs.ORIENT_LANDSCAPE);
+        new Thread(() -> {
+            boolean ok = ContainerBridge.sendOrientationLock(app, targetGuestLock);
+            if (!ok) {
+                lastEnforcedGuestLock = -1;
+            } else if (needResync) {
+                resyncOrientation.run();
+            }
+        }, "orient-policy-push").start();
+    }
+
     int initialRequestedOrientation() {
         boolean androidLocked = readAndroidLocked();
-        synchronized (STATE_LOCK) {
-            if (sharedState != null) {
-                return toRequestedOrientation(sharedState.activityMode());
-            }
+        if (androidLocked) {
+            return ContainerDevice.current(app).isPad()
+                    ? ActivityInfo.SCREEN_ORIENTATION_LOCKED
+                    : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
         }
-        OrientationLockSyncState preview = new OrientationLockSyncState(false, androidLocked);
-        return toRequestedOrientation(preview.activityMode());
+        return ActivityInfo.SCREEN_ORIENTATION_FULL_USER;
     }
 
     int currentRequestedOrientation() {
-        synchronized (STATE_LOCK) {
-            if (sharedState != null) {
-                return toRequestedOrientation(sharedState.activityMode());
-            }
-        }
         return initialRequestedOrientation();
     }
 
@@ -200,7 +229,9 @@ final class OrientationLockSync {
     }
 
     private void onAndroidSettingChanged() {
+        lastEnforcedGuestLock = -1;
         boolean androidLocked = readAndroidLocked();
+        FastAppMode.syncOrientationPolicy(app, appOrientOverride, androidLocked);
         boolean settled = orientationSettled.getAsBoolean();
         long now = SystemClock.uptimeMillis();
         OrientationLockSyncState state;
@@ -209,7 +240,7 @@ final class OrientationLockSync {
         synchronized (STATE_LOCK) {
             if (!started || sharedState == null) return;
             state = sharedState;
-            decision = state.onAndroidChanged(androidLocked, settled, now);
+            decision = state.onAndroidChanged(desiredGuestLocked(androidLocked), settled, now);
             seq = settleLocked(state, decision, now, "android-setting", -1);
         }
         applyDecision(state, decision, seq);
@@ -218,6 +249,14 @@ final class OrientationLockSync {
     private void onGuestFileChanged() {
         int guestReport = readGuestFile();
         if (guestReport == -1) return;
+        boolean androidLocked = readAndroidLocked();
+        boolean wantGuestLocked = desiredGuestLocked(androidLocked);
+        if ((guestReport == 1) != wantGuestLocked && !FastAppMode.isBoardBootActive(app)) {
+            // Android (or per-app override) is the master: re-assert desired lock back to guest.
+            lastEnforcedGuestLock = -1;
+            syncPolicyForApp(appOrientOverride);
+            return;
+        }
         long now = SystemClock.uptimeMillis();
         OrientationLockSyncState state;
         OrientationLockSyncState.Decision decision;
@@ -260,6 +299,10 @@ final class OrientationLockSync {
                                OrientationLockSyncState.Decision decision,
                                long seq) {
         listener.onRequestedOrientationChanged();
+        if (FastAppMode.isBoardBootActive(app)) {
+            FastAppMode.syncOrientationPolicy(app, appOrientOverride, readAndroidLocked());
+            return;
+        }
         if (!decision.shouldPush) return;
         if (decision.unlockFirst) {
             boolean send;
@@ -340,8 +383,10 @@ final class OrientationLockSync {
             state.onPushSent(SystemClock.uptimeMillis());
             scheduleReconcileLocked(state);
         }
-        boolean ok = ContainerBridge.sendOrientationLock(app, locked);
-        Log.i(TAG, "orientation sync push=" + flag(locked ? 1 : 0) + " result=" + ok);
+        boolean wantLocked = desiredGuestLocked(readAndroidLocked());
+        lastEnforcedGuestLock = wantLocked ? 1 : 0;
+        boolean ok = ContainerBridge.sendOrientationLock(app, wantLocked);
+        Log.i(TAG, "orientation sync push=" + flag(wantLocked ? 1 : 0) + " result=" + ok);
         if (!ok) {
             synchronized (STATE_LOCK) {
                 if (current(seq, state)) {
