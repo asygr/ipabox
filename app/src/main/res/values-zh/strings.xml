@@ -405,8 +405,11 @@
     <!-- 应用内 GitHub Release 检查更新。 -->
     <string name="settings_auto_check_update">自动检查更新</string>
     <string name="settings_auto_check_update_detail">进入主页时自动检查 GitHub 新版本</string>
+    <string name="settings_beta_channel">接收 Beta 测试版更新</string>
+    <string name="settings_beta_channel_detail">接收每次代码提交后自动构建的滚动预览版（GitHub Pre-release）；关闭则仅接收正式版更新</string>
     <string name="settings_check_update">检查更新</string>
-    <string name="settings_check_update_detail">当前 v%1$s · 检查 GitHub Release 新版本</string>
+    <string name="settings_check_update_detail">当前 v%1$s · 正式版渠道</string>
+    <string name="settings_check_update_detail_beta">当前 v%1$s · Beta 预览渠道</string>
     <string name="update_checking">正在检查 GitHub Release…</string>
     <string name="update_check_failed">检查更新失败：%1$s</string>
     <string name="update_found_short">发现新版本 %1$s</string>
@@ -501,7 +504,8 @@
     <string name="settings_summary_storage_total">已占用 %1$s · 清理缓存与重装系统</string>
     <string name="settings_summary_dev_on">运行中 · %1$s</string>
     <string name="settings_summary_dev_off">已关闭 · 支持 Mac/PC 推送与网页控制台</string>
-    <string name="settings_summary_update_auto">当前 v%1$s · 自动检查已开启</string>
+    <string name="settings_summary_update_auto">当前 v%1$s · 正式版渠道</string>
+    <string name="settings_summary_update_beta">当前 v%1$s · Beta 预览渠道</string>
     <string name="settings_summary_update_manual">当前 v%1$s · 手动检查</string>
     <string name="settings_summary_about">版本 %1$s · GPL-3.0-or-later</string>
     <string name="settings_summary_bar_on">悬浮条开</string>

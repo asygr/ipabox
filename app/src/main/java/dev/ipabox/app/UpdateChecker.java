@@ -35,11 +35,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class UpdateChecker {
     static final String REPO = "wkbin/IpaBox";
     static final String API_LATEST = "https://api.github.com/repos/" + REPO + "/releases/latest";
+    static final String API_RELEASES = "https://api.github.com/repos/" + REPO + "/releases?per_page=10";
     static final String RELEASES_URL = "https://github.com/" + REPO + "/releases/latest";
+    static final String BETA_RELEASES_URL = "https://github.com/" + REPO + "/releases/tag/beta";
 
     private static final String PREFS = "update_check";
     private static final String KEY_LAST_CHECK = "last_auto_check_ms";
     private static final String KEY_IGNORED_TAG = "ignored_tag";
+    private static final String KEY_BETA_CHANNEL = "beta_channel";
     private static final long AUTO_CHECK_INTERVAL_MS = 5L * 60L * 1000L;
     private static final String PROVIDER_AUTHORITY = "dev.ipabox.app.updates";
     private static final int MAX_REDIRECTS = 5;
@@ -108,50 +111,77 @@ final class UpdateChecker {
         }
     }
 
-    static int compareVersions(String a, String b) {
-        String va = stripLeadingV(a);
-        String vb = stripLeadingV(b);
-        int dashA = va.indexOf('-');
-        int dashB = vb.indexOf('-');
-        String coreA = dashA >= 0 ? va.substring(0, dashA) : va;
-        String coreB = dashB >= 0 ? vb.substring(0, dashB) : vb;
-        String preA = dashA >= 0 ? va.substring(dashA + 1) : "";
-        String preB = dashB >= 0 ? vb.substring(dashB + 1) : "";
+    static boolean isBetaChannelEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_BETA_CHANNEL, false);
+    }
 
-        String[] partsA = coreA.isEmpty() ? new String[0] : coreA.split("\\.");
-        String[] partsB = coreB.isEmpty() ? new String[0] : coreB.split("\\.");
-        int max = Math.max(partsA.length, partsB.length);
-        for (int i = 0; i < max; i++) {
-            int na = parseIntSegment(i < partsA.length ? partsA[i] : "0");
-            int nb = parseIntSegment(i < partsB.length ? partsB[i] : "0");
-            if (na != nb) return Integer.compare(na, nb);
-        }
-        if (preA.isEmpty() && preB.isEmpty()) return 0;
-        if (preA.isEmpty()) return 1;
-        if (preB.isEmpty()) return -1;
-        return preA.compareToIgnoreCase(preB);
+    static void setBetaChannelEnabled(Context c, boolean enabled) {
+        prefs(c).edit()
+                .putBoolean(KEY_BETA_CHANNEL, enabled)
+                .putLong(KEY_LAST_CHECK, 0L)
+                .apply();
+    }
+
+    static int compareVersions(String a, String b) {
+        return UpdateVersion.compare(a, b);
     }
 
     private static String stripLeadingV(String s) {
-        if (s == null) return "";
-        String trimmed = s.trim();
-        if (trimmed.startsWith("v") || trimmed.startsWith("V")) {
-            return trimmed.substring(1).trim();
-        }
-        return trimmed;
+        return UpdateVersion.stripLeadingV(s);
     }
 
-    private static int parseIntSegment(String s) {
-        try {
-            return Integer.parseInt(s.replaceAll("[^0-9].*$", ""));
-        } catch (NumberFormatException e) {
-            return 0;
+    private static ReleaseInfo parseReleaseObject(JSONObject obj, String cur) {
+        if (obj == null || obj.optBoolean("draft", false)) return null;
+        String rawTag = obj.optString("tag_name", "").trim();
+        if (rawTag.isEmpty()) return null;
+        String title = obj.optString("name", rawTag);
+        String notes = obj.optString("body", "");
+        String defaultUrl = "beta".equalsIgnoreCase(rawTag) ? BETA_RELEASES_URL : RELEASES_URL;
+        String htmlUrl = obj.optString("html_url", defaultUrl);
+
+        String bestApkName = null;
+        String bestApkUrl = null;
+        long bestApkSize = 0L;
+        JSONArray assets = obj.optJSONArray("assets");
+        if (assets != null) {
+            for (int i = 0; i < assets.length(); i++) {
+                JSONObject asset = assets.optJSONObject(i);
+                if (asset == null) continue;
+                String name = asset.optString("name", "");
+                String lower = name.toLowerCase(Locale.ROOT);
+                if (!lower.endsWith(".apk")) continue;
+                String url = asset.optString("browser_download_url", "");
+                if (!url.startsWith("https://")) continue;
+                long size = asset.optLong("size", 0L);
+                boolean isReleaseApk = lower.contains("release");
+                if (bestApkUrl == null || (isReleaseApk && !bestApkName.toLowerCase(Locale.ROOT).contains("release"))) {
+                    bestApkName = name;
+                    bestApkUrl = url;
+                    bestApkSize = size;
+                }
+            }
         }
+
+        String version = stripLeadingV(rawTag);
+        boolean tagHasDigits = !version.isEmpty() && version.charAt(0) >= '0' && version.charAt(0) <= '9';
+        if (!tagHasDigits) {
+            String fromAsset = UpdateVersion.extractFromApkName(bestApkName);
+            if (fromAsset != null) {
+                version = fromAsset;
+            } else {
+                return null;
+            }
+        }
+        String displayTag = tagHasDigits ? rawTag : ("v" + version);
+        boolean newer = compareVersions(version, cur) > 0;
+        return new ReleaseInfo(displayTag, version, title, notes, htmlUrl, bestApkName, bestApkUrl, bestApkSize, newer);
     }
 
     static ReleaseInfo check(Context c) throws IOException {
         String cur = currentVersion(c);
-        HttpURLConnection conn = (HttpURLConnection) new URL(API_LATEST).openConnection();
+        boolean includeBeta = isBetaChannelEnabled(c);
+        String apiUrl = includeBeta ? API_RELEASES : API_LATEST;
+        HttpURLConnection conn = (HttpURLConnection) new URL(apiUrl).openConnection();
         conn.setRequestMethod("GET");
         conn.setConnectTimeout(10_000);
         conn.setReadTimeout(15_000);
@@ -169,37 +199,23 @@ final class UpdateChecker {
                 throw new IOException("HTTP " + code);
             }
             byte[] raw = readAll(conn.getInputStream());
-            JSONObject obj = new JSONObject(new String(raw, StandardCharsets.UTF_8));
-            String tag = obj.optString("tag_name", cur);
-            String version = stripLeadingV(tag);
-            String title = obj.optString("name", tag);
-            String notes = obj.optString("body", "");
-            String htmlUrl = obj.optString("html_url", RELEASES_URL);
-
-            String bestApkName = null;
-            String bestApkUrl = null;
-            long bestApkSize = 0L;
-            JSONArray assets = obj.optJSONArray("assets");
-            if (assets != null) {
-                for (int i = 0; i < assets.length(); i++) {
-                    JSONObject asset = assets.optJSONObject(i);
-                    if (asset == null) continue;
-                    String name = asset.optString("name", "");
-                    String lower = name.toLowerCase(Locale.ROOT);
-                    if (!lower.endsWith(".apk")) continue;
-                    String url = asset.optString("browser_download_url", "");
-                    if (!url.startsWith("https://")) continue;
-                    long size = asset.optLong("size", 0L);
-                    boolean isReleaseApk = lower.contains("release");
-                    if (bestApkUrl == null || (isReleaseApk && !bestApkName.toLowerCase(Locale.ROOT).contains("release"))) {
-                        bestApkName = name;
-                        bestApkUrl = url;
-                        bestApkSize = size;
-                    }
+            String body = new String(raw, StandardCharsets.UTF_8);
+            if (!includeBeta) {
+                ReleaseInfo parsed = parseReleaseObject(new JSONObject(body), cur);
+                if (parsed != null) return parsed;
+                return new ReleaseInfo(cur, stripLeadingV(cur), cur, "", RELEASES_URL, null, null, 0L, false);
+            }
+            JSONArray arr = new JSONArray(body);
+            ReleaseInfo best = null;
+            for (int i = 0; i < arr.length(); i++) {
+                ReleaseInfo candidate = parseReleaseObject(arr.optJSONObject(i), cur);
+                if (candidate == null) continue;
+                if (best == null || compareVersions(candidate.version, best.version) > 0) {
+                    best = candidate;
                 }
             }
-            boolean newer = compareVersions(tag, cur) > 0;
-            return new ReleaseInfo(tag, version, title, notes, htmlUrl, bestApkName, bestApkUrl, bestApkSize, newer);
+            if (best != null) return best;
+            return new ReleaseInfo(cur, stripLeadingV(cur), cur, "", BETA_RELEASES_URL, null, null, 0L, false);
         } catch (JSONException e) {
             throw new IOException("Invalid release JSON", e);
         } finally {

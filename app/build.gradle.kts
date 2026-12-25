@@ -28,6 +28,28 @@ val releaseStoreFile = releaseStorePath?.let { p ->
 }
 val hasReleaseKeystore = releaseStoreFile?.isFile == true
 
+val gitCommitCount: Int = try {
+    val proc = ProcessBuilder("git", "rev-list", "--count", "HEAD")
+        .directory(rootProject.projectDir)
+        .redirectErrorStream(true)
+        .start()
+    val out = proc.inputStream.bufferedReader().readText().trim()
+    if (proc.waitFor() == 0) out.toIntOrNull() ?: 0 else 0
+} catch (_: Exception) {
+    0
+}
+
+val resolvedVersionCode: Int = providers.gradleProperty("ipabox.versionCode")
+    .orNull
+    ?.takeIf { it.isNotBlank() }
+    ?.toIntOrNull()
+    ?: maxOf(68, gitCommitCount)
+
+val resolvedVersionName: String = providers.gradleProperty("ipabox.versionName")
+    .orNull
+    ?.takeIf { it.isNotBlank() }
+    ?: "0.33.0"
+
 android {
     namespace = "dev.ipabox.app"
     compileSdk {
@@ -40,8 +62,8 @@ android {
         applicationId = "dev.ipabox.app"
         minSdk = 26
         targetSdk = 33
-        versionCode = 67
-        versionName = "0.33.3"
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
 
         ndk {
             abiFilters += "arm64-v8a"
@@ -101,7 +123,7 @@ android {
 }
 
 val upstreamApkProp = providers.gradleProperty("ipabox.upstreamApk")
-    .orElse(rootProject.layout.projectDirectory.file("build/upstream/iDroid-873056e7.apk").asFile.absolutePath)
+    .orElse(rootProject.layout.projectDirectory.file("build/upstream/iDroid-65902ebf.apk").asFile.absolutePath)
 val customNativeDirProp = providers.gradleProperty("ipabox.customNativeDir")
     .orElse(rootProject.layout.projectDirectory.dir("build/custom-native").asFile.absolutePath)
 val customGpuBundleDirProp = providers.gradleProperty("ipabox.customGpuBundleDir")
@@ -194,6 +216,10 @@ val stageRuntimeBinaries = tasks.register("stageRuntimeBinaries") {
             "gpu-mac/",
             "gpu-watch/",
             "clip/",
+            "dexopt/",
+        )
+        val skippedExactAssets = setOf(
+            "dev-console.html",
         )
         val assetCanon = assetsRoot.canonicalPath + File.separator
         ZipFile(upstreamApk).use { zip ->
@@ -213,7 +239,10 @@ val stageRuntimeBinaries = tasks.register("stageRuntimeBinaries") {
                     }
                     name.startsWith("assets/") -> {
                         val rel = name.removePrefix("assets/")
-                        if (rel.isNotEmpty() && skippedAssetPrefixes.none { rel.startsWith(it) }) {
+                        if (rel.isNotEmpty() &&
+                            rel !in skippedExactAssets &&
+                            skippedAssetPrefixes.none { rel.startsWith(it) }
+                        ) {
                             val target = File(assetsRoot, rel)
                             if (!target.canonicalPath.startsWith(assetCanon)) {
                                 throw GradleException("Unsafe zip entry: $name")

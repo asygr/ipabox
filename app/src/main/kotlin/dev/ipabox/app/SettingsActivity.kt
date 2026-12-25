@@ -350,6 +350,7 @@ internal fun SettingsScreen(
     var devRunning by remember { mutableStateOf(DevBridgeService.isRunning()) }
     var devError by remember { mutableStateOf(DevBridgeService.lastError()) }
     var checkingUpdate by remember { mutableStateOf(false) }
+    var betaChannel by remember { mutableStateOf(UpdateChecker.isBetaChannelEnabled(appContext)) }
     var updateDetail by remember { mutableStateOf<String?>(null) }
     var updateError by remember { mutableStateOf<String?>(null) }
     var availableUpdate by remember { mutableStateOf<UpdateChecker.ReleaseInfo?>(null) }
@@ -948,7 +949,7 @@ internal fun SettingsScreen(
                         }
 
                         val updateSummary = updateDetail ?: stringResource(
-                            R.string.settings_summary_update_auto,
+                            if (betaChannel) R.string.settings_summary_update_beta else R.string.settings_summary_update_auto,
                             version,
                         )
 
@@ -2102,11 +2103,26 @@ internal fun SettingsScreen(
 
                     SettingsActivity.Page.UPDATES -> {
                         SettingsGroupCard {
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.settings_beta_channel),
+                                detail = stringResource(R.string.settings_beta_channel_detail),
+                                checked = betaChannel,
+                                onCheckedChange = { enabled ->
+                                    betaChannel = enabled
+                                    UpdateChecker.setBetaChannelEnabled(appContext, enabled)
+                                    updateDetail = null
+                                    updateError = null
+                                },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
                             val updDetail = when {
                                 checkingUpdate -> stringResource(R.string.update_checking)
                                 updateError != null -> stringResource(R.string.update_check_failed, updateError ?: "")
                                 updateDetail != null -> updateDetail
-                                else -> stringResource(R.string.settings_check_update_detail, version)
+                                else -> stringResource(
+                                    if (betaChannel) R.string.settings_check_update_detail_beta else R.string.settings_check_update_detail,
+                                    version,
+                                )
                             }
                             val updColor = if (updateError != null) {
                                 IpaBoxThemeTokens.status.error

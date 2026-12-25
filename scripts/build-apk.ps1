@@ -3,7 +3,9 @@ param(
     [ValidateSet("release", "debug")][string]$BuildType = "release",
     [string]$UpstreamApk = "",
     [string]$GpuNativeDir = "",
-    [string]$DaemonBin = ""
+    [string]$DaemonBin = "",
+    [string]$VersionName = "",
+    [int]$VersionCode = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,8 +15,8 @@ $env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr'
 $NativeDir = Join-Path $Root "build\native"
 $TaskName = if ($BuildType -eq "release") { ":app:assembleRelease" } else { ":app:assembleDebug" }
 $GradleBuildFile = Get-Content -Raw (Join-Path $Root "app\build.gradle.kts")
-$VerMatch = [regex]::Match($GradleBuildFile, 'versionName\s*=\s*"([^"]+)"')
-$VerName = if ($VerMatch.Success) { $VerMatch.Groups[1].Value } else { "dev" }
+$VerMatch = [regex]::Match($GradleBuildFile, '(?:resolvedVersionName|versionName)\s*(?::\s*String\s*)?=\s*(?:[\s\S]*?\?:\s*)?"([^"]+)"')
+$VerName = if ($VersionName) { $VersionName } elseif ($VerMatch.Success) { $VerMatch.Groups[1].Value } else { "dev" }
 $OutApk = Join-Path $Root ("build\apk\IpaBox-v" + $VerName + "-" + $BuildType + ".apk")
 
 if (!(Test-Path "$NativeDir\libipaboxpanel.so") -or !(Test-Path "$NativeDir\libipaboxrelay.so") -or !(Test-Path "$NativeDir\libipaboxfiles.so")) {
@@ -51,6 +53,8 @@ if ($AppBuildDir -ne (Join-Path $Root "app\build")) { $GradleArgs += "-Pipabox.b
 if ($UpstreamApk) { $GradleArgs += "-Pipabox.upstreamApk=$UpstreamApk" }
 if ($GpuNativeDir) { $GradleArgs += "-Pipabox.gpuNativeDir=$GpuNativeDir" }
 if ($DaemonBin) { $GradleArgs += "-Pipabox.daemonBin=$DaemonBin" }
+if ($VersionName) { $GradleArgs += "-Pipabox.versionName=$VersionName" }
+if ($VersionCode -gt 0) { $GradleArgs += "-Pipabox.versionCode=$VersionCode" }
 
 Push-Location $Root
 try {

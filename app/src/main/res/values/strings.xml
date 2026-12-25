@@ -405,8 +405,11 @@
     <!-- In-app GitHub Release updater. -->
     <string name="settings_auto_check_update">Auto-check for updates</string>
     <string name="settings_auto_check_update_detail">Automatically check GitHub Releases when opening the home screen</string>
+    <string name="settings_beta_channel">Receive Beta updates</string>
+    <string name="settings_beta_channel_detail">Rolling preview builds automatically published from every commit on main (GitHub Pre-release); turn off for stable releases only</string>
     <string name="settings_check_update">Check for updates</string>
-    <string name="settings_check_update_detail">Current v%1$s · Check GitHub Releases</string>
+    <string name="settings_check_update_detail">Current v%1$s · Stable channel</string>
+    <string name="settings_check_update_detail_beta">Current v%1$s · Beta preview channel</string>
     <string name="update_checking">Checking GitHub Releases…</string>
     <string name="update_check_failed">Update check failed: %1$s</string>
     <string name="update_found_short">New version %1$s available</string>
@@ -501,7 +504,8 @@
     <string name="settings_summary_storage_total">%1$s used · Cache &amp; reinstall</string>
     <string name="settings_summary_dev_on">Listening · %1$s</string>
     <string name="settings_summary_dev_off">Off · Mac/PC CLI &amp; Web Console</string>
-    <string name="settings_summary_update_auto">v%1$s · Auto-check on</string>
+    <string name="settings_summary_update_auto">v%1$s · Stable channel</string>
+    <string name="settings_summary_update_beta">v%1$s · Beta channel</string>
     <string name="settings_summary_update_manual">v%1$s · Manual check</string>
     <string name="settings_summary_about">Version %1$s · GPL-3.0-or-later</string>
     <string name="settings_summary_bar_on">Floating bar on</string>
