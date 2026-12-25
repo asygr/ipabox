@@ -160,7 +160,7 @@ jobs:
           IPABOX_KEY_PASS: ${{ secrets.IPABOX_KEY_PASS }}
         run: |
           ks="$RUNNER_TEMP/ipabox-release.jks"
-          printf '%s' "$IPABOX_KEYSTORE_BASE64" | base64 --decode > "$ks"
+          printf '%s' "$IPABOX_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$ks"
           chmod 600 "$ks"
           trap 'rm -f "$ks"' EXIT
 

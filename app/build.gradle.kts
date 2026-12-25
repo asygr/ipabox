@@ -218,9 +218,7 @@ val stageRuntimeBinaries = tasks.register("stageRuntimeBinaries") {
             "clip/",
             "dexopt/",
         )
-        val skippedExactAssets = setOf(
-            "dev-console.html",
-        )
+        val appOwnedAssetsDir = project.layout.projectDirectory.dir("src/main/assets").asFile
         val assetCanon = assetsRoot.canonicalPath + File.separator
         ZipFile(upstreamApk).use { zip ->
             val entries = zip.entries()
@@ -240,8 +238,8 @@ val stageRuntimeBinaries = tasks.register("stageRuntimeBinaries") {
                     name.startsWith("assets/") -> {
                         val rel = name.removePrefix("assets/")
                         if (rel.isNotEmpty() &&
-                            rel !in skippedExactAssets &&
-                            skippedAssetPrefixes.none { rel.startsWith(it) }
+                            skippedAssetPrefixes.none { rel.startsWith(it) } &&
+                            !File(appOwnedAssetsDir, rel).isFile
                         ) {
                             val target = File(assetsRoot, rel)
                             if (!target.canonicalPath.startsWith(assetCanon)) {
