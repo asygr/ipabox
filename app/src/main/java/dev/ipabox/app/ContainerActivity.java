@@ -652,6 +652,8 @@ public class ContainerActivity extends Activity {
     private String activeLaunchAppName;
     private String sessionBundleId;
     private String sessionAppName;
+    private String liveSceneOrientBundle;
+    private int liveSceneOrientMask;
     private String handingOffBundleId;
     private long launchOverlayShownAtMs;
     private long launchDispatchedAtMs;
@@ -883,6 +885,8 @@ public class ContainerActivity extends Activity {
         final android.content.Context app = getApplicationContext();
         new Thread(() -> {
             AppRegistry.AppInfo matched = AppRegistry.findApp(app, bundleId);
+            final int parsedOrientMask = AppRegistry.readOrientMask(
+                    matched, ContainerDevice.current(app).isPad());
             String label = (fallbackName != null && !fallbackName.isEmpty())
                     ? fallbackName
                     : (matched != null ? matched.displayName : bundleId);
@@ -894,6 +898,11 @@ public class ContainerActivity extends Activity {
             runOnUiThread(() -> {
                 if (!isFinishing() && !isDestroyed()) {
                     if (bundleId.equals(sessionBundleId)) {
+                        if (parsedOrientMask != 0) {
+                            applyRequestedOrientation(orientationLock != null
+                                    ? orientationLock.currentRequestedOrientation()
+                                    : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER);
+                        }
                         sessionIcon = finalIcon;
                         synchronized (SESSION_LOCK) {
                             SessionRecord rec = sessions.get(bundleId);
@@ -1314,6 +1323,19 @@ public class ContainerActivity extends Activity {
             effective = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
         } else if (appOrient == AppPrefs.ORIENT_LANDSCAPE) {
             effective = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+        } else {
+            int mask = (sessionBundleId != null && sessionBundleId.equals(liveSceneOrientBundle) && liveSceneOrientMask != 0)
+                    ? liveSceneOrientMask
+                    : AppRegistry.getCachedOrientMask(sessionBundleId);
+            boolean hasPortrait = (mask & ((1 << 1) | (1 << 2))) != 0;
+            boolean hasLandscape = (mask & ((1 << 3) | (1 << 4))) != 0;
+            if (hasLandscape && !hasPortrait) {
+                effective = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+            } else if (hasPortrait && !hasLandscape) {
+                effective = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+            } else if (FastAppMode.isBoardBootActive(this)) {
+                effective = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER;
+            }
         }
         if (appliedOrientation != effective) {
             appliedOrientation = effective;
@@ -1647,7 +1669,7 @@ public class ContainerActivity extends Activity {
                 android.os.FileObserver.MOVED_TO | android.os.FileObserver.CLOSE_WRITE) {
             @Override
             public void onEvent(int event, String path) {
-                if (".last-launch".equals(path) || ".foreground".equals(path)) {
+                if (".last-launch".equals(path) || ".foreground".equals(path) || ".scene-orient".equals(path)) {
                     fpsHandler.removeCallbacks(controlEventCheck);
                     fpsHandler.post(controlEventCheck);
                 }
@@ -2166,6 +2188,24 @@ public class ContainerActivity extends Activity {
             return;
         }
         android.content.Context app = getApplicationContext();
+        String sceneOrient = ContainerBridge.readSceneOrientState(app);
+        if (sceneOrient != null) {
+            String[] parts = sceneOrient.trim().split("\\s+");
+            if (parts.length >= 2) {
+                try {
+                    int mask = Integer.parseInt(parts[1]);
+                    if (mask != 0 && (!parts[0].equals(liveSceneOrientBundle) || mask != liveSceneOrientMask)) {
+                        liveSceneOrientBundle = parts[0];
+                        liveSceneOrientMask = mask;
+                        if (parts[0].equals(sessionBundleId)) {
+                            applyRequestedOrientation(orientationLock != null
+                                    ? orientationLock.currentRequestedOrientation()
+                                    : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER);
+                        }
+                    }
+                } catch (NumberFormatException ignored) { }
+            }
+        }
         String launchTarget = activeLaunchBundleId;
         boolean overlayVisible = launchOverlay != null && launchOverlay.getVisibility() == View.VISIBLE;
 

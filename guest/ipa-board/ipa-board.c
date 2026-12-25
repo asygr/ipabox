@@ -67,6 +67,8 @@ static const char kLastLaunch[] = "/private/var/mobile/Media/IpaBoxControl/.last
 static const char kLastLaunchPart[] = "/private/var/mobile/Media/IpaBoxControl/.last-launch.part";
 static const char kForeground[] = "/private/var/mobile/Media/IpaBoxControl/.foreground";
 static const char kForegroundPart[] = "/private/var/mobile/Media/IpaBoxControl/.foreground.part";
+static const char kSceneOrient[] = "/private/var/mobile/Media/IpaBoxControl/.scene-orient";
+static const char kSceneOrientPart[] = "/private/var/mobile/Media/IpaBoxControl/.scene-orient.part";
 static const char kLog[] = "/private/var/tmp/ipa-board.log";
 static const char kOpen[] = "/private/var/idroid/app-open";
 static const char kBack[] = "/private/var/idroid/app-back";
@@ -261,6 +263,18 @@ static int bundleID(char *out, size_t cap) {
 
 static char g_ident[256];
 static id g_workspace, g_scene, g_binder, g_layoutElement;
+
+enum {
+  kMaskPortrait = 1 << 1,
+  kMaskUpsideDown = 1 << 2,
+  kMaskLandRight = 1 << 3,
+  kMaskLandLeft = 1 << 4,
+  kMaskAllValid = kMaskPortrait | kMaskUpsideDown | kMaskLandRight | kMaskLandLeft,
+  kMaskDefault = kMaskPortrait | kMaskLandRight | kMaskLandLeft
+};
+static unsigned long g_bundleOrientMask, g_clientOrientMask, g_actionOrientMask, g_reportedMask;
+static long g_clientPreferredOrient, g_deviceOrient = 1, g_sceneOrient = 1, g_reportedOrient;
+static int g_clientOrientLocked;
 
 // The app's runs. All on the main queue.
 enum { kMaxFails = 5, kShortRunMs = 60000, kRelaunchMs = 1000 };
@@ -831,9 +845,184 @@ static void sceneContentStateDidChange(id self, SEL cmd, id scene) {
   onMain(0, updateFocus, 0);
 }
 
+static unsigned long readBundleOrientMask(const char *ident) {
+  if (!ident || !ident[0] || isNone(ident)) return kMaskDefault;
+  Class proxyCls = getClass("LSApplicationProxy");
+  if (!proxyCls || !hasSel((id)proxyCls, "applicationProxyForIdentifier:")) return kMaskDefault;
+  id proxy = M1(id, (id)proxyCls, "applicationProxyForIdentifier:", id, str(ident));
+  id url = (proxy && hasSel(proxy, "bundleURL")) ? M0(id, proxy, "bundleURL") : 0;
+  id bundle = url ? M1(id, getClass("NSBundle"), "bundleWithURL:", id, url) : 0;
+  id info = (bundle && hasSel(bundle, "infoDictionary")) ? M0(id, bundle, "infoDictionary") : 0;
+  if (!info || !hasSel(info, "objectForKey:")) return kMaskDefault;
+  id arr = M1(id, info, "objectForKey:", id, str("UISupportedInterfaceOrientations~iphone"));
+  if (!arr || !hasSel(arr, "count") || M0(long, arr, "count") <= 0)
+    arr = M1(id, info, "objectForKey:", id, str("UISupportedInterfaceOrientations"));
+  if (!arr || !hasSel(arr, "count")) return kMaskDefault;
+  unsigned long mask = 0;
+  long n = M0(long, arr, "count");
+  for (long i = 0; i < n; i++) {
+    id item = M1(id, arr, "objectAtIndex:", long, i);
+    if (!item || !hasSel(item, "isEqualToString:")) continue;
+    if (M1(BOOL, item, "isEqualToString:", id, str("UIInterfaceOrientationPortrait")))
+      mask |= kMaskPortrait;
+    else if (M1(BOOL, item, "isEqualToString:", id, str("UIInterfaceOrientationPortraitUpsideDown")))
+      mask |= kMaskUpsideDown;
+    else if (M1(BOOL, item, "isEqualToString:", id, str("UIInterfaceOrientationLandscapeRight")))
+      mask |= kMaskLandRight;
+    else if (M1(BOOL, item, "isEqualToString:", id, str("UIInterfaceOrientationLandscapeLeft")))
+      mask |= kMaskLandLeft;
+  }
+  return mask ? mask : kMaskDefault;
+}
+
+static void writeSceneOrientStatus(unsigned long mask, long orient) {
+  if (isNone(g_ident)) return;
+  if (mask == g_reportedMask && orient == g_reportedOrient) return;
+  g_reportedMask = mask;
+  g_reportedOrient = orient;
+  mkdir("/private/var/mobile", 0755);
+  mkdir("/private/var/mobile/Media", 0755);
+  mkdir(kControlDir, 0777);
+  char line[320];
+  format(line, sizeof line, "%s %lu %ld\n", g_ident, mask, orient);
+  size_t len = 0;
+  while (line[len]) len++;
+  int fd = open(kSceneOrientPart, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (fd < 0) return;
+  write(fd, line, len);
+  close(fd);
+  rename(kSceneOrientPart, kSceneOrient);
+}
+
+static long chooseSceneOrient(unsigned long mask) {
+  if (!mask) mask = kMaskDefault;
+  if (g_clientOrientLocked && g_sceneOrient >= 1 && g_sceneOrient <= 4 && (mask & (1UL << g_sceneOrient)))
+    return g_sceneOrient;
+  if (g_deviceOrient >= 1 && g_deviceOrient <= 4 && (mask & (1UL << g_deviceOrient)))
+    return g_deviceOrient;
+  if (g_clientPreferredOrient >= 1 && g_clientPreferredOrient <= 4 && (mask & (1UL << g_clientPreferredOrient)))
+    return g_clientPreferredOrient;
+  if (g_sceneOrient >= 1 && g_sceneOrient <= 4 && (mask & (1UL << g_sceneOrient)))
+    return g_sceneOrient;
+  if (mask & kMaskPortrait) return 1;
+  if (mask & kMaskLandRight) return 3;
+  if (mask & kMaskLandLeft) return 4;
+  return 2;
+}
+
+static void syncSceneOrientation(void *arg) {
+  (void)arg;
+  unsigned long mask = g_actionOrientMask ? g_actionOrientMask
+                     : (g_clientOrientMask ? g_clientOrientMask : g_bundleOrientMask);
+  if (!mask) mask = kMaskDefault;
+  long target = chooseSceneOrient(mask);
+  writeSceneOrientStatus(mask, target);
+  if (!g_scene || !M0(BOOL, g_scene, "isValid")) return;
+  long dev = (g_deviceOrient >= 1 && g_deviceOrient <= 4) ? g_deviceOrient : target;
+  if (target == g_sceneOrient) return;
+  g_sceneOrient = target;
+  blog("scene orientation -> %ld (device=%ld mask=%#lx)", g_sceneOrient, dev, mask);
+  id pub = M0(id, getClass("FBMainDisplayLayoutPublisher"), "sharedInstance");
+  if (hasSel(pub, "setInterfaceOrientation:")) M1(void, pub, "setInterfaceOrientation:", long, g_sceneOrient);
+  M1(void, g_scene, "performUpdate:", id, (id)^(id s, id transition) {
+    (void)transition;
+    M1(void, s, "setInterfaceOrientation:", long, g_sceneOrient);
+    if (hasSel(s, "setDeviceOrientation:")) M1(void, s, "setDeviceOrientation:", long, dev);
+    if (hasSel(s, "setDeviceOrientationEventsEnabled:")) M1(void, s, "setDeviceOrientationEventsEnabled:", BOOL, 1);
+  });
+}
+
+static void refreshClientOrientation(void *arg) {
+  (void)arg;
+  if (!g_scene || !M0(BOOL, g_scene, "isValid")) return;
+  id cs = hasSel(g_scene, "uiClientSettings") ? M0(id, g_scene, "uiClientSettings")
+        : (hasSel(g_scene, "clientSettings") ? M0(id, g_scene, "clientSettings") : 0);
+  if (cs) {
+    if (hasSel(cs, "supportedInterfaceOrientations")) {
+      unsigned long cm = M0(unsigned long, cs, "supportedInterfaceOrientations") & (unsigned long)kMaskAllValid;
+      if (cm) {
+        g_clientOrientMask = cm;
+        if (g_actionOrientMask && (g_actionOrientMask & cm)) g_actionOrientMask = 0;
+      }
+    }
+    long pref = 0;
+    if (hasSel(cs, "preferredInterfaceOrientation"))
+      pref = M0(long, cs, "preferredInterfaceOrientation");
+    if ((pref < 1 || pref > 4) && hasSel(cs, "interfaceOrientation"))
+      pref = M0(long, cs, "interfaceOrientation");
+    g_clientPreferredOrient = (pref >= 1 && pref <= 4) ? pref : 0;
+    g_clientOrientLocked = (hasSel(cs, "interfaceOrientationChangesDisabled") &&
+                            M0(BOOL, cs, "interfaceOrientationChangesDisabled")) ? 1 : 0;
+  }
+  syncSceneOrientation(0);
+}
+
 static void clientDidConnect(id self, SEL cmd, id scene, id client) {
   (void)self, (void)cmd, (void)scene, (void)client;
   onMain(0, updateFocus, 0);
+  onMain(0, refreshClientOrientation, 0);
+}
+
+static void sceneDidUpdateClientSettings4(id self, SEL cmd, id scene, id diff, id oldCs, id ctx) {
+  (void)self, (void)cmd, (void)diff, (void)oldCs, (void)ctx;
+  if (scene == g_scene) onMain(0, refreshClientOrientation, 0);
+}
+
+static void sceneDidUpdateClientSettings2(id self, SEL cmd, id scene, id update) {
+  (void)self, (void)cmd, (void)update;
+  if (scene == g_scene) onMain(0, refreshClientOrientation, 0);
+}
+
+static void sceneDidReceiveActions(id self, SEL cmd, id scene, id actions) {
+  (void)self, (void)cmd;
+  if (scene != g_scene || !actions) return;
+  id arr = hasSel(actions, "allObjects") ? M0(id, actions, "allObjects") : 0;
+  long n = (arr && hasSel(arr, "count")) ? M0(long, arr, "count") : 0;
+  for (long i = 0; i < n; i++) {
+    id act = M1(id, arr, "objectAtIndex:", long, i);
+    unsigned long req = 0;
+    if (hasSel(act, "preferences")) {
+      id prefs = M0(id, act, "preferences");
+      if (hasSel(prefs, "interfaceOrientations"))
+        req = M0(unsigned long, prefs, "interfaceOrientations") & (unsigned long)kMaskAllValid;
+    } else if (hasSel(act, "interfaceOrientations")) {
+      req = M0(unsigned long, act, "interfaceOrientations") & (unsigned long)kMaskAllValid;
+    }
+    if (req) g_actionOrientMask = req;
+  }
+  onMain(0, refreshClientOrientation, 0);
+}
+
+static void deviceOrientationDidChange(id self, SEL cmd, id note) {
+  (void)self, (void)cmd, (void)note;
+  id dev = M0(id, getClass("UIDevice"), "currentDevice");
+  long o = hasSel(dev, "orientation") ? M0(long, dev, "orientation") : 0;
+  if (o >= 1 && o <= 4 && o != g_deviceOrient) {
+    g_deviceOrient = o;
+    onMain(0, syncSceneOrientation, 0);
+  }
+}
+
+static void startDeviceOrientation(void) {
+  Class devCls = getClass("UIDevice");
+  id dev = (devCls && hasSel((id)devCls, "currentDevice")) ? M0(id, (id)devCls, "currentDevice") : 0;
+  if (hasSel(dev, "beginGeneratingDeviceOrientationNotifications"))
+    M0(void, dev, "beginGeneratingDeviceOrientationNotifications");
+  long initial = hasSel(dev, "orientation") ? M0(long, dev, "orientation") : 0;
+  if (initial >= 1 && initial <= 4) g_deviceOrient = initial;
+  Class cls = allocateClassPair(getClass("NSObject"), "IPABoardOrientObserver", 0);
+  if (!cls) return;
+  addMethod(cls, selector("deviceOrientationDidChange:"), (void *)deviceOrientationDidChange, "v@:@");
+  registerClassPair(cls);
+  static id orientObserver;
+  orientObserver = make("IPABoardOrientObserver");
+  id nc = M0(id, getClass("NSNotificationCenter"), "defaultCenter");
+  if (orientObserver && hasSel(nc, "addObserver:selector:name:object:")) {
+    ((void(*)(id, SEL, id, SEL, id, id))msgSend)(
+        nc, selector("addObserver:selector:name:object:"),
+        orientObserver, selector("deviceOrientationDidChange:"),
+        str("UIDeviceOrientationDidChangeNotification"), 0);
+  }
 }
 
 static id sceneObserver(void) {
@@ -843,6 +1032,10 @@ static id sceneObserver(void) {
   if (!cls) return 0;
   addMethod(cls, selector("sceneContentStateDidChange:"), (void *)sceneContentStateDidChange, "v@:@");
   addMethod(cls, selector("scene:clientDidConnect:"), (void *)clientDidConnect, "v@:@@");
+  addMethod(cls, selector("scene:didUpdateClientSettingsWithDiff:oldClientSettings:transitionContext:"),
+            (void *)sceneDidUpdateClientSettings4, "v@:@@@@");
+  addMethod(cls, selector("scene:didUpdateClientSettings:"), (void *)sceneDidUpdateClientSettings2, "v@:@@");
+  addMethod(cls, selector("scene:didReceiveActions:"), (void *)sceneDidReceiveActions, "v@:@@");
   registerClassPair(cls);
   return observer = make("IPABoardSceneObserver");
 }
@@ -931,6 +1124,8 @@ static void publishLayout(CGRect frame) {
   M1(void, element, "setLevel:", long, 1);
   M1(void, element, "setFrame:", CGRect, frame);
   M1(void, element, "setReferenceFrame:", CGRect, frame);
+  if (hasSel(publisher, "setInterfaceOrientation:"))
+    M1(void, publisher, "setInterfaceOrientation:", long, g_sceneOrient);
   g_layoutElement = M0(id, M1(id, publisher, "addElement:", id, element), "retain");
   M0(void, element, "release");
   M0(void, publisher, "flush");
@@ -953,6 +1148,18 @@ static void showApp(void) {
 
   dropScene();
   g_drew = 0;
+  g_clientOrientMask = 0;
+  g_actionOrientMask = 0;
+  g_clientPreferredOrient = 0;
+  g_clientOrientLocked = 0;
+  g_reportedMask = 0;
+  g_reportedOrient = 0;
+  g_bundleOrientMask = readBundleOrientMask(g_ident);
+  id curDev = M0(id, getClass("UIDevice"), "currentDevice");
+  long curDevOrient = hasSel(curDev, "orientation") ? M0(long, curDev, "orientation") : 0;
+  if (curDevOrient >= 1 && curDevOrient <= 4) g_deviceOrient = curDevOrient;
+  g_sceneOrient = chooseSceneOrient(g_bundleOrientMask);
+  writeSceneOrientStatus(g_bundleOrientMask, g_sceneOrient);
   Class supportCls = getClass("UISApplicationSupportService");
   if (supportCls && hasSel((id)supportCls, "sharedInstance")) {
     id service = M0(id, (id)supportCls, "sharedInstance");
@@ -976,7 +1183,12 @@ static void showApp(void) {
         if (can(s, "setDisplayConfiguration:")) M1(void, s, "setDisplayConfiguration:", id, display);
         M1(void, s, "setFrame:", CGRect, frame);
         M1(void, s, "setLevel:", double, 1.0);
-        M1(void, s, "setInterfaceOrientation:", long, 1);  // portrait
+        M1(void, s, "setInterfaceOrientation:", long, g_sceneOrient);
+        if (hasSel(s, "setDeviceOrientation:"))
+          M1(void, s, "setDeviceOrientation:", long,
+             (g_deviceOrient >= 1 && g_deviceOrient <= 4) ? g_deviceOrient : g_sceneOrient);
+        if (hasSel(s, "setDeviceOrientationEventsEnabled:"))
+          M1(void, s, "setDeviceOrientationEventsEnabled:", BOOL, 1);
         M1(void, s, "setForeground:", BOOL, 0);
         if (M1(BOOL, s, "respondsToSelector:", SEL, selector("setStatusBarDisabled:")))
           M1(void, s, "setStatusBarDisabled:", BOOL, 1);
@@ -1099,6 +1311,7 @@ static BOOL didFinishLaunching(id self, SEL cmd, id app, id options) {
   startSystemOpenService();
   blog("ready");
   startKeyboard();
+  startDeviceOrientation();
   int marker = open(kRebuild, O_RDONLY);
   if (marker >= 0) {
     close(marker);
@@ -1126,6 +1339,7 @@ int main(int argc, char **argv) {
     return 1;
   }
   dlopen("/System/Library/Frameworks/Foundation.framework/Foundation", RTLD_NOW);
+  dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_NOW);
   void *uikit = dlopen("/System/Library/Frameworks/UIKit.framework/UIKit", RTLD_NOW);
   void *fb = dlopen("/System/Library/PrivateFrameworks/FrontBoard.framework/FrontBoard", RTLD_NOW);
   dlopen("/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices", RTLD_NOW);

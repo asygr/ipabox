@@ -15,9 +15,11 @@ import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.FileReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.RandomAccessFile;
@@ -78,6 +80,9 @@ final class LogShare {
     }
 
     private static final long SNAPSHOT_WINDOW_MS = 250L;
+    private static final long DUMP_WAIT_MS = 1500L;
+    private static final int SIGPWR = 30;
+    private static final int MAX_EXEC_MAP_LINES = 256;
     private static final int SNAPSHOT_TOP_THREADS = 30;
     private static final int SNAPSHOT_MAX_THREADS_PER_PROC = 96;
 
@@ -118,6 +123,7 @@ final class LogShare {
         long startMs = SystemClock.elapsedRealtime();
         List<ProcSnap> procs = new ArrayList<>();
         List<Integer> gpuHostPids = new ArrayList<>();
+        List<Integer> backboardPids = new ArrayList<>();
         String[] entries = null;
         try {
             entries = new File("/proc").list();
@@ -176,21 +182,10 @@ final class LogShare {
                     }
                     procs.add(ps);
                     if (isGpuHost) gpuHostPids.add(pid);
+                    if (isKernel && "backboardd".equals(ps.comm)) backboardPids.add(pid);
                 } catch (ErrnoException | RuntimeException ignored) {
                     // Process exited or restricted concurrently.
                 }
-            }
-        }
-
-        List<String> sigResults = new ArrayList<>();
-        for (int gpid : gpuHostPids) {
-            try {
-                // Only signal libgpuhost.so with SIGUSR1 (Host::dump); ikernel uses SIGPWR and
-                // forwards SIGUSR1 to guest processes.
-                Os.kill(gpid, OsConstants.SIGUSR1);
-                sigResults.add(gpid + ":ok");
-            } catch (ErrnoException | RuntimeException e) {
-                sigResults.add(gpid + ":err(" + e.getMessage() + ")");
             }
         }
 
@@ -240,10 +235,50 @@ final class LogShare {
             }
         }
 
+        // Send dump signals after the CPU sampling window so dump overhead does not skew dTicks.
+        List<String> gpuUsr1Results = new ArrayList<>();
+        List<String> gpuUsr2Results = new ArrayList<>();
+        for (int gpid : gpuHostPids) {
+            try {
+                Os.kill(gpid, OsConstants.SIGUSR1);
+                gpuUsr1Results.add(gpid + ":ok");
+            } catch (ErrnoException | RuntimeException e) {
+                gpuUsr1Results.add(gpid + ":err(" + e.getMessage() + ")");
+            }
+            try {
+                Os.kill(gpid, OsConstants.SIGUSR2);
+                gpuUsr2Results.add(gpid + ":ok");
+            } catch (ErrnoException | RuntimeException e) {
+                gpuUsr2Results.add(gpid + ":err(" + e.getMessage() + ")");
+            }
+        }
+
+        List<String> bbPwrResults = new ArrayList<>();
+        StringBuilder bbMaps = new StringBuilder();
+        for (int bpid : backboardPids) {
+            try {
+                // ikernel maps kDumpSignal to SIGPWR (30) to dump guest and host stacks safely.
+                Os.kill(bpid, SIGPWR);
+                bbPwrResults.add(bpid + ":ok");
+            } catch (ErrnoException | RuntimeException e) {
+                bbPwrResults.add(bpid + ":err(" + e.getMessage() + ")");
+            }
+            String execMaps = readExecutableMaps(bpid);
+            if (!execMaps.isEmpty()) {
+                bbMaps.append("--- pid ").append(bpid).append(" ---\n").append(execMaps);
+            }
+        }
+
+        if (!gpuHostPids.isEmpty() || !backboardPids.isEmpty()) {
+            SystemClock.sleep(DUMP_WAIT_MS);
+        }
+
         sb.append("Collected: ").append(new Date()).append('\n');
         sb.append("Sample window: ").append(elapsedMs).append(" ms\n");
         sb.append("Processes: ").append(procs.size()).append(", Threads: ").append(allThreads.size()).append('\n');
-        sb.append("gpu-host SIGUSR1: ").append(sigResults.isEmpty() ? "none" : String.join(", ", sigResults)).append('\n');
+        sb.append("gpu-host SIGUSR1: ").append(gpuUsr1Results.isEmpty() ? "none" : String.join(", ", gpuUsr1Results)).append('\n');
+        sb.append("gpu-host SIGUSR2: ").append(gpuUsr2Results.isEmpty() ? "none" : String.join(", ", gpuUsr2Results)).append('\n');
+        sb.append("backboardd SIGPWR: ").append(bbPwrResults.isEmpty() ? "none" : String.join(", ", bbPwrResults)).append('\n');
 
         allThreads.sort((a, b) -> {
             int cmp = Long.compare(b.delta, a.delta);
@@ -292,7 +327,29 @@ final class LogShare {
                 }
             }
         }
+        if (bbMaps.length() > 0) {
+            sb.append("\n=== backboardd executable maps ===\n").append(bbMaps);
+        }
         return sb.toString();
+    }
+
+    private static String readExecutableMaps(int pid) {
+        StringBuilder out = new StringBuilder(4096);
+        int count = 0;
+        try (BufferedReader br = new BufferedReader(new FileReader("/proc/" + pid + "/maps"))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                int sp1 = line.indexOf(' ');
+                if (sp1 < 0 || sp1 + 4 >= line.length()) continue;
+                String perms = line.substring(sp1 + 1, sp1 + 5);
+                if (!perms.startsWith("r-xp") && !perms.startsWith("--xp")) continue;
+                out.append(line).append('\n');
+                if (++count >= MAX_EXEC_MAP_LINES) break;
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // Process exited or maps unreadable.
+        }
+        return out.toString();
     }
 
     private static boolean shouldDumpProcThreads(ProcSnap ps) {

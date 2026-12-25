@@ -190,6 +190,15 @@ final class ContainerBridge {
         return readSmallFile(new File(controlDir(c), ".foreground"));
     }
 
+    static void clearSceneOrientState(Context c) {
+        File f = new File(controlDir(c), ".scene-orient");
+        if (f.exists()) f.delete();
+    }
+
+    static String readSceneOrientState(Context c) {
+        return readSmallFile(new File(controlDir(c), ".scene-orient"));
+    }
+
     static void clearForegroundStateIfMatches(Context c, String bundleId) {
         if (bundleId == null || bundleId.isEmpty()) return;
         String fg = readForegroundState(c);

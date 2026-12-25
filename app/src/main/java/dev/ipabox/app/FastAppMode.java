@@ -178,6 +178,7 @@ final class FastAppMode {
         }
         ContainerBridge.clearLastLaunchResult(c);
         ContainerBridge.clearForegroundState(c);
+        ContainerBridge.clearSceneOrientState(c);
         if (!writeTarget(root, bundleId)) return false;
         boolean signaled = AppBack.signalFifo(new File(root, "private/var/idroid/app-open"), (byte) '\n');
         if (signaled) Log.i(TAG, "ipa-board switch -> " + bundleId);

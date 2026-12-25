@@ -90,6 +90,57 @@ final class AppRegistry {
             return 512 + (info.icon == null ? 0 : info.icon.getAllocationByteCount());
         }
     };
+    private static final java.util.concurrent.ConcurrentHashMap<String, Integer> ORIENT_MASK_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    static int getCachedOrientMask(String bundleId) {
+        if (bundleId == null || bundleId.isEmpty()) return 0;
+        Integer v = ORIENT_MASK_CACHE.get(bundleId);
+        return v != null ? v : 0;
+    }
+
+    static int readOrientMask(AppInfo app, boolean isPad) {
+        if (app == null || app.bundleDir == null) return 0;
+        File plist = new File(app.bundleDir, "Info.plist");
+        if (!plist.isFile()) return 0;
+        try {
+            Map<String, Object> map = BinaryPlist.parse(plist);
+            Object raw = map.get(isPad
+                    ? "UISupportedInterfaceOrientations~ipad"
+                    : "UISupportedInterfaceOrientations~iphone");
+            if (!(raw instanceof List<?>) || ((List<?>) raw).isEmpty()) {
+                raw = map.get("UISupportedInterfaceOrientations");
+            }
+            int mask = 0;
+            if (raw instanceof List<?>) {
+                for (Object item : (List<?>) raw) {
+                    if (!(item instanceof String)) continue;
+                    switch (((String) item).trim()) {
+                        case "UIInterfaceOrientationPortrait":
+                            mask |= (1 << 1);
+                            break;
+                        case "UIInterfaceOrientationPortraitUpsideDown":
+                            mask |= (1 << 2);
+                            break;
+                        case "UIInterfaceOrientationLandscapeRight":
+                            mask |= (1 << 3);
+                            break;
+                        case "UIInterfaceOrientationLandscapeLeft":
+                            mask |= (1 << 4);
+                            break;
+                        default:
+                            break;
+                    }
+                }
+            }
+            if (mask != 0 && app.bundleId != null && !app.bundleId.isEmpty()) {
+                ORIENT_MASK_CACHE.put(app.bundleId, mask);
+            }
+            return mask;
+        } catch (IOException e) {
+            return 0;
+        }
+    }
 
     static final class AppInfo {
         final String bundleId;
