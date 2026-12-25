@@ -348,7 +348,15 @@ public final class ContainerSettings {
 
     static boolean isLiteModeEnabled(Context c) {
         SharedPreferences p = prefs(c);
-        return p.getBoolean(KEY_LITE_MODE, false) || p.getBoolean(KEY_SINGLE_APP_MODE, false);
+        if (p.contains(KEY_LITE_MODE)) {
+            return p.getBoolean(KEY_LITE_MODE, false);
+        }
+        if (p.contains(KEY_SINGLE_APP_MODE)) {
+            return p.getBoolean(KEY_SINGLE_APP_MODE, false);
+        }
+        // 1.5 GB Streamed Firmware pre-fetches the lean ipa-board boot profile (~36 core daemons);
+        // default Fast Lite Mode to ON unless the user explicitly turns it off in Settings.
+        return LazyStore.isStreamedRoot(c);
     }
 
     static void setLiteModeEnabled(Context c, boolean enabled) {

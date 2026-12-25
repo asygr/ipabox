@@ -391,12 +391,23 @@ private fun SetupScreen(
             return@LaunchedEffect
         }
         firstBootOnCpu = withContext(Dispatchers.IO) { Kernel.isRunningOnCpu(appContext) }
+        val isStreamed = withContext(Dispatchers.IO) { LazyStore.isStreamedRoot(appContext) }
         val bootGen = Kernel.generation()
         val startMs = SystemClock.uptimeMillis()
+        var lastFetchedBytes = -1L
+        var lastProgressMs = startMs
         while (isActive) {
-            val elapsedSec = ((SystemClock.uptimeMillis() - startMs) / 1000L).toInt()
+            val nowMs = SystemClock.uptimeMillis()
+            val elapsedSec = ((nowMs - startMs) / 1000L).toInt()
             firstBootElapsedSec = elapsedSec
             val (iconReady, homeReady, running) = withContext(Dispatchers.IO) {
+                if (isStreamed) {
+                    val prog = LazyStore.readProgress(appContext)
+                    if (prog != null && prog.fetchedBytes > lastFetchedBytes) {
+                        lastFetchedBytes = prog.fetchedBytes
+                        lastProgressMs = nowMs
+                    }
+                }
                 Triple(!Setup.firstBoot(appContext), HomeReady.isReady(appContext), Kernel.isHealthy(appContext))
             }
             firstBootIconReady = iconReady
@@ -414,8 +425,9 @@ private fun SetupScreen(
                 firstBootInitState = FirstBootInitState.FAILED
                 break
             }
-            val timeoutSec = if (firstBootOnCpu) 300 else 180
-            if (elapsedSec >= timeoutSec) {
+            val timeoutSec = if (firstBootOnCpu || isStreamed) 360 else 180
+            val idleSec = ((nowMs - lastProgressMs) / 1000L).toInt()
+            if (elapsedSec >= timeoutSec && (!isStreamed || idleSec >= 120)) {
                 firstBootInitState = FirstBootInitState.TIMEOUT
                 break
             }

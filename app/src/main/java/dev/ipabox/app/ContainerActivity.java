@@ -2137,6 +2137,9 @@ public class ContainerActivity extends Activity {
                 }
             }
             long timeoutMs = bootReadyTimeoutMs(firstBoot, cpuMode);
+            if (LazyStore.isStreamedRoot(getApplicationContext())) {
+                timeoutMs = Math.max(timeoutMs, 300_000L);
+            }
             if (elapsedMs >= timeoutMs) {
                 String target = activeLaunchBundleId;
                 Log.w("IpaBox", target + " timed out waiting for iOS home-ready (" + elapsedMs + "ms), returning to IpaBox");

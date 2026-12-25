@@ -10,17 +10,28 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
+import android.os.SystemClock;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.attribute.FileTime;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -52,6 +63,8 @@ final class LogShare {
                     + "\n- GPU driver: " + GpuHost.driverSummary(c, home)
                     + ExitReport.archiveDetail(c, ExitReport.guestSystem(c))
                     + "\n\n" + listing(home));
+            String threadsSnapshot = captureRuntimeSnapshot();
+            text(out, "threads-snapshot.txt", threadsSnapshot);
             for (String name : LOGS) tail(out, name, new File(home, name), LOG_TAIL);
             for (String name : SETTINGS) tail(out, name, new File(home, name), LOG_TAIL);
             tail(out, "ipabox-daemon.log", new File(home, "root/private/var/mobile/Media/IpaBoxControl/.daemon.log"), CRASH_TAIL);
@@ -62,6 +75,350 @@ final class LogShare {
             logcat(out);
             for (String d : CRASH_DIRS) crashReports(out, new File(home, d));
         });
+    }
+
+    private static final long SNAPSHOT_WINDOW_MS = 250L;
+    private static final int SNAPSHOT_TOP_THREADS = 30;
+    private static final int SNAPSHOT_MAX_THREADS_PER_PROC = 96;
+
+    private static final class ProcStat {
+        char state = '?';
+        long ticks = -1L;
+        int cpu = -1;
+    }
+
+    private static final class ThreadSnap {
+        int pid;
+        int tid;
+        String procLabel;
+        String comm;
+        char state = '?';
+        long ticks1 = -1L;
+        long ticks2 = -1L;
+        long delta = 0L;
+        int cpu = -1;
+        String wchan = "-";
+    }
+
+    private static final class ProcSnap {
+        int pid;
+        String kind;
+        String comm;
+        String cmdline;
+        char state = '?';
+        long deltaTicks = 0L;
+        boolean hasNonSleeping = false;
+        final List<ThreadSnap> threads = new ArrayList<>();
+    }
+
+    private static String captureRuntimeSnapshot() {
+        StringBuilder sb = new StringBuilder(8192);
+        int myUid = android.os.Process.myUid();
+        int myPid = android.os.Process.myPid();
+        long startMs = SystemClock.elapsedRealtime();
+        List<ProcSnap> procs = new ArrayList<>();
+        List<Integer> gpuHostPids = new ArrayList<>();
+        String[] entries = null;
+        try {
+            entries = new File("/proc").list();
+        } catch (RuntimeException ignored) {
+            // /proc listing unavailable.
+        }
+        if (entries != null) {
+            for (String entry : entries) {
+                int pid = parsePositiveInt(entry);
+                if (pid <= 0) continue;
+                String dir = "/proc/" + entry;
+                try {
+                    if (Os.stat(dir).st_uid != myUid) continue;
+                    String exe = null;
+                    try {
+                        exe = Os.readlink(dir + "/exe");
+                    } catch (ErrnoException | RuntimeException ignored) {
+                        // Ignore processes whose exe link is unreadable.
+                    }
+                    boolean isGpuHost = exe != null && exe.contains("/libgpuhost.so");
+                    boolean isKernel = exe != null && exe.contains("/libikernel.so");
+                    if (!isGpuHost && !isKernel && pid != myPid) continue;
+
+                    ProcSnap ps = new ProcSnap();
+                    ps.pid = pid;
+                    ps.kind = isGpuHost ? "gpu-host" : (isKernel ? "ikernel" : "app");
+                    ps.comm = safeReadLine(new File(dir, "comm"), 128);
+                    if (ps.comm == null || ps.comm.isEmpty()) ps.comm = "?";
+                    ps.cmdline = safeReadCmdline(new File(dir, "cmdline"), 160);
+                    ProcStat pstat = parseProcStat(safeReadText(new File(dir, "stat"), 1024));
+                    if (pstat != null) ps.state = pstat.state;
+
+                    String procLabel = shortProcLabel(ps);
+                    String[] tids = new File(dir, "task").list();
+                    if (tids != null) {
+                        for (String tidStr : tids) {
+                            int tid = parsePositiveInt(tidStr);
+                            if (tid <= 0) continue;
+                            File tdir = new File(dir + "/task/" + tidStr);
+                            ProcStat tstat = parseProcStat(safeReadText(new File(tdir, "stat"), 1024));
+                            if (tstat == null) continue;
+                            ThreadSnap ts = new ThreadSnap();
+                            ts.pid = pid;
+                            ts.tid = tid;
+                            ts.procLabel = procLabel;
+                            String tcomm = safeReadLine(new File(tdir, "comm"), 64);
+                            ts.comm = (tcomm != null && !tcomm.isEmpty()) ? tcomm : "?";
+                            ts.state = tstat.state;
+                            ts.ticks1 = tstat.ticks;
+                            ts.ticks2 = tstat.ticks;
+                            ts.cpu = tstat.cpu;
+                            String w = safeReadLine(new File(tdir, "wchan"), 96);
+                            ts.wchan = (w != null && !w.isEmpty()) ? w : "-";
+                            ps.threads.add(ts);
+                        }
+                    }
+                    procs.add(ps);
+                    if (isGpuHost) gpuHostPids.add(pid);
+                } catch (ErrnoException | RuntimeException ignored) {
+                    // Process exited or restricted concurrently.
+                }
+            }
+        }
+
+        List<String> sigResults = new ArrayList<>();
+        for (int gpid : gpuHostPids) {
+            try {
+                // Only signal libgpuhost.so with SIGUSR1 (Host::dump); ikernel uses SIGPWR and
+                // forwards SIGUSR1 to guest processes.
+                Os.kill(gpid, OsConstants.SIGUSR1);
+                sigResults.add(gpid + ":ok");
+            } catch (ErrnoException | RuntimeException e) {
+                sigResults.add(gpid + ":err(" + e.getMessage() + ")");
+            }
+        }
+
+        if (!procs.isEmpty()) {
+            SystemClock.sleep(SNAPSHOT_WINDOW_MS);
+        }
+        long elapsedMs = Math.max(0L, SystemClock.elapsedRealtime() - startMs);
+
+        List<ThreadSnap> allThreads = new ArrayList<>();
+        for (ProcSnap ps : procs) {
+            Map<Integer, ThreadSnap> byTid = new HashMap<>(ps.threads.size() * 2 + 1);
+            for (ThreadSnap ts : ps.threads) {
+                byTid.put(ts.tid, ts);
+            }
+            String taskPath = "/proc/" + ps.pid + "/task";
+            String[] tids = null;
+            try {
+                tids = new File(taskPath).list();
+            } catch (RuntimeException ignored) {
+                // Process exited during window.
+            }
+            if (tids != null) {
+                for (String tidStr : tids) {
+                    int tid = parsePositiveInt(tidStr);
+                    ThreadSnap ts = byTid.get(tid);
+                    if (ts == null) continue;
+                    File tdir = new File(taskPath + "/" + tidStr);
+                    ProcStat tstat = parseProcStat(safeReadText(new File(tdir, "stat"), 1024));
+                    if (tstat != null) {
+                        ts.state = tstat.state;
+                        ts.ticks2 = tstat.ticks;
+                        ts.cpu = tstat.cpu;
+                        if (ts.ticks1 >= 0L && ts.ticks2 >= ts.ticks1) {
+                            ts.delta = ts.ticks2 - ts.ticks1;
+                        }
+                    }
+                    String w = safeReadLine(new File(tdir, "wchan"), 96);
+                    if (w != null && !w.isEmpty()) ts.wchan = w;
+                }
+            }
+            ps.deltaTicks = 0L;
+            ps.hasNonSleeping = false;
+            for (ThreadSnap ts : ps.threads) {
+                ps.deltaTicks += ts.delta;
+                if (isInterestingState(ts.state)) ps.hasNonSleeping = true;
+                allThreads.add(ts);
+            }
+        }
+
+        sb.append("Collected: ").append(new Date()).append('\n');
+        sb.append("Sample window: ").append(elapsedMs).append(" ms\n");
+        sb.append("Processes: ").append(procs.size()).append(", Threads: ").append(allThreads.size()).append('\n');
+        sb.append("gpu-host SIGUSR1: ").append(sigResults.isEmpty() ? "none" : String.join(", ", sigResults)).append('\n');
+
+        allThreads.sort((a, b) -> {
+            int cmp = Long.compare(b.delta, a.delta);
+            if (cmp != 0) return cmp;
+            cmp = Boolean.compare(isInterestingState(b.state), isInterestingState(a.state));
+            if (cmp != 0) return cmp;
+            return Long.compare(b.ticks2, a.ticks2);
+        });
+
+        sb.append("\n=== Top Active / Non-Sleeping Threads ===\n");
+        int shown = 0;
+        for (ThreadSnap ts : allThreads) {
+            if (ts.delta <= 0L && !isInterestingState(ts.state)) continue;
+            appendThreadLine(sb, ts, true);
+            if (++shown >= SNAPSHOT_TOP_THREADS) break;
+        }
+        if (shown == 0) sb.append("(none)\n");
+
+        procs.sort((a, b) -> {
+            int cmp = Long.compare(b.deltaTicks, a.deltaTicks);
+            if (cmp != 0) return cmp;
+            return Integer.compare(a.pid, b.pid);
+        });
+
+        sb.append("\n=== Processes ===\n");
+        for (ProcSnap ps : procs) {
+            sb.append("pid=").append(ps.pid)
+                    .append(" kind=").append(ps.kind)
+                    .append(" state=").append(ps.state)
+                    .append(" threads=").append(ps.threads.size())
+                    .append(" dTicks=").append(ps.deltaTicks)
+                    .append(" comm=").append(ps.comm);
+            if (!ps.cmdline.isEmpty()) sb.append(" cmd=").append(ps.cmdline);
+            sb.append('\n');
+            if (shouldDumpProcThreads(ps)) {
+                ps.threads.sort(Comparator.<ThreadSnap>comparingLong(t -> t.delta).reversed()
+                        .thenComparing(t -> !isInterestingState(t.state))
+                        .thenComparingLong(t -> -Math.max(0L, t.ticks2)));
+                int limit = Math.min(ps.threads.size(), SNAPSHOT_MAX_THREADS_PER_PROC);
+                for (int i = 0; i < limit; i++) {
+                    sb.append("  ");
+                    appendThreadLine(sb, ps.threads.get(i), false);
+                }
+                if (ps.threads.size() > limit) {
+                    sb.append("  ... (").append(ps.threads.size() - limit).append(" more threads)\n");
+                }
+            }
+        }
+        return sb.toString();
+    }
+
+    private static boolean shouldDumpProcThreads(ProcSnap ps) {
+        if ("gpu-host".equals(ps.kind)) return true;
+        if (ps.deltaTicks > 0L || ps.hasNonSleeping) return true;
+        String label = ps.comm + " " + ps.cmdline;
+        return label.contains("backboardd")
+                || label.contains("SpringBoard")
+                || label.contains("ipabox-daemon")
+                || label.contains("ipa-board");
+    }
+
+    private static boolean isInterestingState(char state) {
+        return state == 'R' || state == 'D' || state == 'T' || state == 't' || state == 'Z';
+    }
+
+    private static void appendThreadLine(StringBuilder sb, ThreadSnap ts, boolean withProc) {
+        if (withProc) {
+            sb.append(ts.pid).append('/').append(ts.tid).append(' ').append(ts.procLabel).append(' ');
+        } else {
+            sb.append("tid=").append(ts.tid).append(' ');
+        }
+        sb.append('[').append(ts.comm).append("] state=").append(ts.state)
+                .append(" dTicks=").append(ts.delta)
+                .append(" total=").append(ts.ticks2)
+                .append(" cpu=").append(ts.cpu)
+                .append(" wchan=").append(ts.wchan)
+                .append('\n');
+    }
+
+    private static String shortProcLabel(ProcSnap ps) {
+        String cmd = ps.cmdline;
+        if (!cmd.isEmpty()) {
+            int sp = cmd.indexOf(' ');
+            String first = sp > 0 ? cmd.substring(0, sp) : cmd;
+            int slash = first.lastIndexOf('/');
+            if (slash >= 0 && slash + 1 < first.length()) first = first.substring(slash + 1);
+            if (!first.isEmpty()) return first;
+        }
+        return ps.comm;
+    }
+
+    private static int parsePositiveInt(String s) {
+        if (s == null || s.isEmpty()) return -1;
+        int v = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') return -1;
+            v = v * 10 + (c - '0');
+            if (v < 0) return -1;
+        }
+        return v;
+    }
+
+    private static String safeReadText(File f, int maxBytes) {
+        byte[] buf = new byte[maxBytes];
+        try (FileInputStream in = new FileInputStream(f)) {
+            int off = 0;
+            while (off < buf.length) {
+                int n = in.read(buf, off, buf.length - off);
+                if (n <= 0) break;
+                off += n;
+            }
+            if (off <= 0) return null;
+            return new String(buf, 0, off, StandardCharsets.US_ASCII);
+        } catch (IOException | RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static String safeReadLine(File f, int maxBytes) {
+        String text = safeReadText(f, maxBytes);
+        if (text == null) return null;
+        int end = 0;
+        while (end < text.length() && text.charAt(end) != '\n' && text.charAt(end) != '\r' && text.charAt(end) != '\0') {
+            end++;
+        }
+        return text.substring(0, end).trim();
+    }
+
+    private static String safeReadCmdline(File f, int maxBytes) {
+        byte[] buf = new byte[maxBytes];
+        try (FileInputStream in = new FileInputStream(f)) {
+            int n = in.read(buf);
+            if (n <= 0) return "";
+            StringBuilder sb = new StringBuilder(n);
+            boolean prevSpace = true;
+            for (int i = 0; i < n; i++) {
+                int b = buf[i] & 0xff;
+                if (b == 0 || b == '\n' || b == '\r' || b == '\t') {
+                    if (!prevSpace) {
+                        sb.append(' ');
+                        prevSpace = true;
+                    }
+                } else {
+                    sb.append(b >= 32 && b < 127 ? (char) b : '?');
+                    prevSpace = false;
+                }
+            }
+            return sb.toString().trim();
+        } catch (IOException | RuntimeException ignored) {
+            return "";
+        }
+    }
+
+    private static ProcStat parseProcStat(String text) {
+        if (text == null) return null;
+        int closeParen = text.lastIndexOf(')');
+        if (closeParen < 0 || closeParen + 2 >= text.length()) return null;
+        String[] fields = text.substring(closeParen + 2).trim().split("\\s+");
+        if (fields.length <= 12 || fields[0].isEmpty()) return null;
+        ProcStat s = new ProcStat();
+        s.state = fields[0].charAt(0);
+        try {
+            s.ticks = Long.parseLong(fields[11]) + Long.parseLong(fields[12]);
+        } catch (NumberFormatException ignored) {
+            s.ticks = -1L;
+        }
+        if (fields.length > 36) {
+            try {
+                s.cpu = Integer.parseInt(fields[36]);
+            } catch (NumberFormatException ignored) {
+                s.cpu = -1;
+            }
+        }
+        return s;
     }
 
     private static int thermalStatus(Context c) {
