@@ -1,0 +1,84 @@
+From: Kebin Wang <wangkebin1997@gmail.com>
+Subject: [PATCH] bundle: avoid RgfxReplyReader self-deadlock when RgfxSharedEvent deallocates concurrently
+
+When `-[RgfxSharedEvent rgfxRegisterWithReplyReader:]` registers its listener
+callback on `RgfxReplyReader`, capturing `__weak RgfxSharedEvent *` directly by
+value inside the C++ lambda causes `std::function` copy/move operations (such
+as `std::vector` reallocation inside `RgfxReplyReader::listenersOf()`) to call
+Apple `libobjc`'s `_objc_copyWeak` while `RgfxReplyReader::m_mutex` is held.
+
+In `libobjc.A.dylib`, `objc_copyWeak(dst, src)` executes:
+  id tmp = objc_loadWeakRetained(src);
+  objc_initWeak(dst, tmp);
+  objc_release(tmp);
+
+If another thread drops the last external strong reference to `RgfxSharedEvent`
+between `objc_loadWeakRetained` and `objc_release`, `objc_release(tmp)`
+synchronously invokes `-[RgfxSharedEvent dealloc]` on `RgfxCompletionThread`,
+which calls `_reader->removeEventListener(_eventToken)` and attempts to lock the
+same non-recursive `RgfxReplyReader::m_mutex` (`psynch_mutexwait`), permanently
+deadlocking `RgfxCompletionThread` and freezing `backboardd` (`-[RgfxCmdBuffer
+commitAndWaitUntilSubmitted]`).
+
+Fix this in two places:
+1. Wrap the `__weak RgfxSharedEvent *` inside a heap-allocated, reference-counted
+   box (`std::shared_ptr<RgfxWeakSharedEventBox>`) captured by the lambda so
+   copying or moving `std::function` under `m_mutex` only touches the atomic
+   `std::shared_ptr` refcount and never invokes `objc_copyWeak` or `dealloc`.
+2. Move erased `std::function` callbacks out of `m_eventListeners` before
+   unlocking `m_mutex` in `RgfxReplyReader::removeEventListener()` so callback
+   destruction always runs outside `m_mutex`.
+---
+ guest/bundle/RgfxReplyReader.cpp | 11 ++++++++---
+ guest/bundle/RgfxSharedEvent.mm  | 16 ++++++++++++----
+ 2 files changed, 20 insertions(+), 7 deletions(-)
+
+diff --git a/guest/bundle/RgfxReplyReader.cpp b/guest/bundle/RgfxReplyReader.cpp
+index 1111111..2222222 100644
+--- a/guest/bundle/RgfxReplyReader.cpp
++++ b/guest/bundle/RgfxReplyReader.cpp
+@@ -95,9 +95,14 @@ uint64_t RgfxReplyReader::addEventListener(
+ 
+ void RgfxReplyReader::removeEventListener(uint64_t token) {
+-    std::lock_guard<std::mutex> lock(m_mutex);
+-    m_eventListeners.erase(token);
++    EventCallback removed;
++    {
++        std::lock_guard<std::mutex> lock(m_mutex);
++        auto it = m_eventListeners.find(token);
++        if (it != m_eventListeners.end()) {
++            removed = std::move(it->second.callback);
++            m_eventListeners.erase(it);
++        }
++    }
+ }
+ 
+diff --git a/guest/bundle/RgfxSharedEvent.mm b/guest/bundle/RgfxSharedEvent.mm
+index 3333333..4444444 100644
+--- a/guest/bundle/RgfxSharedEvent.mm
++++ b/guest/bundle/RgfxSharedEvent.mm
+@@ -1,5 +1,12 @@
++#include <memory>
++
++namespace {
++struct RgfxWeakSharedEventBox {
++    __weak RgfxSharedEvent *event;
++    explicit RgfxWeakSharedEventBox(RgfxSharedEvent *ev) : event(ev) {}
++};
++} // namespace
++
+ - (void)rgfxRegisterWithReplyReader:(RgfxReplyReader *)reader {
+     if (!reader || _reader)
+         return;
+     _reader = reader;
+-    __weak RgfxSharedEvent *weakSelf = self;
++    auto weakBox = std::make_shared<RgfxWeakSharedEventBox>(self);
+     uint64_t objId = [self rgfxObjId];
+-    _eventToken = reader->addEventListener(objId, [weakSelf](const RgfxEventSignalled &ev) {
+-        RgfxSharedEvent *strongSelf = weakSelf;
++    _eventToken = reader->addEventListener(objId, [weakBox](const RgfxEventSignalled &ev) {
++        RgfxSharedEvent *strongSelf = weakBox->event;
+         if (strongSelf)
+             [strongSelf rgfxRaiseTo:ev.value];
+     });
+ }

@@ -287,6 +287,10 @@ val stageRuntimeBinaries = tasks.register("stageRuntimeBinaries") {
             if (bundleDst.exists()) bundleDst.deleteRecursively()
             customGpuBundleDir.copyRecursively(bundleDst, overwrite = true)
         }
+        ReimsGraphicsDeadlockPatcher.patchIfNeeded(
+            File(assetsRoot, "gpu/reims-graphics.bundle/reims-graphics"),
+            logger,
+        )
 
         val customDaemonsDir = File(customDaemonsDirProp.get())
         if (customDaemonsDir.isDirectory) {
@@ -377,4 +381,259 @@ dependencies {
     implementation("androidx.compose.material3:material3:1.4.0")
     implementation("androidx.compose.material:material-icons-extended:1.7.8")
     implementation(files("libs/hiddenapibypass-6.2.jar"))
+}
+
+object ReimsGraphicsDeadlockPatcher {
+    private const val BUNDLE_IDENT = "ai.aneesiqbal.reims-graphics"
+    private const val MH_MAGIC_64 = (0xFEEDFACFL).toInt()
+    private const val LC_SEGMENT_64 = 0x19
+    private const val LC_CODE_SIGNATURE = 0x1D
+    private const val MH_EXECUTE = 0x2
+    private const val PAGE_SHIFT = 14
+    private const val PAGE_SIZE = 1 shl PAGE_SHIFT
+
+    private const val OFF_REGISTER = 0x0FBD74
+    private const val OFF_FUNC_METHODS = 0x0FCFB4
+    private const val OFF_REGISTER_LSDA = 0x1380F0
+
+    private val ORIG_REGISTER = hex(
+        "7f2303d5ffc301d1f65704a9f44f05a9fd7b06a9fd830191280400d0080d44f9" +
+            "080140f9a8831df8020600b4f30300aae80400d008e58ab90800088b080140f9" +
+            "480500b5f40302aae80400d008f98ab96802088b020100f9e0430091e10313aa" +
+            "cf830094e00313aab78c0094f50300aae0230091e1430091a9830094f6630091" +
+            "ff1b00f91004009010820b9110420091f10316aab1b0edf2300ac1daf00f00f9" +
+            "c0220091e1230091c9830094d68201f8e02300919e830094e2630091e00314aa" +
+            "e10315aada7bff97e80400d008fd8ab96802088b000100f9e0630091ba47fd97" +
+            "e043009192830094a8835df8290400d0290d44f9290140f93f0108ebc1000054" +
+            "fd7b46a9f44f45a9f65744a9ffc30191ff0f5fd602820094f30300aae0630091" +
+            "a947fd9702000014f30300aae04300917f83009402000014f30300aae00313aa" +
+            "df800094",
+    )
+
+    private val PATCHED_REGISTER = hex(
+        "7f2303d5ffc301d1f65704a9f44f05a9fd7b06a9fd830191280400d0080d44f9" +
+            "080140f9a8831df8620400b4f30300aae90400d028e58ab9086868f8c80300b5" +
+            "f40302aa28f98ab9626a28f8e00313aabd8c0094f50300aa0002805208820094" +
+            "f60300aadf0600f9e10313aacc830094e86300911004009010c20b91f10308aa" +
+            "b1b0edf2300ac1daf0db01a9ffa302a9e20308aae00314aae10315aae47bff97" +
+            "e80400d008fd8ab9606a28f8e0630091c547fd97a8835df8290400d0290d44f9" +
+            "290140f93f0108ebc1000054fd7b46a9f44f45a9f65744a9ffc30191ff0f5fd6" +
+            "0f820094f30300aae0630091b647fd97e00313aaf28000947f2303d5f657bda9" +
+            "f44f01a9fd7b02a9fd830091200100b408200091090080920801e9f8a80000b5" +
+            "f30300aa82830094e00313aac8810094fd7b42a9f44f41a9f657c3a8ff0f5fd6" +
+            "1f2003d5",
+    )
+
+    private val ORIG_FUNC_METHODS = hex(
+        "7f2303d5f44fbea9fd7b01a9fd430091f30300aa00200091357f0094e00313aa" +
+            "fd7b41a9f44fc2a8ff0f5fd67f2303d5f44fbea9fd7b01a9fd430091f30300aa" +
+            "002000912a7f0094e00313aafd7b41a9f44fc2a8ff2303d5d0071eca5000f0b6" +
+            "208e38d46a7d00147f2303d5f44fbea9fd7b01a9fd430091f30300aa00028052" +
+            "6f7d0094f40300aaf00300d010820b9110420091f10300aab1b0edf2300ac1da" +
+            "108400f8612200910d7f0094e00314aafd7b41a9f44fc2a8ff0f5fd6e80301aa" +
+            "f00300d010820b9110420091f10301aab1b0edf2300ac1da108500f801200091" +
+            "e00308aafe7e001400200091007f0014000100b4100040f9f10300aab1b0edf2" +
+            "301ac1da018e40f8b0c3e4f230081fd7c0035fd67f2303d5ffc300d1f44f01a9" +
+            "fd7b02a9fd830091f30301aa002000910f7f0094e00700f9800000b4620e40f9" +
+            "e00740f929880094e00740f9fd7b42a9f44f41a9ffc30091ff2303d5d0071eca" +
+            "5000f0b6208e38d4297f0014f30300aae00740f9267f0094e00313aa407c0094",
+    )
+
+    private val PATCHED_FUNC_METHODS = hex(
+        "7f2303d5f44fbea9fd7b01a9fd430091f30300aa000440f9a8fbff97e00313aa" +
+            "fd7b41a9f44fc2a8ff0f5fd67f2303d5f44fbea9fd7b01a9fd430091f30300aa" +
+            "000440f99dfbff97e00313aafd7b41a9f44fc2a8ff2303d5d0071eca5000f0b6" +
+            "208e38d46a7d00147f2303d5f44fbea9fd7b01a9fd430091f30300aa00028052" +
+            "6f7d0094f00300d010c20b91f10300aab1b0edf2300ac1da680640f9102000a9" +
+            "0821009129008052090129f81f2003d5fd7b41a9f44fc2a8ff0f5fd6f00300d0" +
+            "10c20b91f10301aab1b0edf2300ac1da080440f9302000a90821009129008052" +
+            "090129f8c0035fd6000440f973fbff17000100b4100040f9f10300aab1b0edf2" +
+            "301ac1da018e40f8b0c3e4f230081fd7c0035fd67f2303d5ffc300d1f44f01a9" +
+            "fd7b02a9fd830091f30301aa000440f90f7f0094e00700f9800000b4620e40f9" +
+            "e00740f929880094e00740f9fd7b42a9f44f41a9ffc30091ff2303d5d0071eca" +
+            "5000f0b6208e38d4297f0014f30300aae00740f9267f0094e00313aa407c0094",
+    )
+
+    private val ORIG_REGISTER_LSDA = hex(
+        "ffff012b580cb802006408a802006c4cb80200b80110980200e00108b80200e8" +
+            "01440000ac0208b80200b40210000000",
+    )
+
+    private val PATCHED_REGISTER_LSDA = hex(
+        "ffff01110090010000900110e40100a001a40100000000000000000000000000" +
+            "00000000000000000000000000000000",
+    )
+
+    private fun hex(s: String): ByteArray =
+        ByteArray(s.length / 2) { i -> s.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+
+    private fun matchesAt(buf: ByteArray, offset: Int, expected: ByteArray): Boolean {
+        if (offset < 0 || offset + expected.size > buf.size) return false
+        for (i in expected.indices) {
+            if (buf[offset + i] != expected[i]) return false
+        }
+        return true
+    }
+
+    fun patchIfNeeded(binaryFile: File, logger: org.gradle.api.logging.Logger) {
+        val raw = binaryFile.readBytes()
+        if (matchesAt(raw, OFF_REGISTER, PATCHED_REGISTER) &&
+            matchesAt(raw, OFF_FUNC_METHODS, PATCHED_FUNC_METHODS) &&
+            matchesAt(raw, OFF_REGISTER_LSDA, PATCHED_REGISTER_LSDA)
+        ) {
+            logger.lifecycle("reims-graphics already includes RgfxSharedEvent deadlock fix.")
+            return
+        }
+        if (!matchesAt(raw, OFF_REGISTER, ORIG_REGISTER) ||
+            !matchesAt(raw, OFF_FUNC_METHODS, ORIG_FUNC_METHODS) ||
+            !matchesAt(raw, OFF_REGISTER_LSDA, ORIG_REGISTER_LSDA)
+        ) {
+            throw GradleException(
+                "reims-graphics layout differs from expected iDroid-65902ebf binary; " +
+                    "verify whether upstream already merged the RgfxSharedEvent deadlock fix.",
+            )
+        }
+
+        System.arraycopy(PATCHED_REGISTER, 0, raw, OFF_REGISTER, PATCHED_REGISTER.size)
+        System.arraycopy(PATCHED_FUNC_METHODS, 0, raw, OFF_FUNC_METHODS, PATCHED_FUNC_METHODS.size)
+        System.arraycopy(PATCHED_REGISTER_LSDA, 0, raw, OFF_REGISTER_LSDA, PATCHED_REGISTER_LSDA.size)
+
+        val signed = signMachOAdhoc(raw, BUNDLE_IDENT)
+        binaryFile.writeBytes(signed)
+        logger.lifecycle("Patched and ad-hoc signed reims-graphics (${signed.size} bytes).")
+    }
+
+    private fun signMachOAdhoc(raw: ByteArray, ident: String): ByteArray {
+        val hdr = java.nio.ByteBuffer.wrap(raw).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val magic = hdr.getInt(0)
+        if (magic != MH_MAGIC_64) {
+            throw GradleException("Expected thin 64-bit Mach-O, got 0x${Integer.toUnsignedString(magic, 16)}")
+        }
+        val filetype = hdr.getInt(12)
+        val ncmds = hdr.getInt(16)
+        val sizeofcmds = hdr.getInt(20)
+        val execSegFlags = if (filetype == MH_EXECUTE) 1L else 0L
+
+        var off = 32
+        var linkeditCmdOff = -1
+        var linkeditFileOff = 0L
+        var codesigCmdOff = -1
+        var codesigDataOff = -1
+        var textFileSize = 0L
+
+        for (i in 0 until ncmds) {
+            val cmd = hdr.getInt(off)
+            val cmdsize = hdr.getInt(off + 4)
+            if (cmd == LC_SEGMENT_64) {
+                var nameLen = 0
+                while (nameLen < 16 && raw[off + 8 + nameLen] != 0.toByte()) nameLen++
+                val segname = String(raw, off + 8, nameLen, Charsets.UTF_8)
+                val fileoff = hdr.getLong(off + 40)
+                val filesize = hdr.getLong(off + 48)
+                if (segname == "__TEXT") {
+                    textFileSize = filesize
+                } else if (segname == "__LINKEDIT") {
+                    linkeditCmdOff = off
+                    linkeditFileOff = fileoff
+                }
+            } else if (cmd == LC_CODE_SIGNATURE) {
+                codesigCmdOff = off
+                codesigDataOff = hdr.getInt(off + 8)
+            }
+            off += cmdsize
+            if (off > 32 + sizeofcmds) break
+        }
+        if (linkeditCmdOff < 0 || codesigCmdOff < 0 || codesigDataOff <= 0) {
+            throw GradleException("Mach-O missing __LINKEDIT or LC_CODE_SIGNATURE")
+        }
+
+        val probe = buildSuperblob(raw, codesigDataOff, ident, textFileSize, execSegFlags)
+        val paddedSigSize = (probe.size + 15) and -16
+        val newLinkeditFilesize = (codesigDataOff.toLong() - linkeditFileOff) + paddedSigSize.toLong()
+        val newLinkeditVmsize = (newLinkeditFilesize + PAGE_SIZE - 1) and -(PAGE_SIZE.toLong())
+
+        hdr.putInt(codesigCmdOff + 12, paddedSigSize)
+        hdr.putLong(linkeditCmdOff + 32, newLinkeditVmsize)
+        hdr.putLong(linkeditCmdOff + 48, newLinkeditFilesize)
+
+        val superblob = buildSuperblob(raw, codesigDataOff, ident, textFileSize, execSegFlags)
+        val out = ByteArray(codesigDataOff + paddedSigSize)
+        System.arraycopy(raw, 0, out, 0, codesigDataOff)
+        System.arraycopy(superblob, 0, out, codesigDataOff, superblob.size)
+        return out
+    }
+
+    private fun sha256(data: ByteArray, offset: Int = 0, len: Int = data.size): ByteArray {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        md.update(data, offset, len)
+        return md.digest()
+    }
+
+    private fun buildSuperblob(
+        raw: ByteArray,
+        codeLimit: Int,
+        ident: String,
+        execSegLimit: Long,
+        execSegFlags: Long,
+    ): ByteArray {
+        val reqBlob = java.nio.ByteBuffer.allocate(12).order(java.nio.ByteOrder.BIG_ENDIAN)
+            .putInt((0xFADE0C01L).toInt()).putInt(12).putInt(0).array()
+        val cmsBlob = java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.BIG_ENDIAN)
+            .putInt((0xFADE0B01L).toInt()).putInt(8).array()
+
+        val nSpecial = 2
+        val nCode = (codeLimit + PAGE_SIZE - 1) / PAGE_SIZE
+        val identBytes = ident.toByteArray(Charsets.UTF_8) + byteArrayOf(0)
+        val cdHeaderSize = 88
+        val identOffset = cdHeaderSize
+        val hashOffset = identOffset + identBytes.size + nSpecial * 32
+        val cdTotalSize = hashOffset + nCode * 32
+
+        val cd = java.nio.ByteBuffer.allocate(cdTotalSize).order(java.nio.ByteOrder.BIG_ENDIAN)
+        cd.putInt((0xFADE0C02L).toInt())
+        cd.putInt(cdTotalSize)
+        cd.putInt(0x00020400)
+        cd.putInt(0x2)
+        cd.putInt(hashOffset)
+        cd.putInt(identOffset)
+        cd.putInt(nSpecial)
+        cd.putInt(nCode)
+        cd.putInt(codeLimit)
+        cd.put(32.toByte())
+        cd.put(2.toByte())
+        cd.put(0.toByte())
+        cd.put(PAGE_SHIFT.toByte())
+        cd.putInt(0)
+        cd.putInt(0)
+        cd.putInt(0)
+        cd.putInt(0)
+        cd.putLong(0L)
+        cd.putLong(0L)
+        cd.putLong(execSegLimit)
+        cd.putLong(execSegFlags)
+        cd.put(identBytes)
+        cd.put(sha256(reqBlob))
+        cd.put(ByteArray(32))
+
+        var off = 0
+        while (off < codeLimit) {
+            val chunk = minOf(PAGE_SIZE, codeLimit - off)
+            cd.put(sha256(raw, off, chunk))
+            off += PAGE_SIZE
+        }
+        val cdBlob = cd.array()
+
+        val indexSize = 12 + 3 * 8
+        val totalSize = indexSize + cdBlob.size + reqBlob.size + cmsBlob.size
+        val sb = java.nio.ByteBuffer.allocate(totalSize).order(java.nio.ByteOrder.BIG_ENDIAN)
+        sb.putInt((0xFADE0CC0L).toInt())
+        sb.putInt(totalSize)
+        sb.putInt(3)
+        var curOff = indexSize
+        sb.putInt(0).putInt(curOff); curOff += cdBlob.size
+        sb.putInt(2).putInt(curOff); curOff += reqBlob.size
+        sb.putInt(0x10000).putInt(curOff)
+        sb.put(cdBlob).put(reqBlob).put(cmsBlob)
+        return sb.array()
+    }
 }
