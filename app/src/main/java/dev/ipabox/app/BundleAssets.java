@@ -10,6 +10,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.Arrays;
 import java.util.EnumSet;
@@ -48,10 +52,17 @@ final class BundleAssets {
             for (Enumeration<? extends ZipEntry> all = apk.entries(); all.hasMoreElements(); ) {
                 ZipEntry e = all.nextElement();
                 if (e.isDirectory() || !e.getName().startsWith(prefix)) continue;
-                File f = new File(to, e.getName().substring(prefix.length()));
-                if (!RealPath.canonical(f).startsWith(rootPrefix)) continue;
-                files++;
+                String rel = e.getName().substring(prefix.length());
+                if (rel.indexOf('\0') >= 0) continue;
+                File f = new File(to, rel);
                 File parent = f.getParentFile();
+                if (!isParentInsideRoot(parent, root, rootPrefix)) continue;
+                try {
+                    if (!RealPath.canonical(f).startsWith(rootPrefix)) continue;
+                } catch (InvalidPathException | NoSuchFileException unresolved) {
+                    continue;
+                }
+                files++;
                 if (!parent.isDirectory() && !parent.mkdirs())
                     throw new IOException("cannot create bundle directory: " + parent);
                 ensureDirModes(parent, to, verifiedDirs, chmod);
@@ -60,7 +71,8 @@ final class BundleAssets {
                     bytes = readAll(in, e.getSize());
                 }
                 int mode = (executableFiles || isMachO(bytes)) ? 0755 : 0644;
-                if (f.exists() && f.length() == bytes.length && Arrays.equals(bytes, readAll(f, bytes.length))) {
+                if (Files.isRegularFile(f.toPath(), LinkOption.NOFOLLOW_LINKS)
+                        && f.length() == bytes.length && Arrays.equals(bytes, readAll(f, bytes.length))) {
                     chmod.chmod(f, mode);
                     continue;
                 }
@@ -83,6 +95,16 @@ final class BundleAssets {
             }
         }
         return files;
+    }
+
+    private static boolean isParentInsideRoot(File parent, File root, String rootPrefix) throws IOException {
+        if (parent == null) return false;
+        try {
+            String canonicalParent = RealPath.canonical(parent);
+            return canonicalParent.equals(root.getPath()) || canonicalParent.startsWith(rootPrefix);
+        } catch (InvalidPathException | NoSuchFileException e) {
+            return false;
+        }
     }
 
     private static void ensureDirModes(File dir, File stopAt, Set<File> verifiedDirs, ModeSetter chmod)

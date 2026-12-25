@@ -363,8 +363,9 @@ final class SileoBootstrap {
 
             if (nextPath != null) { name = nextPath; nextPath = null; }
             if (nextLink != null) { link = nextLink; nextLink = null; }
-            while (name.startsWith("./")) name = name.substring(2);
-            while (name.startsWith("/")) name = name.substring(1);
+            while (name.startsWith("./") || name.startsWith("/")) {
+                name = name.startsWith("./") ? name.substring(2) : name.substring(1);
+            }
             if (name.isEmpty() || name.equals(".")) {
                 skipTarPayload(in, size);
                 continue;
@@ -398,6 +399,13 @@ final class SileoBootstrap {
                     targetInside = !hasParentTraversal(relLink)
                             && RealPath.canonical(target).startsWith(rootCanon + File.separator);
                 } catch (NoSuchFileException e) {
+                    skipTarPayload(in, size);
+                    continue;
+                }
+                if (!Files.isSymbolicLink(dst.toPath())
+                        && Files.exists(dst.toPath(), LinkOption.NOFOLLOW_LINKS)
+                        && Files.exists(target.toPath())
+                        && Files.isSameFile(dst.toPath(), target.toPath())) {
                     skipTarPayload(in, size);
                     continue;
                 }

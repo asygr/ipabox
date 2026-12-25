@@ -4,6 +4,8 @@ package dev.ipabox.app;
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -91,6 +93,37 @@ final class FirmwareRange {
     static byte[] metadata(InputStream in, int count) throws IOException {
         byte[] data = new byte[count];
         new DataInputStream(in).readFully(data);
+        return data;
+    }
+
+    /** Offset of the ZIP end-of-central-directory record whose comment ends at tail.limit(), or -1. */
+    static int findEocd(ByteBuffer tail) {
+        ByteBuffer b = tail.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+        int len = b.limit();
+        for (int i = len - 22; i >= 0; i--) {
+            if (b.getInt(i) == 0x06054b50) {
+                int commentLen = b.getShort(i + 20) & 0xffff;
+                if (i + 22 + commentLen == len) return i;
+            }
+        }
+        return -1;
+    }
+
+    /** Start offset of a member's compressed bytes after verifying its local header and payload fit in archiveSize. */
+    static long memberDataOffset(ByteBuffer localHeader, long headerOffset, long compressedSize, long archiveSize)
+            throws IOException {
+        ByteBuffer h = localHeader.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+        if (h.limit() < 30 || h.getInt(0) != 0x04034b50)
+            throw new IOException("bad local header");
+        int nameLen = h.getShort(26) & 0xffff;
+        int extraLen = h.getShort(28) & 0xffff;
+        long localLen = 30L + nameLen + extraLen;
+        if (headerOffset < 0 || compressedSize < 0 || headerOffset > archiveSize
+                || localLen > archiveSize - headerOffset)
+            throw new IOException("local header outside archive");
+        long data = headerOffset + localLen;
+        if (compressedSize > archiveSize - data)
+            throw new IOException("member data outside archive");
         return data;
     }
 }

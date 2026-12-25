@@ -518,8 +518,8 @@ public class ContainerActivity extends Activity {
         @Override void key(int usage, boolean down) {
             if (link != null) link.key(usage, down);
         }
-        @Override void pair(int first, boolean firstDown, int second, boolean secondDown) {
-            if (link != null) link.keyPair(PanelLink.PAGE_CONSUMER, first, firstDown, second, secondDown);
+        @Override void chord(int... changes) {
+            if (link != null) link.consumerChord(changes);
         }
     };
 

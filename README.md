@@ -1,8 +1,8 @@
-# IpaBox
+﻿# IpaBox
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-> **Latest Stable**: [`v0.33.0`](https://github.com/wkbin/IpaBox/releases/latest) · **Rolling Beta**: [`beta`](https://github.com/wkbin/IpaBox/releases/tag/beta) · **QQ Group**: `1078522768` · **License**: `GPL-3.0-or-later`
+> **Latest Stable**: [`v0.34.0`](https://github.com/wkbin/IpaBox/releases/latest) · **Rolling Beta**: [`beta`](https://github.com/wkbin/IpaBox/releases/tag/beta) · **QQ Group**: `1078522768` · **License**: `GPL-3.0-or-later`
 
 **IpaBox** is an app-centric iOS / iPadOS `.ipa` container for Android (`arm64-v8a`) that lets you import, manage, and launch decrypted iOS apps directly from a Material You (Material 3) launcher or Android Home Screen shortcuts.
 

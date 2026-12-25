@@ -272,9 +272,7 @@ final class FirmwareDownload {
         long tailFrom = FirmwareRange.tailStart(device.ipswSize, 65536);
         byte[] tail = get(tailFrom, (int) (device.ipswSize - tailFrom));
         ByteBuffer b = ByteBuffer.wrap(tail).order(ByteOrder.LITTLE_ENDIAN);
-        int eocd = -1;
-        for (int i = tail.length - 22; i >= 0; i--)
-            if (b.getInt(i) == 0x06054b50) { eocd = i; break; }
+        int eocd = FirmwareRange.findEocd(b);
         if (eocd < 0) throw new Failed("not a zip archive", false);
         long cdSize = b.getInt(eocd + 12) & 0xffffffffL, cdOffset = b.getInt(eocd + 16) & 0xffffffffL;
         if (cdOffset == 0xffffffffL || cdSize == 0xffffffffL) {
@@ -288,12 +286,13 @@ final class FirmwareDownload {
             cdOffset = r.getLong(48);
         }
         if (cdSize <= 0 || cdSize > (16 << 20)) throw new Failed("central directory of " + cdSize + " bytes", false);
+        if (cdOffset < 0 || cdOffset > device.ipswSize || cdSize > device.ipswSize - cdOffset)
+            throw new Failed("central directory outside archive", false);
         List<Member> plan = members(device, get(cdOffset, (int) cdSize));
         Collections.sort(plan, (x, y) -> Long.compare(x.compressedSize, y.compressedSize));
         for (Member m : plan) {
             ByteBuffer h = ByteBuffer.wrap(get(m.header, 30)).order(ByteOrder.LITTLE_ENDIAN);
-            if (h.getInt(0) != 0x04034b50) throw new Failed("bad local header of " + m.name, false);
-            m.data = m.header + 30 + (h.getShort(26) & 0xffff) + (h.getShort(28) & 0xffff);
+            m.data = FirmwareRange.memberDataOffset(h, m.header, m.compressedSize, device.ipswSize);
             if (m.data > cdOffset - m.compressedSize) throw new Failed("bad data range of " + m.name, false);
         }
         return plan;

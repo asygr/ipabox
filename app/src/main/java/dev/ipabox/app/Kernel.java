@@ -29,6 +29,7 @@ import java.util.List;
 final class Kernel {
     private static final String TAG = "IpaBox";
     private static final long HOST_EXIT_MS = 3000;
+    private static final long PANEL_GONE_MS = 3000;
     private static final long PHANTOM_SETTLE_MS = 300;
     static final String DEFAULT_SERIAL = "F2LXJ0NN0D27";
     private static final String DEFAULT_PAD_SERIAL = "F2LXJ0NN0J31";
@@ -650,6 +651,7 @@ final class Kernel {
     static synchronized boolean restartIfCurrent(Context c, int expectedGeneration) {
         if (generation != expectedGeneration || !hasFirmware(c)) return false;
         shutdown(c);
+        awaitPanelGone(c);
         boot(c);
         return true;
     }
@@ -658,9 +660,21 @@ final class Kernel {
     static synchronized void switchDevice(Context c, ContainerDevice target) {
         if (target == null || target == ContainerDevice.current(c)) return;
         shutdown(c);
+        awaitPanelGone(c);
         ContainerActivity.finishAllTasks();
         ContainerDevice.select(c, target);
         generation++;
+    }
+
+    /**
+     * Waits for the panel link of a system just killed to go away. Its processes may take a while
+     * to end where memory is short, and until they have, boot would take them for a system that
+     * still runs and start none (#4872).
+     */
+    private static void awaitPanelGone(Context c) {
+        long deadline = android.os.SystemClock.uptimeMillis() + PANEL_GONE_MS;
+        while (panelAnswers(c) && android.os.SystemClock.uptimeMillis() < deadline)
+            android.os.SystemClock.sleep(50);
     }
 
     /** Staging directory for deferred/retried deletion of a removed iOS system root. */
