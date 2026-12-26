@@ -140,6 +140,12 @@
             android:authorities="dev.ipabox.app.logs"
             android:exported="false"
             android:grantUriPermissions="true" />
+        <!-- What iOS's AirDrop shares, to Quick Share (GuestAirDrop). -->
+        <provider
+            android:name=".AirDropProvider"
+            android:authorities="dev.ipabox.app.airdrop"
+            android:exported="false"
+            android:grantUriPermissions="true" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="dev.ipabox.app.updates"

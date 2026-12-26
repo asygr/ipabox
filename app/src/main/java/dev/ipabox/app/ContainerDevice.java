@@ -198,6 +198,28 @@ public enum ContainerDevice {
         return this == PAD;
     }
 
+    /** {@link PhoneDisplay#cameraHole} of this phone, for a picture that begins at the panel's top. */
+    @SuppressWarnings("deprecation")
+    static String cameraHole(Context c, PhoneDisplay display) {
+        if (android.os.Build.VERSION.SDK_INT < 29) return null;
+        android.hardware.display.DisplayManager dm =
+                c.getSystemService(android.hardware.display.DisplayManager.class);
+        android.view.Display d = dm == null ? null : dm.getDisplay(android.view.Display.DEFAULT_DISPLAY);
+        android.view.DisplayCutout cutout = d == null ? null : d.getCutout();
+        if (cutout == null) return null;
+        android.graphics.RectF hole = new android.graphics.RectF();
+        android.graphics.Path outline = android.os.Build.VERSION.SDK_INT >= 31 ? cutout.getCutoutPath() : null;
+        if (outline != null) outline.computeBounds(hole, true);
+        else if (cutout.getBoundingRects().size() == 1) hole.set(cutout.getBoundingRects().get(0));
+        android.graphics.Point real = new android.graphics.Point();
+        d.getRealSize(real);
+        int width = display == null ? 1170 : display.width;
+        int height = display == null ? 2532 : display.height;
+        int scale = display == null ? 3 : display.scale;
+        return PhoneDisplay.cameraHole(width, height, scale, 0, d.getRotation(),
+                real.x, real.y, hole.left, hole.top, hole.right, hole.bottom);
+    }
+
     public long downloadTotal() {
         long t = 0;
         for (long s : sizes) t += s;

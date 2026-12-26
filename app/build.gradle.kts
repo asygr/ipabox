@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.MessageDigest
 import java.util.Properties
 import java.util.zip.ZipFile
 
@@ -48,7 +51,7 @@ val resolvedVersionCode: Int = providers.gradleProperty("ipabox.versionCode")
 val resolvedVersionName: String = providers.gradleProperty("ipabox.versionName")
     .orNull
     ?.takeIf { it.isNotBlank() }
-    ?: "0.34.0"
+    ?: "0.35.0"
 
 android {
     namespace = "dev.ipabox.app"
@@ -123,7 +126,7 @@ android {
 }
 
 val upstreamApkProp = providers.gradleProperty("ipabox.upstreamApk")
-    .orElse(rootProject.layout.projectDirectory.file("build/upstream/iDroid-65902ebf.apk").asFile.absolutePath)
+    .orElse(rootProject.layout.projectDirectory.file("build/upstream/iDroid-23102567.apk").asFile.absolutePath)
 val customNativeDirProp = providers.gradleProperty("ipabox.customNativeDir")
     .orElse(rootProject.layout.projectDirectory.dir("build/custom-native").asFile.absolutePath)
 val customGpuBundleDirProp = providers.gradleProperty("ipabox.customGpuBundleDir")
@@ -392,66 +395,17 @@ object ReimsGraphicsDeadlockPatcher {
     private const val PAGE_SHIFT = 14
     private const val PAGE_SIZE = 1 shl PAGE_SHIFT
 
-    private const val OFF_REGISTER = 0x0FBD74
-    private const val OFF_FUNC_METHODS = 0x0FCFB4
-    private const val OFF_REGISTER_LSDA = 0x1380F0
-
-    private val ORIG_REGISTER = hex(
-        "7f2303d5ffc301d1f65704a9f44f05a9fd7b06a9fd830191280400d0080d44f9" +
-            "080140f9a8831df8020600b4f30300aae80400d008e58ab90800088b080140f9" +
-            "480500b5f40302aae80400d008f98ab96802088b020100f9e0430091e10313aa" +
-            "cf830094e00313aab78c0094f50300aae0230091e1430091a9830094f6630091" +
-            "ff1b00f91004009010820b9110420091f10316aab1b0edf2300ac1daf00f00f9" +
-            "c0220091e1230091c9830094d68201f8e02300919e830094e2630091e00314aa" +
-            "e10315aada7bff97e80400d008fd8ab96802088b000100f9e0630091ba47fd97" +
-            "e043009192830094a8835df8290400d0290d44f9290140f93f0108ebc1000054" +
-            "fd7b46a9f44f45a9f65744a9ffc30191ff0f5fd602820094f30300aae0630091" +
-            "a947fd9702000014f30300aae04300917f83009402000014f30300aae00313aa" +
-            "df800094",
-    )
-
-    private val PATCHED_REGISTER = hex(
-        "7f2303d5ffc301d1f65704a9f44f05a9fd7b06a9fd830191280400d0080d44f9" +
-            "080140f9a8831df8620400b4f30300aae90400d028e58ab9086868f8c80300b5" +
-            "f40302aa28f98ab9626a28f8e00313aabd8c0094f50300aa0002805208820094" +
-            "f60300aadf0600f9e10313aacc830094e86300911004009010c20b91f10308aa" +
-            "b1b0edf2300ac1daf0db01a9ffa302a9e20308aae00314aae10315aae47bff97" +
-            "e80400d008fd8ab9606a28f8e0630091c547fd97a8835df8290400d0290d44f9" +
-            "290140f93f0108ebc1000054fd7b46a9f44f45a9f65744a9ffc30191ff0f5fd6" +
-            "0f820094f30300aae0630091b647fd97e00313aaf28000947f2303d5f657bda9" +
-            "f44f01a9fd7b02a9fd830091200100b408200091090080920801e9f8a80000b5" +
-            "f30300aa82830094e00313aac8810094fd7b42a9f44f41a9f657c3a8ff0f5fd6" +
-            "1f2003d5",
-    )
-
-    private val ORIG_FUNC_METHODS = hex(
-        "7f2303d5f44fbea9fd7b01a9fd430091f30300aa00200091357f0094e00313aa" +
-            "fd7b41a9f44fc2a8ff0f5fd67f2303d5f44fbea9fd7b01a9fd430091f30300aa" +
-            "002000912a7f0094e00313aafd7b41a9f44fc2a8ff2303d5d0071eca5000f0b6" +
-            "208e38d46a7d00147f2303d5f44fbea9fd7b01a9fd430091f30300aa00028052" +
-            "6f7d0094f40300aaf00300d010820b9110420091f10300aab1b0edf2300ac1da" +
-            "108400f8612200910d7f0094e00314aafd7b41a9f44fc2a8ff0f5fd6e80301aa" +
-            "f00300d010820b9110420091f10301aab1b0edf2300ac1da108500f801200091" +
-            "e00308aafe7e001400200091007f0014000100b4100040f9f10300aab1b0edf2" +
-            "301ac1da018e40f8b0c3e4f230081fd7c0035fd67f2303d5ffc300d1f44f01a9" +
-            "fd7b02a9fd830091f30301aa002000910f7f0094e00700f9800000b4620e40f9" +
-            "e00740f929880094e00740f9fd7b42a9f44f41a9ffc30091ff2303d5d0071eca" +
-            "5000f0b6208e38d4297f0014f30300aae00740f9267f0094e00313aa407c0094",
-    )
-
-    private val PATCHED_FUNC_METHODS = hex(
-        "7f2303d5f44fbea9fd7b01a9fd430091f30300aa000440f9a8fbff97e00313aa" +
-            "fd7b41a9f44fc2a8ff0f5fd67f2303d5f44fbea9fd7b01a9fd430091f30300aa" +
-            "000440f99dfbff97e00313aafd7b41a9f44fc2a8ff2303d5d0071eca5000f0b6" +
-            "208e38d46a7d00147f2303d5f44fbea9fd7b01a9fd430091f30300aa00028052" +
-            "6f7d0094f00300d010c20b91f10300aab1b0edf2300ac1da680640f9102000a9" +
-            "0821009129008052090129f81f2003d5fd7b41a9f44fc2a8ff0f5fd6f00300d0" +
-            "10c20b91f10301aab1b0edf2300ac1da080440f9302000a90821009129008052" +
-            "090129f8c0035fd6000440f973fbff17000100b4100040f9f10300aab1b0edf2" +
-            "301ac1da018e40f8b0c3e4f230081fd7c0035fd67f2303d5ffc300d1f44f01a9" +
-            "fd7b02a9fd830091f30301aa000440f90f7f0094e00700f9800000b4620e40f9" +
-            "e00740f929880094e00740f9fd7b42a9f44f41a9ffc30091ff2303d5d0071eca" +
-            "5000f0b6208e38d4297f0014f30300aae00740f9267f0094e00313aa407c0094",
+    private class Layout(
+        val name: String,
+        val offRegister: Int,
+        val offFuncMethods: Int,
+        val offRegisterLsda: Int,
+        val origRegister: ByteArray,
+        val patchedRegister: ByteArray,
+        val origFuncMethods: ByteArray,
+        val patchedFuncMethods: ByteArray,
+        val origRegisterLsda: ByteArray,
+        val patchedRegisterLsda: ByteArray,
     )
 
     private val ORIG_REGISTER_LSDA = hex(
@@ -462,6 +416,133 @@ object ReimsGraphicsDeadlockPatcher {
     private val PATCHED_REGISTER_LSDA = hex(
         "ffff01110090010000900110e40100a001a40100000000000000000000000000" +
             "00000000000000000000000000000000",
+    )
+
+    private val LAYOUTS = listOf(
+        Layout(
+            name = "iDroid-23102567",
+            offRegister = 0x0FC778,
+            offFuncMethods = 0x0FD9B8,
+            offRegisterLsda = 0x138FEC,
+            origRegister = hex(
+                "7f2303d5ffc301d1f65704a9f44f05a9fd7b06a9fd830191280400b0086544f9" +
+                    "080140f9a8831df8020600b4f30300aae80400b008e58ab90800088b080140f9" +
+                    "480500b5f40302aae80400b008f98ab96802088b020100f9e0430091e10313aa" +
+                    "ef840094e00313aad78d0094f50300aae0230091e1430091c9840094f6630091" +
+                    "ff1b00f9f00300f010820b9110420091f10316aab1b0edf2300ac1daf00f00f9" +
+                    "c0220091e1230091e9840094d68201f8e0230091be840094e2630091e00314aa" +
+                    "e10315aac77bff97e80400b008fd8ab96802088b000100f9e06300913e45fd97" +
+                    "e0430091b2840094a8835df8290400b0296544f9290140f93f0108ebc1000054" +
+                    "fd7b46a9f44f45a9f65744a9ffc30191ff0f5fd622830094f30300aae0630091" +
+                    "2d45fd9702000014f30300aae04300919f84009402000014f30300aae00313aa" +
+                    "ff810094",
+            ),
+            patchedRegister = hex(
+                "7f2303d5ffc301d1f65704a9f44f05a9fd7b06a9fd830191280400b0086544f9" +
+                    "080140f9a8831df8620400b4f30300aae90400b028e58ab9086868f8c80300b5" +
+                    "f40302aa28f98ab9626a28f8e00313aadd8d0094f50300aa0002805228830094" +
+                    "f60300aadf0600f9e10313aaec840094e8630091f00300f010c20b91f10308aa" +
+                    "b1b0edf2300ac1daf0db01a9ffa302a9e20308aae00314aae10315aad17bff97" +
+                    "e80400b008fd8ab9606a28f8e06300914945fd97a8835df8290400b0296544f9" +
+                    "290140f93f0108ebc1000054fd7b46a9f44f45a9f65744a9ffc30191ff0f5fd6" +
+                    "2f830094f30300aae06300913a45fd97e00313aa128200947f2303d5f657bda9" +
+                    "f44f01a9fd7b02a9fd830091200100b408200091090080920801e9f8a80000b5" +
+                    "f30300aaa2840094e00313aae8820094fd7b42a9f44f41a9f657c3a8ff0f5fd6" +
+                    "1f2003d5",
+            ),
+            origFuncMethods = hex(
+                "7f2303d5f44fbea9fd7b01a9fd430091f30300aa0020009155800094e00313aa" +
+                    "fd7b41a9f44fc2a8ff0f5fd67f2303d5f44fbea9fd7b01a9fd430091f30300aa" +
+                    "002000914a800094e00313aafd7b41a9f44fc2a8ff2303d5d0071eca5000f0b6" +
+                    "208e38d48a7e00147f2303d5f44fbea9fd7b01a9fd430091f30300aa00028052" +
+                    "8f7e0094f40300aaf00300d010820b9110420091f10300aab1b0edf2300ac1da" +
+                    "108400f8612200912d800094e00314aafd7b41a9f44fc2a8ff0f5fd6e80301aa" +
+                    "f00300d010820b9110420091f10301aab1b0edf2300ac1da108500f801200091" +
+                    "e00308aa1e8000140020009120800014000100b4100040f9f10300aab1b0edf2" +
+                    "301ac1da018e40f8b0c3e4f230081fd7c0035fd67f2303d5ffc300d1f44f01a9" +
+                    "fd7b02a9fd830091f30301aa002000912f800094e00700f9800000b4620e40f9" +
+                    "e00740f949890094e00740f9fd7b42a9f44f41a9ffc30091ff2303d5d0071eca" +
+                    "5000f0b6208e38d449800014f30300aae00740f946800094e00313aa607d0094",
+            ),
+            patchedFuncMethods = hex(
+                "7f2303d5f44fbea9fd7b01a9fd430091f30300aa000440f9a8fbff97e00313aa" +
+                    "fd7b41a9f44fc2a8ff0f5fd67f2303d5f44fbea9fd7b01a9fd430091f30300aa" +
+                    "000440f99dfbff97e00313aafd7b41a9f44fc2a8ff2303d5d0071eca5000f0b6" +
+                    "208e38d48a7e00147f2303d5f44fbea9fd7b01a9fd430091f30300aa00028052" +
+                    "8f7e0094f00300d010c20b91f10300aab1b0edf2300ac1da680640f9102000a9" +
+                    "0821009129008052090129f81f2003d5fd7b41a9f44fc2a8ff0f5fd6f00300d0" +
+                    "10c20b91f10301aab1b0edf2300ac1da080440f9302000a90821009129008052" +
+                    "090129f8c0035fd6000440f973fbff17000100b4100040f9f10300aab1b0edf2" +
+                    "301ac1da018e40f8b0c3e4f230081fd7c0035fd67f2303d5ffc300d1f44f01a9" +
+                    "fd7b02a9fd830091f30301aa000440f92f800094e00700f9800000b4620e40f9" +
+                    "e00740f949890094e00740f9fd7b42a9f44f41a9ffc30091ff2303d5d0071eca" +
+                    "5000f0b6208e38d449800014f30300aae00740f946800094e00313aa607d0094",
+            ),
+            origRegisterLsda = ORIG_REGISTER_LSDA,
+            patchedRegisterLsda = PATCHED_REGISTER_LSDA,
+        ),
+        Layout(
+            name = "iDroid-65902ebf",
+            offRegister = 0x0FBD74,
+            offFuncMethods = 0x0FCFB4,
+            offRegisterLsda = 0x1380F0,
+            origRegister = hex(
+                "7f2303d5ffc301d1f65704a9f44f05a9fd7b06a9fd830191280400d0080d44f9" +
+                    "080140f9a8831df8020600b4f30300aae80400d008e58ab90800088b080140f9" +
+                    "480500b5f40302aae80400d008f98ab96802088b020100f9e0430091e10313aa" +
+                    "cf830094e00313aab78c0094f50300aae0230091e1430091a9830094f6630091" +
+                    "ff1b00f91004009010820b9110420091f10316aab1b0edf2300ac1daf00f00f9" +
+                    "c0220091e1230091c9830094d68201f8e02300919e830094e2630091e00314aa" +
+                    "e10315aada7bff97e80400d008fd8ab96802088b000100f9e0630091ba47fd97" +
+                    "e043009192830094a8835df8290400d0290d44f9290140f93f0108ebc1000054" +
+                    "fd7b46a9f44f45a9f65744a9ffc30191ff0f5fd602820094f30300aae0630091" +
+                    "a947fd9702000014f30300aae04300917f83009402000014f30300aae00313aa" +
+                    "df800094",
+            ),
+            patchedRegister = hex(
+                "7f2303d5ffc301d1f65704a9f44f05a9fd7b06a9fd830191280400d0080d44f9" +
+                    "080140f9a8831df8620400b4f30300aae90400d028e58ab9086868f8c80300b5" +
+                    "f40302aa28f98ab9626a28f8e00313aabd8c0094f50300aa0002805208820094" +
+                    "f60300aadf0600f9e10313aacc830094e86300911004009010c20b91f10308aa" +
+                    "b1b0edf2300ac1daf0db01a9ffa302a9e20308aae00314aae10315aae47bff97" +
+                    "e80400d008fd8ab9606a28f8e0630091c547fd97a8835df8290400d0290d44f9" +
+                    "290140f93f0108ebc1000054fd7b46a9f44f45a9f65744a9ffc30191ff0f5fd6" +
+                    "0f820094f30300aae0630091b647fd97e00313aaf28000947f2303d5f657bda9" +
+                    "f44f01a9fd7b02a9fd830091200100b408200091090080920801e9f8a80000b5" +
+                    "f30300aa82830094e00313aac8810094fd7b42a9f44f41a9f657c3a8ff0f5fd6" +
+                    "1f2003d5",
+            ),
+            origFuncMethods = hex(
+                "7f2303d5f44fbea9fd7b01a9fd430091f30300aa00200091357f0094e00313aa" +
+                    "fd7b41a9f44fc2a8ff0f5fd67f2303d5f44fbea9fd7b01a9fd430091f30300aa" +
+                    "002000912a7f0094e00313aafd7b41a9f44fc2a8ff2303d5d0071eca5000f0b6" +
+                    "208e38d46a7d00147f2303d5f44fbea9fd7b01a9fd430091f30300aa00028052" +
+                    "6f7d0094f40300aaf00300d010820b9110420091f10300aab1b0edf2300ac1da" +
+                    "108400f8612200910d7f0094e00314aafd7b41a9f44fc2a8ff0f5fd6e80301aa" +
+                    "f00300d010820b9110420091f10301aab1b0edf2300ac1da108500f801200091" +
+                    "e00308aafe7e001400200091007f0014000100b4100040f9f10300aab1b0edf2" +
+                    "301ac1da018e40f8b0c3e4f230081fd7c0035fd67f2303d5ffc300d1f44f01a9" +
+                    "fd7b02a9fd830091f30301aa002000910f7f0094e00700f9800000b4620e40f9" +
+                    "e00740f929880094e00740f9fd7b42a9f44f41a9ffc30091ff2303d5d0071eca" +
+                    "5000f0b6208e38d4297f0014f30300aae00740f9267f0094e00313aa407c0094",
+            ),
+            patchedFuncMethods = hex(
+                "7f2303d5f44fbea9fd7b01a9fd430091f30300aa000440f9a8fbff97e00313aa" +
+                    "fd7b41a9f44fc2a8ff0f5fd67f2303d5f44fbea9fd7b01a9fd430091f30300aa" +
+                    "000440f99dfbff97e00313aafd7b41a9f44fc2a8ff2303d5d0071eca5000f0b6" +
+                    "208e38d46a7d00147f2303d5f44fbea9fd7b01a9fd430091f30300aa00028052" +
+                    "6f7d0094f00300d010c20b91f10300aab1b0edf2300ac1da680640f9102000a9" +
+                    "0821009129008052090129f81f2003d5fd7b41a9f44fc2a8ff0f5fd6f00300d0" +
+                    "10c20b91f10301aab1b0edf2300ac1da080440f9302000a90821009129008052" +
+                    "090129f8c0035fd6000440f973fbff17000100b4100040f9f10300aab1b0edf2" +
+                    "301ac1da018e40f8b0c3e4f230081fd7c0035fd67f2303d5ffc300d1f44f01a9" +
+                    "fd7b02a9fd830091f30301aa000440f90f7f0094e00700f9800000b4620e40f9" +
+                    "e00740f929880094e00740f9fd7b42a9f44f41a9ffc30091ff2303d5d0071eca" +
+                    "5000f0b6208e38d4297f0014f30300aae00740f9267f0094e00313aa407c0094",
+            ),
+            origRegisterLsda = ORIG_REGISTER_LSDA,
+            patchedRegisterLsda = PATCHED_REGISTER_LSDA,
+        ),
     )
 
     private fun hex(s: String): ByteArray =
@@ -477,34 +558,35 @@ object ReimsGraphicsDeadlockPatcher {
 
     fun patchIfNeeded(binaryFile: File, logger: org.gradle.api.logging.Logger) {
         val raw = binaryFile.readBytes()
-        if (matchesAt(raw, OFF_REGISTER, PATCHED_REGISTER) &&
-            matchesAt(raw, OFF_FUNC_METHODS, PATCHED_FUNC_METHODS) &&
-            matchesAt(raw, OFF_REGISTER_LSDA, PATCHED_REGISTER_LSDA)
-        ) {
-            logger.lifecycle("reims-graphics already includes RgfxSharedEvent deadlock fix.")
-            return
+        for (layout in LAYOUTS) {
+            if (matchesAt(raw, layout.offRegister, layout.patchedRegister) &&
+                matchesAt(raw, layout.offFuncMethods, layout.patchedFuncMethods) &&
+                matchesAt(raw, layout.offRegisterLsda, layout.patchedRegisterLsda)
+            ) {
+                logger.lifecycle("reims-graphics (${layout.name}) already includes RgfxSharedEvent deadlock fix.")
+                return
+            }
         }
-        if (!matchesAt(raw, OFF_REGISTER, ORIG_REGISTER) ||
-            !matchesAt(raw, OFF_FUNC_METHODS, ORIG_FUNC_METHODS) ||
-            !matchesAt(raw, OFF_REGISTER_LSDA, ORIG_REGISTER_LSDA)
-        ) {
-            throw GradleException(
-                "reims-graphics layout differs from expected iDroid-65902ebf binary; " +
-                    "verify whether upstream already merged the RgfxSharedEvent deadlock fix.",
-            )
-        }
+        val layout = LAYOUTS.firstOrNull {
+            matchesAt(raw, it.offRegister, it.origRegister) &&
+                matchesAt(raw, it.offFuncMethods, it.origFuncMethods) &&
+                matchesAt(raw, it.offRegisterLsda, it.origRegisterLsda)
+        } ?: throw GradleException(
+            "reims-graphics layout differs from expected known binaries (${LAYOUTS.joinToString { it.name }}); " +
+                "verify whether upstream already merged the RgfxSharedEvent deadlock fix.",
+        )
 
-        System.arraycopy(PATCHED_REGISTER, 0, raw, OFF_REGISTER, PATCHED_REGISTER.size)
-        System.arraycopy(PATCHED_FUNC_METHODS, 0, raw, OFF_FUNC_METHODS, PATCHED_FUNC_METHODS.size)
-        System.arraycopy(PATCHED_REGISTER_LSDA, 0, raw, OFF_REGISTER_LSDA, PATCHED_REGISTER_LSDA.size)
+        System.arraycopy(layout.patchedRegister, 0, raw, layout.offRegister, layout.patchedRegister.size)
+        System.arraycopy(layout.patchedFuncMethods, 0, raw, layout.offFuncMethods, layout.patchedFuncMethods.size)
+        System.arraycopy(layout.patchedRegisterLsda, 0, raw, layout.offRegisterLsda, layout.patchedRegisterLsda.size)
 
         val signed = signMachOAdhoc(raw, BUNDLE_IDENT)
         binaryFile.writeBytes(signed)
-        logger.lifecycle("Patched and ad-hoc signed reims-graphics (${signed.size} bytes).")
+        logger.lifecycle("Patched and ad-hoc signed reims-graphics (${layout.name}, ${signed.size} bytes).")
     }
 
     private fun signMachOAdhoc(raw: ByteArray, ident: String): ByteArray {
-        val hdr = java.nio.ByteBuffer.wrap(raw).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val hdr = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
         val magic = hdr.getInt(0)
         if (magic != MH_MAGIC_64) {
             throw GradleException("Expected thin 64-bit Mach-O, got 0x${Integer.toUnsignedString(magic, 16)}")
@@ -564,7 +646,7 @@ object ReimsGraphicsDeadlockPatcher {
     }
 
     private fun sha256(data: ByteArray, offset: Int = 0, len: Int = data.size): ByteArray {
-        val md = java.security.MessageDigest.getInstance("SHA-256")
+        val md = MessageDigest.getInstance("SHA-256")
         md.update(data, offset, len)
         return md.digest()
     }
@@ -576,9 +658,9 @@ object ReimsGraphicsDeadlockPatcher {
         execSegLimit: Long,
         execSegFlags: Long,
     ): ByteArray {
-        val reqBlob = java.nio.ByteBuffer.allocate(12).order(java.nio.ByteOrder.BIG_ENDIAN)
+        val reqBlob = ByteBuffer.allocate(12).order(ByteOrder.BIG_ENDIAN)
             .putInt((0xFADE0C01L).toInt()).putInt(12).putInt(0).array()
-        val cmsBlob = java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.BIG_ENDIAN)
+        val cmsBlob = ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN)
             .putInt((0xFADE0B01L).toInt()).putInt(8).array()
 
         val nSpecial = 2
@@ -589,7 +671,7 @@ object ReimsGraphicsDeadlockPatcher {
         val hashOffset = identOffset + identBytes.size + nSpecial * 32
         val cdTotalSize = hashOffset + nCode * 32
 
-        val cd = java.nio.ByteBuffer.allocate(cdTotalSize).order(java.nio.ByteOrder.BIG_ENDIAN)
+        val cd = ByteBuffer.allocate(cdTotalSize).order(ByteOrder.BIG_ENDIAN)
         cd.putInt((0xFADE0C02L).toInt())
         cd.putInt(cdTotalSize)
         cd.putInt(0x00020400)
@@ -625,7 +707,7 @@ object ReimsGraphicsDeadlockPatcher {
 
         val indexSize = 12 + 3 * 8
         val totalSize = indexSize + cdBlob.size + reqBlob.size + cmsBlob.size
-        val sb = java.nio.ByteBuffer.allocate(totalSize).order(java.nio.ByteOrder.BIG_ENDIAN)
+        val sb = ByteBuffer.allocate(totalSize).order(ByteOrder.BIG_ENDIAN)
         sb.putInt((0xFADE0CC0L).toInt())
         sb.putInt(totalSize)
         sb.putInt(3)

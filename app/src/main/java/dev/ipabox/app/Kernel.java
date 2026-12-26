@@ -181,6 +181,7 @@ final class Kernel {
 
     private static synchronized State boot(Context c, boolean safe) {
         if (!hasFirmware(c)) return State.NO_FIRMWARE;
+        if (ContainerDevice.current(c).isPhone()) GuestAirDrop.start(c);
         ExitReport.finish();
         NetworkLink.start(c, home(c));
         AndroidFolder.start(c);
@@ -378,7 +379,11 @@ final class Kernel {
                 LogShare.keepTail(home, "ikernel.log", "ikernel.log.prev", 2 << 20);
             }
             Pin.wrap(cmd);  // S20: keep ikernel and its guests off the M5 cores (#1961)
-            process = new ProcessBuilder(cmd)
+            ProcessBuilder builder = new ProcessBuilder(cmd);
+            String hole = device.isPhone() && (display != null || !PhoneDisplay.panel(extra))
+                    ? ContainerDevice.cameraHole(c, display) : null;
+            if (hole != null) builder.environment().put("IDROID_CAMERA_HOLE", hole);
+            process = builder
                     .directory(home)
                     .redirectErrorStream(true)
                     .redirectOutput(kernelLog)

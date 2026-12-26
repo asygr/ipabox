@@ -24,6 +24,7 @@ final class PanelLink {
     private static final int KEY = 0x594B4449;
     private static final int NO_PICTURES = 0x504E4449;
     private static final int SENSOR_RATE = 0x52534449;
+    private static final int LOCATION_SENSOR = 8;
     private static final int SENSOR = 0x4E534449;
     private static final int DEVICE_MOTION = 0x4D444449;
     private static final int STYLUS_ATTR = 0x41504449;    // 'IDPA'
@@ -378,6 +379,7 @@ final class PanelLink {
                 MotionSensors msConnect = sensors;
                 if (msConnect != null) msConnect.seedHostOrientation();
                 sConnectedPanel = new WeakReference<>(this);
+                LocationLink.attach(context, this);
                 listener.onConnection(this, true);
                 notified = true;
                 DataInputStream in = new DataInputStream(s.getInputStream());
@@ -399,8 +401,12 @@ final class PanelLink {
                             listener.onBrightness(this, level);
                         }
                     } else if (magic == SENSOR_RATE) {
-                        MotionSensors ms = sensors;
-                        if (ms != null) ms.rate(a, b);
+                        if (a == LOCATION_SENSOR) {
+                            LocationLink.setDemanded(context, this, b != 0);
+                        } else {
+                            MotionSensors ms = sensors;
+                            if (ms != null) ms.rate(a, b);
+                        }
                     } else if (magic == FRAME && a > 0 && b > 0 && a <= 8192 && b <= 8192) {
                         readFrame(in, a, b);
                     } else {
@@ -413,6 +419,7 @@ final class PanelLink {
                 releaseFrameBuffer();
                 MotionSensors ms = sensors;
                 if (ms != null) ms.off();
+                LocationLink.setDemanded(context, this, false);
                 synchronized (this) {
                     synchronized (queueLock) {
                         socket = null;

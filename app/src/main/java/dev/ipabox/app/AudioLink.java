@@ -423,6 +423,11 @@ final class AudioLink {
         return startFrame + framesToRamp;
     }
 
+    /** Whether {@link AudioTrack#setVolume(float)} reported a dead or uninitialized track. */
+    static boolean isVolumeTrackLost(int status) {
+        return status == AudioTrack.ERROR_INVALID_OPERATION || status == AudioTrack.ERROR_DEAD_OBJECT;
+    }
+
     private static int alignToFrame(int bytes, int frame) {
         return bytes + (frame - bytes % frame) % frame;
     }
@@ -609,10 +614,15 @@ final class AudioLink {
                             if (trackActive) {
                                 float gain = focusGain;
                                 try {
-                                    track.setVolume(gain);
-                                    appliedGain = gain;
+                                    int rc = track.setVolume(gain);
+                                    if (isVolumeTrackLost(rc)) {
+                                        Log.w(TAG, "AudioTrack.setVolume failed: " + rc + "; reconnecting");
+                                        break;
+                                    }
+                                    if (rc == AudioTrack.SUCCESS) appliedGain = gain;
                                 } catch (IllegalStateException e) {
-                                    return;
+                                    Log.w(TAG, "AudioTrack.setVolume invalid state; reconnecting", e);
+                                    break;
                                 }
                                 int cw = writeFully(track, pcm, cushion, cushion.length);
                                 written += cw / frame;
@@ -628,10 +638,15 @@ final class AudioLink {
                     float gain = focusGain;
                     if (gain != appliedGain) {
                         try {
-                            track.setVolume(gain);
-                            appliedGain = gain;
+                            int rc = track.setVolume(gain);
+                            if (isVolumeTrackLost(rc)) {
+                                Log.w(TAG, "AudioTrack.setVolume failed: " + rc + "; reconnecting");
+                                break;
+                            }
+                            if (rc == AudioTrack.SUCCESS) appliedGain = gain;
                         } catch (IllegalStateException e) {
-                            return;
+                            Log.w(TAG, "AudioTrack.setVolume invalid state; reconnecting", e);
+                            break;
                         }
                     }
                     int joined = 0;
@@ -763,10 +778,15 @@ final class AudioLink {
                                 requestFocus();
                                 float resumeGain = focusGain;
                                 try {
-                                    track.setVolume(resumeGain);
-                                    appliedGain = resumeGain;
+                                    int rc = track.setVolume(resumeGain);
+                                    if (isVolumeTrackLost(rc)) {
+                                        Log.w(TAG, "AudioTrack.setVolume failed on resume: " + rc + "; reconnecting");
+                                        break;
+                                    }
+                                    if (rc == AudioTrack.SUCCESS) appliedGain = resumeGain;
                                 } catch (IllegalStateException e) {
-                                    return;
+                                    Log.w(TAG, "AudioTrack.setVolume invalid state on resume; reconnecting", e);
+                                    break;
                                 }
                             }
                         }
@@ -823,11 +843,16 @@ final class AudioLink {
                         requestFocus();
                         float startGain = focusGain;
                         try {
-                            track.setVolume(startGain);
+                            int rc = track.setVolume(startGain);
+                            if (isVolumeTrackLost(rc)) {
+                                Log.w(TAG, "AudioTrack.setVolume failed before play: " + rc + "; reconnecting");
+                                break;
+                            }
+                            appliedGain = rc == AudioTrack.SUCCESS ? startGain : -1f;
                         } catch (IllegalStateException e) {
-                            return;
+                            Log.w(TAG, "AudioTrack.setVolume invalid state before play; reconnecting", e);
+                            break;
                         }
-                        appliedGain = startGain;
                         lastHead = track.getPlaybackHeadPosition();
                         lastUnderrunCount = track.getUnderrunCount();
                         written = 0;

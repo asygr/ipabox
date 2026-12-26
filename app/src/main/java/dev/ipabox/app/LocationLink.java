@@ -43,6 +43,8 @@ final class LocationLink {
     private static boolean carPlayNavActive;
     private static long lastPreciseFixNs;
     private static boolean foregroundActive;
+    private static boolean demanded;
+    private static Object demandOwner;
     private static Handler mockHandler;
     private static Runnable mockTicker;
 
@@ -80,18 +82,67 @@ final class LocationLink {
 
     static synchronized void start(Context c) {
         foregroundActive = true;
-        Context app = c.getApplicationContext();
-        if (MockLocationStore.isEnabled(app)) {
+        activeApp = c.getApplicationContext();
+        reconcileLocked(true);
+    }
+
+    /**
+     * Binds location demand ownership to the newly connected PanelLink so neither late positive
+     * messages nor cleanup from a retired reader can interfere with the replacement connection.
+     */
+    static synchronized void attach(Context c, Object owner) {
+        if (c != null && activeApp == null) activeApp = c.getApplicationContext();
+        if (demandOwner == owner) return;
+        demandOwner = owner;
+        if (demanded) {
+            demanded = false;
+            reconcileLocked(true);
+        }
+    }
+
+    /**
+     * Called when the guest reports whether any app is actively requesting location.
+     * Ignores both positive and negative updates from retired PanelLink readers.
+     */
+    static synchronized void setDemanded(Context c, Object owner, boolean want) {
+        if (c != null && activeApp == null) activeApp = c.getApplicationContext();
+        if (owner != demandOwner) return;
+        if (demanded == want) return;
+        demanded = want;
+        reconcileLocked(true);
+    }
+
+    private static void reconcileLocked(boolean resetFilter) {
+        Context app = activeApp;
+        if (app == null) return;
+        if (foregroundActive && MockLocationStore.isEnabled(app)) {
             stopReal(app);
             startMockTicker(app);
             return;
         }
         stopMockTicker();
-        startReal(app);
+        boolean carPlayNav = carPlayNavigationActive(app);
+        boolean wantReal = foregroundActive && !MockLocationStore.isEnabled(app)
+                && (demanded || carPlayNav) && granted(app);
+        if (!wantReal) {
+            stopReal(app);
+            return;
+        }
+        if (listener == null) {
+            startReal(app, carPlayNav, resetFilter);
+        } else if (carPlayNav != carPlayNavActive) {
+            removeUpdatesLocked(app, false);
+            startReal(app, carPlayNav, false);
+        }
     }
 
-    private static void startReal(Context app) {
-        startReal(app, carPlayNavigationActive(app), true);
+    private static void removeUpdatesLocked(Context app, boolean resetFilter) {
+        if (listener == null) return;
+        LocationManager lm = app.getSystemService(LocationManager.class);
+        if (lm != null) lm.removeUpdates(listener);
+        listener = null;
+        carPlayNavActive = false;
+        if (resetFilter) lastPreciseFixNs = 0;
     }
 
     private static void startReal(Context app, boolean carPlayNav, boolean resetFilter) {
@@ -117,37 +168,53 @@ final class LocationLink {
             @Override
             public void onProviderDisabled(String provider) {}
         };
+        boolean fine = app.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+        boolean hasFused = Build.VERSION.SDK_INT >= 31 && lm.hasProvider(LocationManager.FUSED_PROVIDER);
+        java.util.List<String> available = lm.getAllProviders();
         boolean any = false;
-        try {
-            // During active CarPlay display streaming, pair direct GNSS (GPS_PROVIDER) for 1 Hz
-            // speed/course updates with FUSED_PROVIDER fallback for tunnels and garages.
-            String[] providers;
-            if (carPlayNav) {
-                providers = Build.VERSION.SDK_INT >= 31 && lm.hasProvider(LocationManager.FUSED_PROVIDER)
-                        ? new String[] {LocationManager.GPS_PROVIDER, LocationManager.FUSED_PROVIDER}
-                        : new String[] {LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER};
-            } else {
-                providers = Build.VERSION.SDK_INT >= 31 && lm.hasProvider(LocationManager.FUSED_PROVIDER)
-                        ? new String[] {LocationManager.FUSED_PROVIDER}
-                        : new String[] {LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER};
-            }
-            long intervalMs = carPlayNav ? CARPLAY_INTERVAL_MS : REAL_INTERVAL_MS;
-            float minDistM = carPlayNav ? 0f : REAL_MIN_DISTANCE_M;
-            Location best = null;
+        boolean fusedOk = false;
+        long intervalMs = carPlayNav ? CARPLAY_INTERVAL_MS : REAL_INTERVAL_MS;
+        float minDistM = carPlayNav ? 0f : REAL_MIN_DISTANCE_M;
+        Location best = null;
+        String[][] passes = carPlayNav
+                ? new String[][] {
+                    hasFused
+                            ? (fine
+                                    ? new String[] {LocationManager.GPS_PROVIDER, LocationManager.FUSED_PROVIDER}
+                                    : new String[] {LocationManager.FUSED_PROVIDER})
+                            : LocationProviders.direct(fine, Build.VERSION.SDK_INT),
+                    hasFused
+                            ? (fine
+                                    ? new String[] {LocationManager.NETWORK_PROVIDER}
+                                    : LocationProviders.direct(false, Build.VERSION.SDK_INT))
+                            : new String[0],
+                }
+                : new String[][] {
+                    LocationProviders.primary(hasFused, fine, Build.VERSION.SDK_INT),
+                    LocationProviders.fallback(hasFused, fine, Build.VERSION.SDK_INT),
+                };
+        for (int pass = 0; pass < passes.length; pass++) {
+            String[] providers = passes[pass];
+            boolean runCarPlayFallback = pass > 0 && carPlayNav && hasFused && fine && !fusedOk;
+            if ((any && !runCarPlayFallback) || providers.length == 0) continue;
             for (String p : providers) {
-                if (!lm.getAllProviders().contains(p)) continue;
-                lm.requestLocationUpdates(p, intervalMs, minDistM, l, Looper.getMainLooper());
-                any = true;
-                if (resetFilter) {
-                    Location known = lm.getLastKnownLocation(p);
-                    if (known != null && (best == null || known.getElapsedRealtimeNanos() > best.getElapsedRealtimeNanos()))
-                        best = known;
+                if (available == null || !available.contains(p)) continue;
+                try {
+                    lm.requestLocationUpdates(p, intervalMs, minDistM, l, Looper.getMainLooper());
+                    any = true;
+                    if (LocationManager.FUSED_PROVIDER.equals(p)) fusedOk = true;
+                    if (resetFilter) {
+                        Location known = lm.getLastKnownLocation(p);
+                        if (known != null && (best == null || known.getElapsedRealtimeNanos() > best.getElapsedRealtimeNanos()))
+                            best = known;
+                    }
+                } catch (SecurityException | IllegalArgumentException e) {
+                    Log.w(TAG, "no location updates from " + p, e);
                 }
             }
-            if (best != null) send(app, best);
-        } catch (SecurityException | IllegalArgumentException e) {
-            Log.w(TAG, "no location updates", e);
         }
+        if (best != null) send(app, best);
         if (any) {
             activeApp = app;
             listener = l;
@@ -156,35 +223,17 @@ final class LocationLink {
     }
 
     static synchronized void onCarPlayRouteChanged() {
-        if (listener == null || activeApp == null || MockLocationStore.isEnabled(activeApp)) return;
-        reconcileProvidersLocked(activeApp);
+        reconcileLocked(false);
     }
 
     private static synchronized void syncProviders(Context app, LocationListener current) {
         if (listener != current) return;
         if (MockLocationStore.isEnabled(app)) return;
-        reconcileProvidersLocked(app);
-    }
-
-    private static void reconcileProvidersLocked(Context app) {
-        boolean wantCarPlayNav = carPlayNavigationActive(app);
-        if (wantCarPlayNav == carPlayNavActive) return;
-        LocationManager lm = app.getSystemService(LocationManager.class);
-        if (lm != null) lm.removeUpdates(listener);
-        activeApp = null;
-        listener = null;
-        carPlayNavActive = false;
-        startReal(app, wantCarPlayNav, false);
+        reconcileLocked(false);
     }
 
     private static void stopReal(Context app) {
-        if (listener == null) return;
-        LocationManager lm = app.getSystemService(LocationManager.class);
-        if (lm != null) lm.removeUpdates(listener);
-        activeApp = null;
-        listener = null;
-        carPlayNavActive = false;
-        lastPreciseFixNs = 0;
+        removeUpdatesLocked(app, true);
     }
 
     private static void startMockTicker(Context app) {
@@ -226,18 +275,16 @@ final class LocationLink {
     }
 
     public static synchronized void refresh(Context c) {
-        Context app = c.getApplicationContext();
-        if (MockLocationStore.isEnabled(app)) {
-            stopReal(app);
-            sendMock(app);
+        activeApp = c.getApplicationContext();
+        if (MockLocationStore.isEnabled(activeApp)) {
+            stopReal(activeApp);
+            sendMock(activeApp);
             if (foregroundActive) {
-                startMockTicker(app);
+                startMockTicker(activeApp);
             }
         } else {
             stopMockTicker();
-            if (foregroundActive) {
-                startReal(app);
-            }
+            reconcileLocked(true);
         }
     }
 

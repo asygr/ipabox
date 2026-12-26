@@ -687,6 +687,18 @@ public class ContainerActivity extends Activity {
     private boolean activityStarted;
     private PerformanceOverlay performanceOverlay;
     private volatile boolean resumed;
+    private static volatile java.lang.ref.WeakReference<ContainerActivity> visible;
+
+    /** The panel that is on screen or was last; null without one. */
+    static ContainerActivity shown() {
+        java.lang.ref.WeakReference<ContainerActivity> ref = visible;
+        return ref == null ? null : ref.get();
+    }
+
+    /** Whether it is the screen in use now, from where Android lets it open another. */
+    boolean onScreen() {
+        return resumed;
+    }
     private int shownBarsApplied;
     private boolean bottomRoomApplied;
     private boolean pinAttemptedThisResume;
@@ -1410,6 +1422,7 @@ public class ContainerActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        visible = new java.lang.ref.WeakReference<>(this);
         if (askDialog != null) askDialog.start();
         if (lazyBadge != null) lazyBadge.start();
         pinAttemptedThisResume = false;
@@ -1450,6 +1463,7 @@ public class ContainerActivity extends Activity {
         fpsHandler.removeCallbacks(sampleDiag);
         if (mic != null) mic.focus(false);
         resumed = false;
+        if (panel != null) panel.cancelTouches();
         syncPerformanceOverlay(false);
         bluetooth.focus(false);
         returnKey.cancel();
@@ -1471,7 +1485,10 @@ public class ContainerActivity extends Activity {
         if (mic != null) mic.focus(resumed && hasFocus && !isInPictureInPictureMode());
         bluetooth.focus(resumed && hasFocus && !isInPictureInPictureMode());
         if (hasFocus) {
-            if (panel != null) panel.applyBrightness(this);
+            if (panel != null) {
+                panel.applyBrightness(this);
+                panel.refreshGestureExclusion();
+            }
             applyImmersiveMode();
             if (wantsScreenPin() && !pinAttemptedThisResume && !isScreenPinned() && !isInPictureInPictureMode()) {
                 pinAttemptedThisResume = true;
@@ -1484,6 +1501,7 @@ public class ContainerActivity extends Activity {
         } else {
             returnKey.cancel();
             volumeKeys.cancel();
+            if (panel != null) panel.cancelTouches();
             View decor = getWindow().peekDecorView();
             if (decor != null) decor.removeCallbacks(reapplyImmersive);
         }

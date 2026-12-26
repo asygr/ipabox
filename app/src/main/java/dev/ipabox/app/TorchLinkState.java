@@ -35,6 +35,11 @@ final class TorchLinkState {
     private long ownershipEpoch;       // bumped on every ownership transition by iDroid
     private boolean cameraReady;       // an open camera session with a flash takes the torch's place
     private boolean cameraOn;
+    private boolean cameraDesiredOn;   // guest's latest requested torch state while camera holds LED
+    private boolean cameraDesiredFromStandalone;
+    private boolean cameraProvisional;
+    private boolean cameraProvisionalOff;
+    private boolean pendingRestartOn;
     private long settledEpoch;         // advanced by a barrier on callbackHandler after ON succeeds
 
     static int levelToStrength(float level, int maxStrength) {
@@ -69,6 +74,69 @@ final class TorchLinkState {
     void setCamera(boolean ready) {
         cameraReady = ready;
         cameraOn = false;
+        cameraDesiredOn = false;
+        cameraDesiredFromStandalone = false;
+        cameraProvisional = false;
+        cameraProvisionalOff = false;
+        pendingRestartOn = false;
+    }
+
+    boolean beginCameraTakeover() {
+        boolean carryOn = ownedOn || (cameraReady && cameraOn) || pendingRestartOn;
+        boolean fromStandalone = ownedOn && !(cameraReady && cameraOn) && !pendingRestartOn;
+        cameraReady = true;
+        cameraOn = carryOn;
+        cameraDesiredOn = carryOn;
+        cameraDesiredFromStandalone = fromStandalone;
+        cameraProvisional = true;
+        cameraProvisionalOff = false;
+        pendingRestartOn = false;
+        return carryOn;
+    }
+
+    boolean cameraConfigured() {
+        if (cameraProvisional) {
+            if (pendingOff) revokeInheritedCameraTorch();
+            cameraProvisional = false;
+            cameraProvisionalOff = false;
+            cameraDesiredFromStandalone = false;
+            ownedOn = false;
+            plannedOn = false;
+            pendingOff = false;
+            on = false;
+            strength = 0;
+            ownershipEpoch++;
+        }
+        return cameraReady && cameraDesiredOn;
+    }
+
+    void onCameraTorchRequested(boolean wantOn) {
+        cameraDesiredOn = wantOn;
+        cameraDesiredFromStandalone = false;
+        if (cameraProvisional) cameraProvisionalOff = !wantOn;
+    }
+
+    boolean isCurrentCameraRequest(boolean wantOn) {
+        return cameraReady && cameraDesiredOn == wantOn;
+    }
+
+    private void revokeInheritedCameraTorch() {
+        if (!cameraProvisional || !cameraDesiredFromStandalone) return;
+        cameraDesiredOn = false;
+        cameraDesiredFromStandalone = false;
+        cameraOn = false;
+    }
+
+    boolean endCamera() {
+        boolean releaseStandalone = cameraProvisional && cameraProvisionalOff && ownedOn;
+        pendingRestartOn = !(cameraProvisional && ownedOn) && cameraDesiredOn;
+        cameraReady = false;
+        cameraOn = false;
+        cameraDesiredOn = false;
+        cameraDesiredFromStandalone = false;
+        cameraProvisional = false;
+        cameraProvisionalOff = false;
+        return releaseStandalone;
     }
 
     void setCameraOn(boolean on) {
@@ -92,6 +160,7 @@ final class TorchLinkState {
     }
 
     long onLocalOnSucceeded(int targetStrength) {
+        pendingRestartOn = false;
         available = true;
         on = true;
         strength = targetStrength;
@@ -102,6 +171,9 @@ final class TorchLinkState {
     }
 
     boolean beginLocalOff(boolean hasCallbackHandler) {
+        pendingRestartOn = false;
+        cameraDesiredOn = false;
+        cameraDesiredFromStandalone = false;
         ownedOn = false;
         pendingOff = false;
         // When a prior local OFF callback is still in flight (pendingLocalOffs > 0) and
@@ -121,6 +193,9 @@ final class TorchLinkState {
     }
 
     int beginReleaseIfOwned(boolean hasCallbackHandler, boolean hasHardware) {
+        pendingRestartOn = false;
+        cameraDesiredOn = false;
+        cameraDesiredFromStandalone = false;
         boolean shouldTurnOff = ownedOn && hasHardware;
         ownedOn = false;
         pendingOff = false;
@@ -153,6 +228,10 @@ final class TorchLinkState {
     }
 
     void onTorchModeUnavailable() {
+        if (pendingOff) revokeInheritedCameraTorch();
+        cameraProvisional = false;
+        cameraProvisionalOff = false;
+        cameraDesiredFromStandalone = false;
         available = false;
         on = false;
         strength = 0;
@@ -169,6 +248,9 @@ final class TorchLinkState {
     }
 
     boolean onTorchModeChanged(boolean enabled, int curStrength) {
+        if (!cameraReady && (enabled || on)) {
+            pendingRestartOn = false;
+        }
         if (!enabled && pendingLocalOffs > 0 && plannedOn && on) {
             // Delayed OFF callback from an earlier local setTorchMode(false) that has already
             // been superseded by a successful ON must neither revoke ownership nor publish a
@@ -189,6 +271,7 @@ final class TorchLinkState {
                 if (settledEpoch == ownershipEpoch) {
                     ownedOn = false;
                     plannedOn = false;
+                    revokeInheritedCameraTorch();
                 } else {
                     pendingOff = true;
                 }
@@ -203,6 +286,9 @@ final class TorchLinkState {
 
     void onTorchStrengthLevelChanged(int newStrengthLevel) {
         int clamped = Math.max(0, Math.min(maxStrength, newStrengthLevel));
+        if (!cameraReady && (clamped > 0 || on)) {
+            pendingRestartOn = false;
+        }
         available = true;
         strength = clamped;
         on = clamped > 0;
@@ -212,6 +298,7 @@ final class TorchLinkState {
             } else if (settledEpoch == ownershipEpoch) {
                 ownedOn = false;
                 plannedOn = false;
+                revokeInheritedCameraTorch();
             } else {
                 pendingOff = true;
             }
@@ -226,6 +313,7 @@ final class TorchLinkState {
             ownedOn = false;
             plannedOn = false;
             pendingOff = false;
+            revokeInheritedCameraTorch();
         }
     }
 
