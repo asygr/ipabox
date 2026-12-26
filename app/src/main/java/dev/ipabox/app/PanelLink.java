@@ -309,6 +309,16 @@ final class PanelLink {
         }
     }
 
+    /** A magic as the links' records have them: 'I', then three of A-Z and 0-9 (kernel/panel_reader.h). */
+    static boolean linkMagic(int magic) {
+        if ((magic & 0xFF) != 'I') return false;
+        for (int shift = 8; shift < 32; shift += 8) {
+            int c = (magic >>> shift) & 0xFF;
+            if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) return false;
+        }
+        return true;
+    }
+
     private static ByteBuffer packet(int magic) {
         return ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).putInt(magic);
     }
@@ -409,10 +419,11 @@ final class PanelLink {
                         }
                     } else if (magic == FRAME && a > 0 && b > 0 && a <= 8192 && b <= 8192) {
                         readFrame(in, a, b);
-                    } else {
+                    } else if (magic == FRAME || !linkMagic(magic)) {
                         android.util.Log.w("IpaBox", "panel link unexpected message 0x" + Integer.toHexString(magic));
                         throw new IOException("unexpected message " + Integer.toHexString(magic));
                     }
+                    // Else a record of a newer ikernel's: its 16 bytes are passed over.
                 }
             } catch (IOException ignored) {
             } finally {

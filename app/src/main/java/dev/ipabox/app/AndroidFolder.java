@@ -32,6 +32,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 /** Read-only bridge for a user-chosen Android folder served to iOS Files (#1730). */
 final class AndroidFolder {
@@ -287,14 +288,20 @@ final class AndroidFolder {
         try (InputStream source = resolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, id))) {
             if (source == null) throw new FileNotFoundException();
             frame(out, result.toString().getBytes(StandardCharsets.UTF_8));
-            byte[] buffer = new byte[65536];
-            for (int n; (n = source.read(buffer)) != -1; ) {
-                if (!saved.equals(prefs(app).getString(PREF_KEY, null))) throw new IOException("revoked");
-                out.writeInt(n);
-                out.write(buffer, 0, n);
-            }
-            out.writeInt(0);
+            streamFile(source, out, () -> saved.equals(prefs(app).getString(PREF_KEY, null)));
         }
+    }
+
+    static void streamFile(InputStream source, DataOutputStream out, BooleanSupplier allowed)
+            throws IOException {
+        byte[] buffer = new byte[65536];
+        for (int n; (n = source.read(buffer)) != -1; ) {
+            if (!allowed.getAsBoolean()) throw new IOException("revoked");
+            if (n == 0) continue;
+            out.writeInt(n);
+            out.write(buffer, 0, n);
+        }
+        out.writeInt(0);
     }
 
     private static JSONArray children(ContentResolver resolver, Uri tree, String parent, String wanted)

@@ -51,7 +51,7 @@ val resolvedVersionCode: Int = providers.gradleProperty("ipabox.versionCode")
 val resolvedVersionName: String = providers.gradleProperty("ipabox.versionName")
     .orNull
     ?.takeIf { it.isNotBlank() }
-    ?: "0.35.0"
+    ?: "0.36.0"
 
 android {
     namespace = "dev.ipabox.app"
@@ -126,7 +126,7 @@ android {
 }
 
 val upstreamApkProp = providers.gradleProperty("ipabox.upstreamApk")
-    .orElse(rootProject.layout.projectDirectory.file("build/upstream/iDroid-23102567.apk").asFile.absolutePath)
+    .orElse(rootProject.layout.projectDirectory.file("build/upstream/iDroid-35c6edf2.apk").asFile.absolutePath)
 val customNativeDirProp = providers.gradleProperty("ipabox.customNativeDir")
     .orElse(rootProject.layout.projectDirectory.dir("build/custom-native").asFile.absolutePath)
 val customGpuBundleDirProp = providers.gradleProperty("ipabox.customGpuBundleDir")

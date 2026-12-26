@@ -148,9 +148,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             PanelLink target = link;
             if (target != null) target.touch(nanos, finger, PanelLink.CANCEL, x, y);
         }
-        @Override void scheduleBackStep(boolean start) {
+        @Override void scheduleBackStep(long delayMs) {
             removeCallbacks(this);
-            if (start) postDelayed(this, BACK_END_STEP_MS);
+            if (delayMs > 0) postDelayed(this, delayMs);
         }
     };
     private int stylusPointerId = -1;
