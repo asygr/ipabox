@@ -534,6 +534,8 @@
     <string name="lazy_fetch_active">正在按需拉取系统组件…</string>
     <string name="lazy_fetch_offline">部分 iOS 系统组件仍需联网下载，请恢复网络连接后继续…</string>
     <string name="ipa_stripped_encrypted_ext">已自动剔除未砸壳的扩展组件并继续安装：%1$s</string>
+    <string name="tweak_mgr_deb_arch_mismatch">该 .deb 插件架构与当前 %1$s 越狱环境不匹配，请先使用 RootHide Patcher 转换或导入对应架构的插件包。</string>
+    <string name="tweak_mgr_deb_need_running_container">该 .deb 使用 %1$s 压缩格式，请先启动容器，以便调用容器内 dpkg 解压并同步到 Irisin。</string>
     <string name="streamed_fw_title">极速流式初始化 iOS</string>
     <string name="streamed_fw_card_title">极速流式初始化（约 1.5 GB 下载 · 仅需 3.2 GB 空间）</string>
     <string name="streamed_fw_card_desc">无需下载完整 11 GB 固件或预留 50 GB 空间：仅从 Apple 服务器拉取核心启动集，其余系统文件在应用首次访问时按需流式补齐并永久缓存。</string>

@@ -471,8 +471,16 @@ private fun TweakManagerScreen(onBack: () -> Unit) {
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
+                                    val displayTitle = if (!item.packageName.isNullOrBlank() &&
+                                        !item.packageName.equals(item.id, ignoreCase = true) &&
+                                        !item.packageName.equals(item.packageId, ignoreCase = true)
+                                    ) {
+                                        "${item.packageName} (${item.id})"
+                                    } else {
+                                        item.id
+                                    }
                                     Text(
-                                        text = item.id,
+                                        text = displayTitle,
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
@@ -482,10 +490,22 @@ private fun TweakManagerScreen(onBack: () -> Unit) {
                                     val stateLabel = stringResource(
                                         if (item.enabled) R.string.tweak_mgr_state_on else R.string.tweak_mgr_state_off,
                                     )
+                                    val metaSummary = buildString {
+                                        append(stateLabel)
+                                        if (!item.packageVersion.isNullOrBlank()) {
+                                            append(" · v").append(item.packageVersion)
+                                        }
+                                        append(" · ").append(sizeLabel)
+                                        if (!item.packageId.isNullOrBlank()) {
+                                            append(" · ").append(item.packageId)
+                                        }
+                                    }
                                     Text(
-                                        text = "$stateLabel · $sizeLabel",
+                                        text = metaSummary,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                                 Switch(

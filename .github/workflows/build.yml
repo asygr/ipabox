@@ -55,11 +55,13 @@ jobs:
             app/src/main/java/dev/ipabox/app/OtaManifest.java \
             app/src/main/java/dev/ipabox/app/UpdateVersion.java \
             app/src/main/java/dev/ipabox/app/IpaPayload.java \
+            app/src/main/java/dev/ipabox/app/TweakDpkgSync.java \
             tests/TestBinaryPlist.java \
             tests/TestApplePng.java \
             tests/TestOtaInstaller.java \
             tests/TestUpdateVersion.java \
-            tests/TestIpaPayloadEncryption.java
+            tests/TestIpaPayloadEncryption.java \
+            tests/TestTweakDpkgSync.java
           python3 - <<'PY'
           import plistlib, pathlib
           data = {
@@ -78,6 +80,7 @@ jobs:
           java -cp build/ci/classes TestOtaInstaller
           java -cp build/ci/classes TestUpdateVersion
           java -cp build/ci/classes TestIpaPayloadEncryption
+          java -cp build/ci/classes TestTweakDpkgSync
           python3 tests/test_dev_bridge_cli.py
           python3 tests/test_codesign_macho.py
 

@@ -191,48 +191,19 @@ final class SileoBootstrap {
 
     /**
      * Resumably normalizes {@code usr/lib/TweakInject} to be the real directory and
-     * {@code Library/MobileSubstrate/DynamicLibraries} to be a symlink pointing to it.
-     * Safe to retry if interrupted at any step.
+     * {@code Library/MobileSubstrate/DynamicLibraries} to be a relative symlink
+     * ({@code ../../usr/lib/TweakInject}) pointing to it so both Rootless ({@code /var/jb}),
+     * RootHide ({@code .jbroot-*} vroot), and the Android host filesystem resolve it identically.
      */
     static void normalizeTweakInjectLayout(File jb, ModeSetter modes) throws IOException {
-        Path tweakInject = new File(jb, "usr/lib/TweakInject").toPath();
-        Path dynLibs = new File(jb, "Library/MobileSubstrate/DynamicLibraries").toPath();
-
-        if (Files.isSymbolicLink(tweakInject)) {
-            String target = Files.readSymbolicLink(tweakInject).toString();
-            if (target.contains("DynamicLibraries")) {
-                Files.delete(tweakInject);
-            } else {
-                return;
-            }
-        }
-
-        boolean dynExists = Files.exists(dynLibs, LinkOption.NOFOLLOW_LINKS);
-        boolean dynIsSymlink = Files.isSymbolicLink(dynLibs);
-        if (!dynExists || dynIsSymlink) {
-            return;
-        }
-        if (!Files.isDirectory(dynLibs, LinkOption.NOFOLLOW_LINKS)) {
-            return;
-        }
-
-        File tiFile = tweakInject.toFile();
-        if (!tiFile.isDirectory() && !tiFile.mkdirs()) {
-            throw new IOException("cannot create " + tiFile);
-        }
-        modes.setMode(tiFile, 0755, true);
-
-        File[] children = dynLibs.toFile().listFiles();
-        if (children != null) {
-            for (File child : children) {
-                Path dst = tweakInject.resolve(child.getName());
-                Files.move(child.toPath(), dst, StandardCopyOption.REPLACE_EXISTING);
-            }
-        }
-        File[] remaining = dynLibs.toFile().listFiles();
-        if (remaining == null || remaining.length == 0) {
-            Files.deleteIfExists(dynLibs);
-            Files.createSymbolicLink(dynLibs, Paths.get("/var/jb/usr/lib/TweakInject"));
+        File guestRoot = jb != null && jb.getPath().contains(File.separator + "root" + File.separator)
+                ? new File(jb.getPath().substring(0, jb.getPath().indexOf(File.separator + "root" + File.separator) + 5))
+                : null;
+        boolean isRootHide = jb != null && jb.getName().startsWith(".jbroot-");
+        TweakDpkgSync.healAndNormalizeLayout(guestRoot, jb, isRootHide);
+        File tiFile = new File(jb, "usr/lib/TweakInject");
+        if (tiFile.isDirectory() && modes != null) {
+            modes.setMode(tiFile, 0755, true);
         }
     }
 

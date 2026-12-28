@@ -235,6 +235,19 @@ final class DaemonClient {
         }
     }
 
+    /** Result of executing a guest binary via {@code script.eval} ({@code proc.run}). */
+    static final class GuestExecResult {
+        final int status;
+        final String stdout;
+        final String stderr;
+
+        GuestExecResult(int status, String stdout, String stderr) {
+            this.status = status;
+            this.stdout = stdout == null ? "" : stdout;
+            this.stderr = stderr == null ? "" : stderr;
+        }
+    }
+
     private final Transport transport;
     private final long packagesPollIntervalMs;
     private final long packagesWaitDeadlineMs;
@@ -421,6 +434,47 @@ final class DaemonClient {
         boolean deleted = asBoolean(result.get("deleted"), true);
         boolean rebootScheduled = asBoolean(result.get("reboot_scheduled"), reboot);
         return new UninstallResult(roots, deleted, rebootScheduled);
+    }
+
+    /**
+     * Runs a guest program synchronously via {@code idroid-daemon}'s {@code script.eval}
+     * ({@code proc.run(path, args)}) without invoking a shell.
+     */
+    GuestExecResult runGuestProgram(String programPath, List<String> args, int timeoutMs) throws IOException {
+        if (programPath == null || programPath.isEmpty()) {
+            throw new IllegalArgumentException("programPath must not be empty");
+        }
+        List<String> safeArgs = args == null ? Collections.<String>emptyList() : args;
+        String script = "JSON.stringify(proc.run("
+                + Json.stringify(programPath)
+                + ", "
+                + Json.stringify(safeArgs)
+                + "))";
+        int clampedTimeout = Math.max(1000, Math.min(600_000, timeoutMs));
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("source", script);
+        params.put("timeout_ms", Integer.valueOf(clampedTimeout));
+        Map<String, Object> reply = call("script.eval", params, clampedTimeout + 5000);
+        if (asBoolean(reply.get("crashed"), false)) {
+            throw new IOException("Guest script session crashed while running " + programPath);
+        }
+        if (!asBoolean(reply.get("ok"), false)) {
+            String err = asString(reply.get("error"));
+            if (err == null || err.isEmpty()) err = asString(reply.get("message"));
+            throw new IOException(err != null && !err.isEmpty() ? err : ("Guest execution failed: " + programPath));
+        }
+        String resultJson = asString(reply.get("result"));
+        if (resultJson == null || resultJson.isEmpty()) {
+            throw new IOException("Empty proc.run result from idroid-daemon");
+        }
+        Map<String, Object> procOut = asMap(Json.parse(resultJson));
+        if (procOut == null) {
+            throw new IOException("Malformed proc.run result from idroid-daemon");
+        }
+        int status = (int) asLong(procOut.get("status"), -1L);
+        String stdout = asString(procOut.get("stdout"));
+        String stderr = asString(procOut.get("stderr"));
+        return new GuestExecResult(status, stdout, stderr);
     }
 
     /** Sends a single JSON RPC call to {@code POST /v1/rpc} and returns its {@code result} object. */

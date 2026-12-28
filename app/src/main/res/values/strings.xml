@@ -534,6 +534,8 @@
     <string name="lazy_fetch_active">Fetching iOS components…</string>
     <string name="lazy_fetch_offline">Some parts of iOS still need downloading. Reconnect to the internet to continue…</string>
     <string name="ipa_stripped_encrypted_ext">Installed without App Store-encrypted extensions (%1$s).</string>
+    <string name="tweak_mgr_deb_arch_mismatch">This .deb package does not match the active %1$s bootstrap architecture. Please convert it first (e.g. with RootHide Patcher) or import a matching package.</string>
+    <string name="tweak_mgr_deb_need_running_container">This .deb uses %1$s compression. Please start the iOS container first so dpkg can unpack and register it with Irisin.</string>
     <string name="streamed_fw_title">Streamed iOS Setup</string>
     <string name="streamed_fw_card_title">Streamed Lightweight Setup (~1.5 GB download · 3.2 GB free space)</string>
     <string name="streamed_fw_card_desc">Skip the 11 GB full IPSW and 50 GB space requirement: downloads only the core boot profile from Apple and streams any remaining iOS pages on first use.</string>

@@ -29,21 +29,24 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.zip.GZIPInputStream;
 
 /**
- * Manages rootless tweaks (.dylib + Filter .plist) under /private/var/jb/usr/lib/TweakInject:
- * listing, enabling/disabling without deletion, editing target app bundle filters, deleting,
- * and importing standalone .dylib or .tar(.gz) .deb packages.
+ * Manages tweaks (.dylib + Filter .plist) across both RootHide ({@code .jbroot-*}) and Rootless
+ * ({@code /var/jb}) bootstraps while synchronizing bidirectionally with Irisin / {@code dpkg}.
  */
 public final class TweakManager {
     private static final String TAG = "IpaBox";
     private static final String DISABLED_SUFFIX = ".disabled";
     private static final Set<String> CORE_INJECTORS = new HashSet<>(Arrays.asList(
-            "tweakInject.dylib".toLowerCase(Locale.ROOT),
+            "tweakinject.dylib",
+            "tweakloader.dylib",
             "libellekit.dylib",
             "libinjector.dylib",
-            "substrateloader.dylib"
+            "substrateloader.dylib",
+            "libroothide.dylib",
+            "oldabi.dylib"
     ));
 
     public static final class TweakItem {
@@ -56,9 +59,13 @@ public final class TweakManager {
         public final List<String> executables;
         public final List<String> classes;
         public final boolean hasPlist;
+        public final String packageId;
+        public final String packageName;
+        public final String packageVersion;
 
         TweakItem(String id, String fileName, boolean enabled, long sizeBytes, long lastModified,
-                  List<String> bundles, List<String> executables, List<String> classes, boolean hasPlist) {
+                  List<String> bundles, List<String> executables, List<String> classes, boolean hasPlist,
+                  String packageId, String packageName, String packageVersion) {
             this.id = id;
             this.fileName = fileName;
             this.enabled = enabled;
@@ -68,6 +75,9 @@ public final class TweakManager {
             this.executables = executables;
             this.classes = classes;
             this.hasPlist = hasPlist;
+            this.packageId = packageId;
+            this.packageName = packageName;
+            this.packageVersion = packageVersion;
         }
     }
 
@@ -83,22 +93,37 @@ public final class TweakManager {
 
     private TweakManager() { }
 
-    public static File tweakDir(Context c) {
-        File root = new File(Kernel.home(c), "root");
-        DaemonClient.BootstrapInfo info = DaemonClient.readLocalBootstrap(root);
-        File jb;
-        if (info != null && info.isCompleted()) {
-            String rel = info.jbroot.startsWith("/") ? info.jbroot.substring(1) : info.jbroot;
-            jb = new File(root, rel);
-        } else {
-            jb = new File(root, "private/var/jb");
+    private static TweakDpkgSync.ResolvedBootstrap resolveActiveBootstrap(Context c) {
+        File guestRoot = new File(Kernel.home(c), "root");
+        DaemonClient.BootstrapInfo info = DaemonClient.readLocalBootstrap(guestRoot);
+        if ((info == null || !info.isCompleted()) && DaemonClient.socketFile(guestRoot).exists()) {
+            try {
+                DaemonClient.BootstrapInfo live =
+                        DaemonClient.forRoot(guestRoot).installedBootstrap(DaemonClient.PROBE_TIMEOUT_MS);
+                if (live != null && live.installed && live.isCompleted()) {
+                    info = live;
+                }
+            } catch (IOException ignored) { }
         }
+        TweakDpkgSync.ResolvedBootstrap resolved = TweakDpkgSync.resolveBootstrap(
+                guestRoot,
+                info != null ? info.layout : null,
+                info != null ? info.jbroot : null);
         try {
-            SileoBootstrap.normalizeTweakInjectLayout(jb, SileoBootstrap::setPosixMode);
+            TweakDpkgSync.healAndNormalizeLayout(guestRoot, resolved.hostJbDir, resolved.isRootHide());
+            File tiDir = new File(resolved.hostJbDir, "usr/lib/TweakInject");
+            if (tiDir.isDirectory()) {
+                SileoBootstrap.setPosixMode(tiDir, 0755, true);
+            }
         } catch (IOException e) {
-            Log.w(TAG, "normalizeTweakInjectLayout warning", e);
+            Log.w(TAG, "healAndNormalizeLayout warning", e);
         }
-        return new File(jb, "usr/lib/TweakInject");
+        return resolved;
+    }
+
+    public static File tweakDir(Context c) {
+        TweakDpkgSync.ResolvedBootstrap bs = resolveActiveBootstrap(c);
+        return new File(bs.hostJbDir, "usr/lib/TweakInject");
     }
 
     private static boolean isCoreInjector(String baseName) {
@@ -110,57 +135,134 @@ public final class TweakManager {
     }
 
     public static List<TweakItem> listTweaks(Context c) {
-        File dir = tweakDir(c);
-        File[] files = dir.listFiles();
-        if (files == null) return Collections.emptyList();
+        File guestRoot = new File(Kernel.home(c), "root");
+        TweakDpkgSync.ResolvedBootstrap bs = resolveActiveBootstrap(c);
+        TweakDpkgSync.DpkgSnapshot dpkg = TweakDpkgSync.readDpkgSnapshot(
+                guestRoot, bs.hostJbDir, bs.isRootHide(), CORE_INJECTORS);
 
-        List<TweakItem> out = new ArrayList<>();
-        for (File f : files) {
-            if (!f.isFile()) continue;
-            String name = f.getName();
-            if (isCoreInjector(name)) continue;
+        File primaryDir = new File(bs.hostJbDir, "usr/lib/TweakInject");
+        File secondaryDir = TweakDpkgSync.resolveInBootstrap(
+                guestRoot, bs.hostJbDir, bs.isRootHide(), "Library/MobileSubstrate/DynamicLibraries");
 
-            boolean enabled;
-            String id;
-            if (name.endsWith(".dylib")) {
-                enabled = true;
-                id = name.substring(0, name.length() - 6);
-            } else if (name.endsWith(".dylib" + DISABLED_SUFFIX)) {
-                enabled = false;
-                id = name.substring(0, name.length() - (6 + DISABLED_SUFFIX.length()));
-            } else {
-                continue;
-            }
-            if (id.isEmpty()) continue;
-
-            File plistFile = new File(dir, id + ".plist");
-            boolean hasPlist = plistFile.isFile();
-            List<String> bundles = Collections.emptyList();
-            List<String> executables = Collections.emptyList();
-            List<String> classes = Collections.emptyList();
-            if (hasPlist) {
-                try {
-                    Map<String, Object> doc = BinaryPlist.parse(plistFile);
-                    Object filterObj = doc.get("Filter");
-                    if (filterObj instanceof Map<?, ?>) {
-                        Map<?, ?> filter = (Map<?, ?>) filterObj;
-                        bundles = stringList(filter.get("Bundles"));
-                        executables = stringList(filter.get("Executables"));
-                        classes = stringList(filter.get("Classes"));
-                    }
-                } catch (Exception e) {
-                    Log.w(TAG, "Cannot parse tweak plist " + plistFile.getName(), e);
+        List<File> scanDirs = new ArrayList<>(2);
+        if (primaryDir.isDirectory()) scanDirs.add(primaryDir);
+        if (secondaryDir != null && secondaryDir.isDirectory()) {
+            try {
+                if (!primaryDir.isDirectory()
+                        || !secondaryDir.getCanonicalPath().equals(primaryDir.getCanonicalPath())) {
+                    scanDirs.add(secondaryDir);
                 }
-            }
-            out.add(new TweakItem(id, name, enabled, f.length(), f.lastModified(),
-                    bundles, executables, classes, hasPlist));
+            } catch (IOException ignored) { }
         }
 
+        Map<String, TweakItem> itemsById = new LinkedHashMap<>();
+        for (File dir : scanDirs) {
+            File[] files = dir.listFiles();
+            if (files == null) continue;
+            for (File f : files) {
+                if (!f.isFile()) continue;
+                String name = f.getName();
+                if (isCoreInjector(name)) continue;
+
+                boolean enabled;
+                String id;
+                if (name.endsWith(".dylib")) {
+                    enabled = true;
+                    id = name.substring(0, name.length() - 6);
+                } else if (name.endsWith(".dylib" + DISABLED_SUFFIX)) {
+                    enabled = false;
+                    id = name.substring(0, name.length() - (6 + DISABLED_SUFFIX.length()));
+                } else {
+                    continue;
+                }
+                if (id.isEmpty() || itemsById.containsKey(id)) continue;
+
+                // If a disabled tweak's owning package was uninstalled in Irisin, clean up the
+                // leftover .disabled file so both managers stay consistent.
+                File sidecar = new File(dir, TweakDpkgSync.SIDECAR_PKG_PREFIX + id);
+                String sidecarPkg = readSidecarPkg(sidecar);
+                if (!enabled && dpkg.hasStatusFile && sidecarPkg != null
+                        && !dpkg.installedPackages.containsKey(sidecarPkg)) {
+                    f.delete();
+                    new File(dir, id + ".plist").delete();
+                    sidecar.delete();
+                    continue;
+                }
+
+                TweakDpkgSync.DpkgPackageMeta meta = dpkg.byTweakId.get(id);
+                if (meta == null && sidecarPkg != null) {
+                    meta = dpkg.installedPackages.get(sidecarPkg);
+                }
+                if (meta == null) {
+                    meta = dpkg.installedPackages.get(TweakDpkgSync.localPackageId(id));
+                }
+                itemsById.put(id, buildTweakItem(dir, f, id, name, enabled, meta));
+            }
+        }
+
+        // Include any dpkg-installed tweak dylibs whose .list path was outside the primary scan
+        // or not yet seen (e.g. custom symlinked subdirectories).
+        for (Map.Entry<String, TweakDpkgSync.DpkgPackageMeta> entry : dpkg.byTweakId.entrySet()) {
+            String id = entry.getKey();
+            if (itemsById.containsKey(id)) continue;
+            TweakDpkgSync.DpkgPackageMeta meta = entry.getValue();
+            File dylib = meta.dylibFilesById.get(id);
+            if (dylib == null) continue;
+            File parent = dylib.getParentFile();
+            if (dylib.isFile()) {
+                itemsById.put(id, buildTweakItem(parent, dylib, id, dylib.getName(), true, meta));
+            } else {
+                File dis = new File(parent, id + ".dylib" + DISABLED_SUFFIX);
+                if (dis.isFile()) {
+                    itemsById.put(id, buildTweakItem(parent, dis, id, dis.getName(), false, meta));
+                }
+            }
+        }
+
+        List<TweakItem> out = new ArrayList<>(itemsById.values());
         Collections.sort(out, (a, b) -> {
             if (a.enabled != b.enabled) return a.enabled ? -1 : 1;
             return a.id.compareToIgnoreCase(b.id);
         });
         return out;
+    }
+
+    private static TweakItem buildTweakItem(File dir, File dylibFile, String id, String fileName,
+                                            boolean enabled, TweakDpkgSync.DpkgPackageMeta meta) {
+        File plistFile = dir != null ? new File(dir, id + ".plist") : null;
+        boolean hasPlist = plistFile != null && plistFile.isFile();
+        List<String> bundles = Collections.emptyList();
+        List<String> executables = Collections.emptyList();
+        List<String> classes = Collections.emptyList();
+        if (hasPlist) {
+            try {
+                Map<String, Object> doc = BinaryPlist.parse(plistFile);
+                Object filterObj = doc.get("Filter");
+                if (filterObj instanceof Map<?, ?>) {
+                    Map<?, ?> filter = (Map<?, ?>) filterObj;
+                    bundles = stringList(filter.get("Bundles"));
+                    executables = stringList(filter.get("Executables"));
+                    classes = stringList(filter.get("Classes"));
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Cannot parse tweak plist " + plistFile.getName(), e);
+            }
+        }
+        String pkgId = meta != null ? meta.packageId : null;
+        String pkgName = meta != null ? meta.displayName : null;
+        String pkgVer = meta != null ? meta.version : null;
+        return new TweakItem(id, fileName, enabled, dylibFile.length(), dylibFile.lastModified(),
+                bundles, executables, classes, hasPlist, pkgId, pkgName, pkgVer);
+    }
+
+    private static String readSidecarPkg(File sidecar) {
+        if (sidecar == null || !sidecar.isFile()) return null;
+        try {
+            String s = new String(Files.readAllBytes(sidecar.toPath()), StandardCharsets.UTF_8).trim();
+            return s.isEmpty() ? null : s;
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     private static List<String> stringList(Object raw) {
@@ -177,9 +279,37 @@ public final class TweakManager {
 
     public static boolean setTweakEnabled(Context c, String id, boolean enabled) {
         if (id == null || id.isEmpty() || id.contains("/") || id.contains("..")) return false;
-        File dir = tweakDir(c);
+        File guestRoot = new File(Kernel.home(c), "root");
+        TweakDpkgSync.ResolvedBootstrap bs = resolveActiveBootstrap(c);
+        File dir = new File(bs.hostJbDir, "usr/lib/TweakInject");
         File active = new File(dir, id + ".dylib");
         File disabled = new File(dir, id + ".dylib" + DISABLED_SUFFIX);
+        File sidecar = new File(dir, TweakDpkgSync.SIDECAR_PKG_PREFIX + id);
+
+        if (!active.isFile() && !disabled.isFile()) {
+            TweakDpkgSync.DpkgSnapshot dpkg = TweakDpkgSync.readDpkgSnapshot(
+                    guestRoot, bs.hostJbDir, bs.isRootHide(), CORE_INJECTORS);
+            TweakDpkgSync.DpkgPackageMeta meta = dpkg.byTweakId.get(id);
+            File tracked = meta != null ? meta.dylibFilesById.get(id) : null;
+            if (tracked != null && tracked.getParentFile() != null) {
+                dir = tracked.getParentFile();
+                active = new File(dir, id + ".dylib");
+                disabled = new File(dir, id + ".dylib" + DISABLED_SUFFIX);
+                sidecar = new File(dir, TweakDpkgSync.SIDECAR_PKG_PREFIX + id);
+            }
+        }
+
+        if (!enabled) {
+            TweakDpkgSync.DpkgSnapshot dpkg = TweakDpkgSync.readDpkgSnapshot(
+                    guestRoot, bs.hostJbDir, bs.isRootHide(), CORE_INJECTORS);
+            TweakDpkgSync.DpkgPackageMeta meta = dpkg.byTweakId.get(id);
+            if (meta != null && meta.packageId != null) {
+                try {
+                    Files.write(sidecar.toPath(), meta.packageId.getBytes(StandardCharsets.UTF_8));
+                } catch (IOException ignored) { }
+            }
+        }
+
         File src = enabled ? disabled : active;
         File dst = enabled ? active : disabled;
         if (!src.isFile()) {
@@ -197,6 +327,7 @@ public final class TweakManager {
             }
         }
         if (renamed && enabled) {
+            sidecar.delete();
             try {
                 SileoBootstrap.setPosixMode(dst, 0755, false);
             } catch (IOException ignored) { }
@@ -279,14 +410,67 @@ public final class TweakManager {
 
     public static boolean deleteTweak(Context c, String id) {
         if (id == null || id.isEmpty() || id.contains("/") || id.contains("..")) return false;
-        File dir = tweakDir(c);
-        boolean ok = true;
+        File guestRoot = new File(Kernel.home(c), "root");
+        TweakDpkgSync.ResolvedBootstrap bs = resolveActiveBootstrap(c);
+        TweakDpkgSync.DpkgSnapshot dpkg = TweakDpkgSync.readDpkgSnapshot(
+                guestRoot, bs.hostJbDir, bs.isRootHide(), CORE_INJECTORS);
+
+        File dir = new File(bs.hostJbDir, "usr/lib/TweakInject");
+        TweakDpkgSync.DpkgPackageMeta meta = dpkg.byTweakId.get(id);
+        if (meta != null && meta.dylibFilesById.get(id) != null
+                && meta.dylibFilesById.get(id).getParentFile() != null) {
+            File candDir = meta.dylibFilesById.get(id).getParentFile();
+            if (!new File(dir, id + ".dylib").exists()
+                    && !new File(dir, id + ".dylib" + DISABLED_SUFFIX).exists()
+                    && candDir.isDirectory()) {
+                dir = candDir;
+            }
+        }
+
         File active = new File(dir, id + ".dylib");
         File disabled = new File(dir, id + ".dylib" + DISABLED_SUFFIX);
         File plist = new File(dir, id + ".plist");
+        File sidecar = new File(dir, TweakDpkgSync.SIDECAR_PKG_PREFIX + id);
+
+        String removePkg = null;
+        if (meta != null && meta.ownedDylibIds.size() <= 1 && !TweakDpkgSync.isProtectedPackage(meta.packageId)) {
+            removePkg = meta.packageId;
+        } else {
+            String sidePkg = readSidecarPkg(sidecar);
+            if (sidePkg != null && !TweakDpkgSync.isProtectedPackage(sidePkg)) {
+                TweakDpkgSync.DpkgPackageMeta sm = dpkg.installedPackages.get(sidePkg);
+                if (sm == null || sm.ownedDylibIds.size() <= 1) {
+                    removePkg = sidePkg;
+                }
+            } else {
+                String synth = TweakDpkgSync.localPackageId(id);
+                if (dpkg.installedPackages.containsKey(synth)) {
+                    removePkg = synth;
+                }
+            }
+        }
+
+        // Restore .disabled -> .dylib before dpkg -r so dpkg cleanly removes its tracked file.
+        if (!active.exists() && disabled.isFile()) {
+            disabled.renameTo(active);
+        }
+
+        if (removePkg != null) {
+            boolean guestRemoved = tryRunGuestDpkgRemove(guestRoot, bs, removePkg);
+            if (!guestRemoved) {
+                try {
+                    TweakDpkgSync.removeOfflineDpkgRecord(bs.hostJbDir, removePkg);
+                } catch (IOException e) {
+                    Log.w(TAG, "Offline dpkg record cleanup warning for " + removePkg, e);
+                }
+            }
+        }
+
+        boolean ok = true;
         if (active.exists() && !active.delete()) ok = false;
         if (disabled.exists() && !disabled.delete()) ok = false;
         if (plist.exists() && !plist.delete()) ok = false;
+        sidecar.delete();
         return ok;
     }
 
@@ -295,9 +479,11 @@ public final class TweakManager {
         String name = displayName != null ? displayName.trim() : "";
         String lower = name.toLowerCase(Locale.ROOT);
         try {
-            File dir = ensureTweakDir(c);
+            File guestRoot = new File(Kernel.home(c), "root");
+            TweakDpkgSync.ResolvedBootstrap bs = ensureBootstrapTweakDirs(c);
+            File dir = new File(bs.hostJbDir, "usr/lib/TweakInject");
             if (lower.endsWith(".deb")) {
-                return importDebFromUri(c, uri, dir);
+                return importDebFromUri(c, uri, guestRoot, bs, dir);
             }
             String baseName = name.isEmpty() ? "ImportedTweak.dylib" : new File(name).getName();
             if (!baseName.toLowerCase(Locale.ROOT).endsWith(".dylib")) {
@@ -307,14 +493,11 @@ public final class TweakManager {
             if (id.isEmpty() || isCoreInjector(id + ".dylib")) {
                 return new ImportResult(Collections.emptyList(), c.getString(R.string.tweak_mgr_bad_file, baseName));
             }
+            byte[] dylibBytes = readUriBytesBounded(c, uri, 64 << 20);
             File dst = new File(dir, id + ".dylib");
             File tmp = new File(dir, id + ".dylib.tmp");
-            try (InputStream raw = c.getContentResolver().openInputStream(uri)) {
-                if (raw == null) throw new IOException("Cannot open URI");
-                try (OutputStream out = new FileOutputStream(tmp)) {
-                    byte[] buf = new byte[65536];
-                    for (int n; (n = raw.read(buf)) > 0; ) out.write(buf, 0, n);
-                }
+            try (OutputStream out = new FileOutputStream(tmp)) {
+                out.write(dylibBytes);
             } catch (IOException e) {
                 tmp.delete();
                 throw e;
@@ -325,10 +508,16 @@ public final class TweakManager {
             }
             File disabled = new File(dir, id + ".dylib" + DISABLED_SUFFIX);
             if (disabled.exists()) disabled.delete();
+            new File(dir, TweakDpkgSync.SIDECAR_PKG_PREFIX + id).delete();
 
             if (initialBundles != null && !initialBundles.isEmpty()) {
                 updateTweakBundles(c, id, initialBundles);
             }
+
+            File plistFile = new File(dir, id + ".plist");
+            byte[] plistBytes = plistFile.isFile() ? Files.readAllBytes(plistFile.toPath()) : null;
+            registerImportedDylibWithDpkg(guestRoot, bs, id, dylibBytes, plistBytes);
+
             return new ImportResult(Collections.singletonList(id), null);
         } catch (IOException | RuntimeException e) {
             Log.e(TAG, "Failed to import tweak " + name, e);
@@ -336,42 +525,211 @@ public final class TweakManager {
         }
     }
 
-    private static File ensureTweakDir(Context c) throws IOException {
-        File root = new File(Kernel.home(c), "root");
-        File jb = new File(root, "private/var/jb");
-        if (!jb.isDirectory() && !jb.mkdirs()) throw new IOException("Cannot create /var/jb");
-        SileoBootstrap.setPosixMode(jb, 0755, true);
-        File dir = tweakDir(c);
-        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Cannot create TweakInject directory");
+    private static byte[] readUriBytesBounded(Context c, Uri uri, int maxBytes) throws IOException {
+        try (InputStream raw = c.getContentResolver().openInputStream(uri)) {
+            if (raw == null) throw new IOException("Cannot open URI");
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[65536];
+            int total = 0;
+            for (int n; (n = raw.read(buf)) > 0; ) {
+                total += n;
+                if (total > maxBytes) throw new IOException("File too large (>64 MiB)");
+                bos.write(buf, 0, n);
+            }
+            return bos.toByteArray();
+        }
+    }
+
+    private static void registerImportedDylibWithDpkg(File guestRoot,
+                                                      TweakDpkgSync.ResolvedBootstrap bs,
+                                                      String id,
+                                                      byte[] dylibBytes,
+                                                      byte[] plistBytes) {
+        try {
+            byte[] synthDeb = TweakDpkgSync.buildSyntheticDeb(id, dylibBytes, plistBytes, bs.isRootHide());
+            DaemonClient.GuestExecResult res = tryRunGuestDpkgInstallBytes(guestRoot, bs, synthDeb);
+            if (res != null && res.status == 0) {
+                TweakDpkgSync.healAndNormalizeLayout(guestRoot, bs.hostJbDir, bs.isRootHide());
+                return;
+            }
+        } catch (IOException e) {
+            Log.w(TAG, "Guest dpkg registration fallback for " + id, e);
+        }
+        try {
+            String prefix = bs.isRootHide() ? "/usr/lib/TweakInject/" : "/var/jb/usr/lib/TweakInject/";
+            List<String> paths = new ArrayList<>(2);
+            paths.add(prefix + id + ".dylib");
+            if (plistBytes != null) paths.add(prefix + id + ".plist");
+            TweakDpkgSync.upsertOfflineDpkgRecord(
+                    bs.hostJbDir,
+                    bs.isRootHide(),
+                    TweakDpkgSync.localPackageId(id),
+                    id,
+                    "1.0.0",
+                    bs.isRootHide() ? "iphoneos-arm64e" : "iphoneos-arm64",
+                    "IpaBox Tweak Manager <ipabox@localhost>",
+                    "Imported via IpaBox Tweak Manager (" + id + ".dylib)",
+                    paths);
+        } catch (IOException e) {
+            Log.w(TAG, "Offline dpkg registration failed for " + id, e);
+        }
+    }
+
+    private static DaemonClient.GuestExecResult tryRunGuestDpkgInstallBytes(
+            File guestRoot,
+            TweakDpkgSync.ResolvedBootstrap bs,
+            byte[] debBytes) throws IOException {
+        File hostDpkg = new File(bs.hostJbDir, "usr/bin/dpkg");
+        if (!hostDpkg.isFile() || !DaemonClient.isReachable(guestRoot)) {
+            return null;
+        }
+        File tmpDir = new File(bs.hostJbDir, "tmp");
+        if (!tmpDir.isDirectory() && !tmpDir.mkdirs()) {
+            return null;
+        }
+        SileoBootstrap.setPosixMode(tmpDir, 01777, false);
+        String fileName = "ipabox-pkg-" + UUID.randomUUID() + ".deb";
+        File staged = new File(tmpDir, fileName);
+        try {
+            try (OutputStream out = new FileOutputStream(staged)) {
+                out.write(debBytes);
+            }
+            SileoBootstrap.setPosixMode(staged, 0644, false);
+            String guestDebArg = bs.isRootHide()
+                    ? ("/tmp/" + fileName)
+                    : (bs.guestJbRoot + "/tmp/" + fileName);
+            return runGuestDpkgCommand(guestRoot, bs, Arrays.asList("-i", "--force-depends", guestDebArg), 120_000);
+        } finally {
+            staged.delete();
+        }
+    }
+
+    private static boolean tryRunGuestDpkgRemove(File guestRoot,
+                                                 TweakDpkgSync.ResolvedBootstrap bs,
+                                                 String packageId) {
+        File hostDpkg = new File(bs.hostJbDir, "usr/bin/dpkg");
+        if (!hostDpkg.isFile() || !DaemonClient.isReachable(guestRoot)) {
+            return false;
+        }
+        try {
+            DaemonClient.GuestExecResult res = runGuestDpkgCommand(
+                    guestRoot, bs, Arrays.asList("-r", "--force-depends", packageId), 60_000);
+            return res != null && res.status == 0;
+        } catch (IOException e) {
+            Log.w(TAG, "Guest dpkg -r failed for " + packageId, e);
+            return false;
+        }
+    }
+
+    private static DaemonClient.GuestExecResult runGuestDpkgCommand(
+            File guestRoot,
+            TweakDpkgSync.ResolvedBootstrap bs,
+            List<String> dpkgArgs,
+            int timeoutMs) throws IOException {
+        File hostEnv = new File(bs.hostJbDir, "usr/bin/env");
+        String jb = bs.guestJbRoot;
+        if (hostEnv.isFile()) {
+            String envProgram = jb + "/usr/bin/env";
+            String pathVar = bs.isRootHide()
+                    ? "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+                    : ("PATH=" + jb + "/usr/local/sbin:" + jb + "/usr/local/bin:"
+                            + jb + "/usr/sbin:" + jb + "/usr/bin:"
+                            + jb + "/sbin:" + jb + "/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+            String dpkgProgram = bs.isRootHide() ? "/usr/bin/dpkg" : (jb + "/usr/bin/dpkg");
+            List<String> cmdArgs = new ArrayList<>(3 + dpkgArgs.size());
+            cmdArgs.add(pathVar);
+            cmdArgs.add("DEBIAN_FRONTEND=noninteractive");
+            cmdArgs.add(dpkgProgram);
+            cmdArgs.addAll(dpkgArgs);
+            return DaemonClient.forRoot(guestRoot).runGuestProgram(envProgram, cmdArgs, timeoutMs);
+        }
+        return DaemonClient.forRoot(guestRoot).runGuestProgram(jb + "/usr/bin/dpkg", dpkgArgs, timeoutMs);
+    }
+
+    private static TweakDpkgSync.ResolvedBootstrap ensureBootstrapTweakDirs(Context c) throws IOException {
+        File guestRoot = new File(Kernel.home(c), "root");
+        TweakDpkgSync.ResolvedBootstrap bs = resolveActiveBootstrap(c);
+        if (!bs.hostJbDir.isDirectory() && !bs.hostJbDir.mkdirs()) {
+            throw new IOException("Cannot create bootstrap root " + bs.hostJbDir);
+        }
+        SileoBootstrap.setPosixMode(bs.hostJbDir, 0755, true);
+        File dir = new File(bs.hostJbDir, "usr/lib/TweakInject");
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            throw new IOException("Cannot create TweakInject directory");
+        }
         SileoBootstrap.setPosixMode(dir, 0755, true);
-        return dir;
+        TweakDpkgSync.healAndNormalizeLayout(guestRoot, bs.hostJbDir, bs.isRootHide());
+        return bs;
+    }
+
+    private static File ensureTweakDir(Context c) throws IOException {
+        TweakDpkgSync.ResolvedBootstrap bs = ensureBootstrapTweakDirs(c);
+        return new File(bs.hostJbDir, "usr/lib/TweakInject");
     }
 
     private static String sanitizeId(String raw) {
         return raw.replaceAll("[^A-Za-z0-9._-]", "_");
     }
 
-    private static ImportResult importDebFromUri(Context c, Uri uri, File tweakDir) throws IOException {
-        byte[] debBytes;
-        try (InputStream raw = c.getContentResolver().openInputStream(uri)) {
-            if (raw == null) throw new IOException("Cannot open .deb");
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            byte[] buf = new byte[65536];
-            int total = 0;
-            for (int n; (n = raw.read(buf)) > 0; ) {
-                total += n;
-                if (total > (64 << 20)) throw new IOException("Package too large (>64 MiB)");
-                bos.write(buf, 0, n);
-            }
-            debBytes = bos.toByteArray();
-        }
+    private static ImportResult importDebFromUri(Context c,
+                                                 Uri uri,
+                                                 File guestRoot,
+                                                 TweakDpkgSync.ResolvedBootstrap bs,
+                                                 File tweakDir) throws IOException {
+        byte[] debBytes = readUriBytesBounded(c, uri, 64 << 20);
         if (debBytes.length < 8 || !"!<arch>\n".equals(new String(debBytes, 0, 8, StandardCharsets.US_ASCII))) {
             throw new IOException("Not a valid Unix ar/.deb archive");
         }
 
+        // 1. Prefer running real guest `dpkg -i` when the container is running so .xz/.zst
+        //    archives, maintainer scripts, Irisin dpkg status, and RootHide relinking all run natively.
+        TweakDpkgSync.DpkgSnapshot beforeSnap = TweakDpkgSync.readDpkgSnapshot(
+                guestRoot, bs.hostJbDir, bs.isRootHide(), CORE_INJECTORS);
+        Set<String> beforeIds = new HashSet<>();
+        for (TweakItem item : listTweaks(c)) beforeIds.add(item.id);
+
+        DaemonClient.GuestExecResult guestRes = tryRunGuestDpkgInstallBytes(guestRoot, bs, debBytes);
+        if (guestRes != null) {
+            TweakDpkgSync.healAndNormalizeLayout(guestRoot, bs.hostJbDir, bs.isRootHide());
+            if (guestRes.status != 0) {
+                String combined = (guestRes.stderr + "\n" + guestRes.stdout).trim();
+                if (combined.contains("does not match system")) {
+                    String expectedArch = bs.isRootHide() ? "RootHide (iphoneos-arm64e)" : "Rootless (iphoneos-arm64)";
+                    return new ImportResult(Collections.emptyList(),
+                            c.getString(R.string.tweak_mgr_deb_arch_mismatch, expectedArch));
+                }
+                return new ImportResult(Collections.emptyList(),
+                        combined.isEmpty() ? ("dpkg exited with status " + guestRes.status) : combined);
+            }
+            TweakDpkgSync.DpkgSnapshot afterSnap = TweakDpkgSync.readDpkgSnapshot(
+                    guestRoot, bs.hostJbDir, bs.isRootHide(), CORE_INJECTORS);
+            LinkedHashSet<String> added = new LinkedHashSet<>();
+            for (TweakItem item : listTweaks(c)) {
+                if (!beforeIds.contains(item.id)) added.add(item.id);
+            }
+            if (added.isEmpty()) {
+                for (Map.Entry<String, TweakDpkgSync.DpkgPackageMeta> e : afterSnap.installedPackages.entrySet()) {
+                    if (!beforeSnap.installedPackages.containsKey(e.getKey())) {
+                        if (!e.getValue().ownedDylibIds.isEmpty()) {
+                            added.addAll(e.getValue().ownedDylibIds);
+                        } else {
+                            added.add(e.getValue().displayName);
+                        }
+                    }
+                }
+            }
+            if (added.isEmpty()) {
+                added.add("deb");
+            }
+            return new ImportResult(new ArrayList<>(added), null);
+        }
+
+        // 2. Offline fallback: unpack data.tar(.gz) and control.tar(.gz) directly and sync dpkg/status.
         int pos = 8;
         String dataEntryName = null;
         byte[] dataEntryPayload = null;
+        String controlEntryName = null;
+        byte[] controlEntryPayload = null;
         while (pos + 60 <= debBytes.length) {
             String memberName = new String(debBytes, pos, 16, StandardCharsets.US_ASCII).trim();
             if (memberName.endsWith("/")) memberName = memberName.substring(0, memberName.length() - 1);
@@ -384,10 +742,12 @@ public final class TweakManager {
             }
             pos += 60;
             if (size < 0 || pos + size > debBytes.length) throw new IOException("Truncated .deb member");
-            if (memberName.startsWith("data.tar")) {
+            if (memberName.startsWith("control.tar")) {
+                controlEntryName = memberName;
+                controlEntryPayload = Arrays.copyOfRange(debBytes, pos, pos + size);
+            } else if (memberName.startsWith("data.tar")) {
                 dataEntryName = memberName;
                 dataEntryPayload = Arrays.copyOfRange(debBytes, pos, pos + size);
-                break;
             }
             pos += size + (size & 1);
         }
@@ -402,10 +762,25 @@ public final class TweakManager {
             tarStream = new GZIPInputStream(new ByteArrayInputStream(dataEntryPayload));
         } else {
             return new ImportResult(Collections.emptyList(),
-                    c.getString(R.string.tweak_mgr_deb_unsupported_compression, dataEntryName));
+                    c.getString(R.string.tweak_mgr_deb_need_running_container, dataEntryName));
+        }
+
+        Map<String, String> controlFields = parseOfflineControlMember(controlEntryName, controlEntryPayload);
+        String debArch = controlFields.get("Architecture");
+        if (debArch != null && !debArch.isEmpty() && !"all".equalsIgnoreCase(debArch)) {
+            boolean wantArm64e = bs.isRootHide();
+            boolean isArm64e = "iphoneos-arm64e".equalsIgnoreCase(debArch);
+            boolean isArm64 = "iphoneos-arm64".equalsIgnoreCase(debArch);
+            if ((wantArm64e && isArm64) || (!wantArm64e && isArm64e)) {
+                String expectedArch = wantArm64e ? "RootHide (iphoneos-arm64e)" : "Rootless (iphoneos-arm64)";
+                return new ImportResult(Collections.emptyList(),
+                        c.getString(R.string.tweak_mgr_deb_arch_mismatch, expectedArch));
+            }
         }
 
         LinkedHashSet<String> imported = new LinkedHashSet<>();
+        List<String> installedPaths = new ArrayList<>();
+        String listPrefix = bs.isRootHide() ? "/usr/lib/TweakInject/" : "/var/jb/usr/lib/TweakInject/";
         try (InputStream in = new BufferedInputStream(tarStream, 65536)) {
             byte[] hdr = new byte[512];
             byte[] buf = new byte[65536];
@@ -460,11 +835,13 @@ public final class TweakManager {
                     if (!tmp.renameTo(dst)) {
                         Files.move(tmp.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING);
                     }
+                    installedPaths.add(listPrefix + targetBase);
                     if (isDylib) {
                         String id = targetBase.substring(0, targetBase.length() - 6);
                         imported.add(id);
                         File dis = new File(tweakDir, targetBase + DISABLED_SUFFIX);
                         if (dis.exists()) dis.delete();
+                        new File(tweakDir, TweakDpkgSync.SIDECAR_PKG_PREFIX + id).delete();
                     }
                     skipExact(in, (512 - (size % 512)) % 512);
                 } else {
@@ -477,7 +854,55 @@ public final class TweakManager {
         if (imported.isEmpty()) {
             return new ImportResult(Collections.emptyList(), c.getString(R.string.tweak_mgr_deb_no_dylib));
         }
+
+        String firstId = imported.iterator().next();
+        String pkgId = controlFields.get("Package");
+        if (pkgId == null || pkgId.isEmpty()) pkgId = TweakDpkgSync.localPackageId(firstId);
+        TweakDpkgSync.upsertOfflineDpkgRecord(
+                bs.hostJbDir,
+                bs.isRootHide(),
+                pkgId,
+                controlFields.get("Name") != null ? controlFields.get("Name") : firstId,
+                controlFields.get("Version"),
+                debArch,
+                controlFields.get("Maintainer"),
+                controlFields.get("Description"),
+                installedPaths);
+
         return new ImportResult(new ArrayList<>(imported), null);
+    }
+
+    private static Map<String, String> parseOfflineControlMember(String entryName, byte[] payload) {
+        if (entryName == null || payload == null) return Collections.emptyMap();
+        try {
+            InputStream raw;
+            if ("control.tar".equals(entryName)) {
+                raw = new ByteArrayInputStream(payload);
+            } else if ("control.tar.gz".equals(entryName)) {
+                raw = new GZIPInputStream(new ByteArrayInputStream(payload));
+            } else {
+                return Collections.emptyMap();
+            }
+            try (InputStream in = new BufferedInputStream(raw, 16384)) {
+                byte[] hdr = new byte[512];
+                for (;;) {
+                    if (!readFully(in, hdr) || allZero(hdr)) break;
+                    String name = tarString(hdr, 0, 100);
+                    long size = tarOctal(hdr, 124, 12);
+                    byte type = hdr[156];
+                    while (name.startsWith("./")) name = name.substring(2);
+                    while (name.startsWith("/")) name = name.substring(1);
+                    if ((type == '0' || type == 0) && "control".equals(name) && size > 0 && size <= 65536) {
+                        String text = readTarText(in, size);
+                        return TweakDpkgSync.parseDebControlFields(text);
+                    }
+                    if (size > 0) {
+                        skipExact(in, size + ((512 - (size % 512)) % 512));
+                    }
+                }
+            }
+        } catch (IOException ignored) { }
+        return Collections.emptyMap();
     }
 
     private static String matchTweakTarEntry(String relPath) {
