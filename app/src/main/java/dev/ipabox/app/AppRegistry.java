@@ -204,19 +204,67 @@ final class AppRegistry {
         return Boolean.TRUE.equals(v) || (v instanceof String && "1".equals(((String) v).trim()));
     }
 
+    private static List<File> bootstrapAppDirs(Context c) {
+        File root = new File(Kernel.home(c), "root");
+        List<File> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        DaemonClient.BootstrapInfo info = DaemonClient.readLocalBootstrap(root);
+        if (info != null && info.isCompleted()) {
+            String rel = info.jbroot.startsWith("/") ? info.jbroot.substring(1) : info.jbroot;
+            addBootstrapAppDir(new File(new File(root, rel), "Applications"), out, seen);
+        }
+        File containers = new File(root, "private/var/containers/Bundle/Application");
+        File[] dirs = containers.listFiles();
+        if (dirs != null) {
+            for (File child : dirs) {
+                if (child.isDirectory() && child.getName().startsWith(".jbroot-")) {
+                    addBootstrapAppDir(new File(child, "Applications"), out, seen);
+                }
+            }
+        }
+        addBootstrapAppDir(new File(root, "private/var/jb/Applications"), out, seen);
+        return out;
+    }
+
+    private static void addBootstrapAppDir(File dir, List<File> out, Set<String> seen) {
+        if (dir == null || !dir.isDirectory()) return;
+        String key;
+        try {
+            key = dir.getCanonicalPath();
+        } catch (IOException e) {
+            key = dir.getAbsolutePath();
+        }
+        if (seen.add(key)) out.add(dir);
+    }
+
     static List<AppInfo> scanUserApps(Context c) {
         File containers = new File(Kernel.home(c), "root/private/var/containers/Bundle/Application");
         List<AppInfo> apps = new ArrayList<>();
+        Set<String> seenBundles = new HashSet<>();
         File[] dirs = containers.listFiles();
-        if (dirs == null) return apps;
-        for (File containerDir : dirs) {
-            if (!containerDir.isDirectory()) continue;
-            File[] items = containerDir.listFiles();
+        if (dirs != null) {
+            for (File containerDir : dirs) {
+                if (!containerDir.isDirectory() || containerDir.getName().startsWith(".jbroot-")) continue;
+                File[] items = containerDir.listFiles();
+                if (items == null) continue;
+                for (File item : items) {
+                    if (!item.isDirectory() || !item.getName().endsWith(".app")) continue;
+                    AppInfo info = readApp(item, containerDir, false, null, false, false, true);
+                    if (info != null && !HIDDEN_INTERNAL_BUNDLES.contains(info.bundleId) && seenBundles.add(info.bundleId)) {
+                        apps.add(info);
+                    }
+                }
+            }
+        }
+        for (File appsDir : bootstrapAppDirs(c)) {
+            File[] items = appsDir.listFiles();
             if (items == null) continue;
             for (File item : items) {
                 if (!item.isDirectory() || !item.getName().endsWith(".app")) continue;
-                AppInfo info = readApp(item, containerDir, false, null, false, false, true);
-                if (info != null && !HIDDEN_INTERNAL_BUNDLES.contains(info.bundleId)) apps.add(info);
+                AppInfo info = readApp(item, item, false, null, false, false, false);
+                if (info != null && !HIDDEN_INTERNAL_BUNDLES.contains(info.bundleId) && seenBundles.add(info.bundleId)) {
+                    apps.add(info);
+                }
             }
         }
         Collections.sort(apps, (a, b) -> a.displayName.compareToIgnoreCase(b.displayName));
@@ -284,6 +332,14 @@ final class AppRegistry {
                 }
             }
         }
+        for (File appsDir : bootstrapAppDirs(c)) {
+            File[] items = appsDir.listFiles();
+            if (items == null) continue;
+            for (File item : items) {
+                if (!item.isDirectory() || !item.getName().endsWith(".app")) continue;
+                if (bundleId.equals(readBundleId(item))) return true;
+            }
+        }
         File sysDir = new File(Kernel.home(c), "root/Applications");
         File[] sysItems = sysDir.listFiles();
         if (sysItems != null) {
@@ -320,6 +376,17 @@ final class AppRegistry {
                         }
                         return info;
                     }
+                }
+            }
+        }
+        if (!appleSystem) {
+            for (File appsDir : bootstrapAppDirs(c)) {
+                File[] items = appsDir.listFiles();
+                if (items == null) continue;
+                for (File item : items) {
+                    if (!item.isDirectory() || !item.getName().endsWith(".app")) continue;
+                    AppInfo info = readApp(item, item, false, target, false, false, false);
+                    if (info != null) return info;
                 }
             }
         }

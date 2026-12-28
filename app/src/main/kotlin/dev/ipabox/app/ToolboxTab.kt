@@ -91,6 +91,7 @@ internal fun ToolboxTab(
     onOpenSetup: () -> Unit,
     onOpenSettingsPage: (SettingsActivity.Page) -> Unit,
     onRestartContainer: () -> Unit,
+    onAppsChanged: () -> Unit = {},
     isActiveTab: Boolean = true,
 ) {
     val context = LocalContext.current
@@ -719,25 +720,60 @@ internal fun ToolboxTab(
                                 }
                                 return@launch
                             }
-                            val poller = launch {
-                                while (true) {
-                                    try {
-                                        val st = client.bootstrapStatus(DaemonClient.PROBE_TIMEOUT_MS)
-                                        val (p, d, f) = formatBootstrapStatus(st)
-                                        withContext(Dispatchers.Main) {
-                                            installPhaseText = p
-                                            installDetailText = d
-                                            installProgressFraction = f
-                                        }
-                                    } catch (_: IOException) {
-                                    }
-                                    kotlinx.coroutines.delay(300L)
-                                }
+                            val existing = try {
+                                client.installedBootstrap(DaemonClient.PROBE_TIMEOUT_MS)
+                            } catch (_: IOException) {
+                                null
                             }
+                            if (existing != null && existing.installed && existing.isCompleted) {
+                                withContext(Dispatchers.Main) {
+                                    bootstrapBusy = false
+                                    installProgressVisible = false
+                                    showAlreadyInstalledDialog = true
+                                }
+                                return@launch
+                            }
+                            var staged: IrisinDownload.StagedPackage? = null
+                            var poller: kotlinx.coroutines.Job? = null
                             var result: DaemonClient.InstallResult? = null
                             var failure: IOException? = null
                             try {
-                                result = client.installBootstrap(layout, ownGoal, null) { st ->
+                                withContext(Dispatchers.Main) {
+                                    installPhaseText = appContext.getString(R.string.settings_bootstrap_phase_downloading)
+                                    installDetailText = ""
+                                    installProgressFraction = -1f
+                                }
+                                staged = IrisinDownload.downloadAndStage(root, layout) { done, total ->
+                                    val label = if (total > 0L) {
+                                        val cur = Formatter.formatShortFileSize(appContext, done)
+                                        val max = Formatter.formatShortFileSize(appContext, total)
+                                        val pct = ((done * 100L) / total).toInt().coerceIn(0, 100)
+                                        appContext.getString(R.string.settings_bootstrap_phase_downloading_progress, cur, max) + " ($pct%)"
+                                    } else {
+                                        appContext.getString(R.string.settings_bootstrap_phase_downloading)
+                                    }
+                                    val frac = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else -1f
+                                    activity.runOnUiThread {
+                                        installPhaseText = label
+                                        installProgressFraction = frac
+                                    }
+                                }
+                                poller = launch {
+                                    while (true) {
+                                        try {
+                                            val st = client.bootstrapStatus(DaemonClient.PROBE_TIMEOUT_MS)
+                                            val (p, d, f) = formatBootstrapStatus(st)
+                                            withContext(Dispatchers.Main) {
+                                                installPhaseText = p
+                                                installDetailText = d
+                                                installProgressFraction = f
+                                            }
+                                        } catch (_: IOException) {
+                                        }
+                                        kotlinx.coroutines.delay(300L)
+                                    }
+                                }
+                                result = client.installBootstrap(layout, ownGoal, staged.guestPath) { st ->
                                     val (p, d, f) = formatBootstrapStatus(st)
                                     activity.runOnUiThread {
                                         installPhaseText = p
@@ -748,13 +784,15 @@ internal fun ToolboxTab(
                             } catch (e: IOException) {
                                 failure = e
                             } finally {
-                                poller.cancel()
+                                poller?.cancel()
+                                staged?.hostFile?.delete()
                             }
                             withContext(Dispatchers.Main) {
                                 bootstrapBusy = false
                                 installProgressVisible = false
                                 refreshToolboxState()
                                 if (result != null) {
+                                    onAppsChanged()
                                     val rootPath = result.jbroot ?: ""
                                     val sb = StringBuilder()
                                     if (!result.version.isNullOrEmpty()) {
@@ -931,6 +969,7 @@ internal fun ToolboxTab(
                             tweaksEnabled = false
                             ContainerSettings.setTweaksEnabled(appContext, false)
                             refreshToolboxState()
+                            onAppsChanged()
                             uninstallResultMsg = appContext.getString(
                                 if (reboot) R.string.settings_bootstrap_uninstalled_restarting
                                 else R.string.settings_bootstrap_uninstalled,
@@ -1022,6 +1061,7 @@ internal fun ToolboxTab(
                                     tweaksEnabled = false
                                     ContainerSettings.setTweaksEnabled(appContext, false)
                                     refreshToolboxState()
+                                    onAppsChanged()
                                 } else {
                                     legacyDeleteFailed = true
                                 }

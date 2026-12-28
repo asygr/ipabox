@@ -1473,6 +1473,7 @@ private fun LauncherScreen(
                             selectedTab = MainTab.SETTINGS
                         },
                         onRestartContainer = restartContainerAction,
+                        onAppsChanged = onTriggerRefresh,
                         isActiveTab = selectedTab == MainTab.TOOLBOX,
                     )
                 }
