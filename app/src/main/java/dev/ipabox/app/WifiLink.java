@@ -477,16 +477,36 @@ final class WifiLink {
         boolean associated = caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
         if (associated) powered = true;
 
+        boolean spoofedCellular = false;
+        if (display == null && !associated && active != null && cm != null
+                && ContainerSettings.isSpoofCellularAsWifiEnabled(app)) {
+            try {
+                NetworkCapabilities activeCaps = cm.getNetworkCapabilities(active);
+                if (activeCaps != null && (activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                        || activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))) {
+                    LinkProperties activeProps = cm.getLinkProperties(active);
+                    if (activeProps != null) {
+                        caps = activeCaps;
+                        props = activeProps;
+                        associated = true;
+                        powered = true;
+                        spoofedCellular = true;
+                    }
+                }
+            } catch (SecurityException ignored) {
+            }
+        }
+
         int rssi = -52;
         int freq = 5180;
         int speed = 866;
-        byte security = SEC_UNKNOWN;
+        byte security = spoofedCellular ? SEC_WPA2_PSK : SEC_UNKNOWN;
         byte[] ssidBytes = FALLBACK_SSID;
         byte[] bssidBytes = FALLBACK_BSSID;
 
         // A system-wide query could return an unrelated default network or stale
         // scanning/disconnected WifiInfo (e.g. 00:00:00:00:00:00) when unassociated.
-        WifiInfo info = !associated ? null
+        WifiInfo info = (!associated || spoofedCellular) ? null
                 : (display == null ? currentWifiInfo(caps)
                 : (caps.getTransportInfo() instanceof WifiInfo ? (WifiInfo) caps.getTransportInfo() : null));
         if (info != null) {

@@ -190,7 +190,8 @@ class SettingsActivity : ComponentActivity() {
                 .append(", Bootstrap: ").append(DaemonClient.readLocalBootstrap(File(Kernel.home(c), "root"))?.layout ?: "none")
                 .append(", Tweaks: ").append(if (ContainerSettings.isTweaksEnabled(c)) "on" else "off")
                 .append(", CameraMode: ").append(VirtualCameraConfig.modeName(c))
-                .append(", Mic: ").append(if (MicLink.enabled(c)) "on" else "off").append('\n')
+                .append(", Mic: ").append(if (MicLink.enabled(c)) "on" else "off")
+                .append(", CellularAsWifi: ").append(if (ContainerSettings.isSpoofCellularAsWifiEnabled(c)) "on" else "off").append('\n')
             s.append("- Setup: ").append(if (Setup.needed(c)) "not done" else "done")
                 .append(", runtime ").append(if (Kernel.hasFirmware(c)) "installed" else "not installed").append('\n')
             if (Build.VERSION.SDK_INT >= 31) {
@@ -310,6 +311,7 @@ internal fun SettingsScreen(
     var showCameraConfigDialog by remember { mutableStateOf(false) }
     var micEnabled by remember { mutableStateOf(MicLink.enabled(context)) }
     var backgroundAudio by remember { mutableStateOf(ContainerSettings.isBackgroundAudioEnabled(context)) }
+    var spoofCellularAsWifi by remember { mutableStateOf(ContainerSettings.isSpoofCellularAsWifiEnabled(context)) }
     var carPlayEnabled by remember { mutableStateOf(ContainerSettings.isCarPlayEnabled(context)) }
     var floatingBar by remember { mutableStateOf(ContainerSettings.isFloatingBarEnabled(context)) }
     var displayPoints by remember { mutableStateOf(ContainerSettings.getDisplayPoints(context)) }
@@ -1756,6 +1758,23 @@ internal fun SettingsScreen(
                                         scope.launch(Dispatchers.IO) {
                                             AudioLink.stopLive()
                                         }
+                                    }
+                                },
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.settings_spoof_cellular_wifi),
+                                detail = stringResource(
+                                    if (spoofCellularAsWifi) R.string.settings_spoof_cellular_wifi_on
+                                    else R.string.settings_spoof_cellular_wifi_off,
+                                ),
+                                checked = spoofCellularAsWifi,
+                                onCheckedChange = { enabled ->
+                                    spoofCellularAsWifi = enabled
+                                    ContainerSettings.setSpoofCellularAsWifiEnabled(context, enabled)
+                                    scope.launch(Dispatchers.IO) {
+                                        NetworkLink.refresh()
+                                        WifiLink.refresh()
                                     }
                                 },
                             )

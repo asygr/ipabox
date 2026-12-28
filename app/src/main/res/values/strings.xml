@@ -234,6 +234,9 @@
     <string name="settings_bg_audio">Background listening</string>
     <string name="settings_bg_audio_on">On: container audio keeps playing when you switch to Android or lock the screen; the phone\'s ring/silent switch stays synced in the background, and audio-effect changes apply immediately.</string>
     <string name="settings_bg_audio_off">Off: container audio stops when leaving the screen.</string>
+    <string name="settings_spoof_cellular_wifi">Present mobile data as Wi-Fi</string>
+    <string name="settings_spoof_cellular_wifi_on">On (default): reports Android cellular data to iOS as non-metered Wi-Fi so music, video, and download apps work over mobile data without a SIM/CommCenter. Applies immediately.</string>
+    <string name="settings_spoof_cellular_wifi_off">Off: reports Android cellular data to iOS as metered cellular; some iOS apps may block playback or downloads until connected to Wi-Fi.</string>
     <string name="camera_permission_off">Allow camera access in IpaBox’s Android app settings.</string>
     <string name="settings_camera_source">Camera source &amp; virtual camera</string>
     <string name="settings_camera_source_detail">%1$s · Applies immediately</string>

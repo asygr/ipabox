@@ -64,6 +64,7 @@ public final class ContainerSettings {
     private static final String KEY_HW_VIDEO_DECODE = "hw_video_decode_enabled";
     private static final String KEY_CAMERA = "iphone_camera_enabled";
     private static final String KEY_BACKGROUND_AUDIO = "background_audio";
+    private static final String KEY_SPOOF_CELLULAR_AS_WIFI = "spoof_cellular_as_wifi";
     private static final String KEY_CARPLAY = "carplay_enabled";
     private static final String KEY_SILEO = "sileo_enabled";
     private static final String KEY_TWEAKS = "tweaks_enabled";
@@ -284,6 +285,14 @@ public final class ContainerSettings {
 
     static void setBackgroundAudioEnabled(Context c, boolean enabled) {
         prefs(c).edit().putBoolean(KEY_BACKGROUND_AUDIO, enabled).apply();
+    }
+
+    static boolean isSpoofCellularAsWifiEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_SPOOF_CELLULAR_AS_WIFI, true);
+    }
+
+    static void setSpoofCellularAsWifiEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean(KEY_SPOOF_CELLULAR_AS_WIFI, enabled).apply();
     }
 
     static boolean isCarPlayEnabled(Context c) {

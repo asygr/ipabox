@@ -234,6 +234,9 @@
     <string name="settings_bg_audio">后台听歌</string>
     <string name="settings_bg_audio_on">开启后：切到安卓或锁屏时容器音频继续播放；安卓铃声/静音切换在后台继续同步到容器；系统音效改动立即作用于当前播放。</string>
     <string name="settings_bg_audio_off">关闭后：离开容器画面时音频立即停止。</string>
+    <string name="settings_spoof_cellular_wifi">移动网络伪装为 Wi-Fi</string>
+    <string name="settings_spoof_cellular_wifi_on">开启（默认）：将安卓数据流量以非计费 Wi-Fi 形式呈现给 iOS，解决无 SIM/CommCenter 时音乐、视频等应用无法用流量播放或下载的问题。实时生效。</string>
+    <string name="settings_spoof_cellular_wifi_off">关闭：按真实蜂窝计费网络上报给 iOS，部分 iOS 应用在仅用流量时可能会限制播放或下载。</string>
     <string name="camera_permission_off">请在 Android 的 IpaBox 应用设置中允许使用相机。</string>
     <string name="settings_camera_source">相机来源与虚拟相机</string>
     <string name="settings_camera_source_detail">%1$s · 实时生效</string>

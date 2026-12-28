@@ -40,6 +40,7 @@ import java.util.List;
  */
 final class NetworkLink extends ConnectivityManager.NetworkCallback {
     private static NetworkLink current;
+    private final Context app;
     private final ConnectivityManager cm;
     private final File file;
     private final File lockFile;
@@ -85,10 +86,15 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
         }
     };
 
-    private NetworkLink(ConnectivityManager cm, File home) {
+    private NetworkLink(Context context, ConnectivityManager cm, File home) {
+        this.app = context.getApplicationContext();
         this.cm = cm;
         this.file = new File(home, "network-v4");
         this.lockFile = new File(home, "network-dns.lock");
+    }
+
+    static synchronized void refresh() {
+        if (current != null) current.refreshAll();
     }
 
     private void acquireLock() {
@@ -126,7 +132,7 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
                 try { cm.unregisterNetworkCallback(current.vpnCallback); } catch (RuntimeException ignored) { }
                 current.releaseLock();
             }
-            current = new NetworkLink(cm, home);
+            current = new NetworkLink(context, cm, home);
             cm.registerDefaultNetworkCallback(current);
             NetworkRequest vpnReq = new NetworkRequest.Builder()
                     .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
@@ -259,24 +265,35 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
         // The delivered callback is authoritative; a synchronous query inside
         // that callback can still return the preceding capabilities.
         try { value |= flags(capabilities.containsKey(network)
-                ? capabilities.get(network) : cm.getNetworkCapabilities(network)); }
+                ? capabilities.get(network) : cm.getNetworkCapabilities(network),
+                ContainerSettings.isSpoofCellularAsWifiEnabled(app)); }
         catch (RuntimeException ignored) { }
         return new LinkSnapshot(properties, value);
     }
 
     // network-v4 uses the transport bits and host index from tiann/iDroid #1685.
     // Cost is independent of transport, including on VPNs and metered Wi-Fi.
-    private static int flags(NetworkCapabilities caps) {
+    // When spoofCellular is enabled, cellular data (and VPNs without a Wi-Fi override)
+    // are reported as non-metered Wi-Fi because CommCenter/SIM authorization is absent.
+    private static int flags(NetworkCapabilities caps, boolean spoofCellular) {
         if (caps == null) return 0;
         int value = 4 | 32;  // transport known, cost known
-        boolean unmetered = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        boolean nonVpn = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+        boolean cellular = nonVpn
+                && caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                && !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                && !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
+        boolean spoof = spoofCellular && cellular;
+        boolean unmetered = spoof
+                || (!nonVpn && spoofCellular)
+                || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
                 || (Build.VERSION.SDK_INT >= 30 &&
                     caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_TEMPORARILY_NOT_METERED));
         if (!unmetered) value |= 64;
-        if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) value |= 2;
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) value |= 8;
+        if (nonVpn) {
+            if (spoof || caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) value |= 2;
+            else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) value |= 8;
             if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) value |= 16;
         }
         return value;
