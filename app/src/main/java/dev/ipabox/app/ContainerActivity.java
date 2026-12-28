@@ -624,6 +624,37 @@ public class ContainerActivity extends Activity {
         DisplayLink.displayRefreshRate(displayId, modeHz, liveHz, capped);
     }
     private Thread bootWatch;
+    private volatile Kernel.DisplayFailure displayedFailure;
+    private boolean recreatingAfterRestart;
+    private final Kernel.DisplayListener gpuDisplayListener = new Kernel.DisplayListener() {
+        @Override
+        public void onDisplayRestart() {
+            Context app = getApplicationContext();
+            if (Kernel.boot(app) != Kernel.State.RUNNING) {
+                ContainerKeepAliveService.stopRunningInstance();
+            }
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    recreatingAfterRestart = true;
+                    recreate();
+                }
+            });
+        }
+
+        @Override
+        public void onDisplayFailure(boolean ran, String detail) {
+            displayedFailure = Kernel.displayFailure();
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (panel != null) panel.setAppRevealAllowed(true);
+                hideLaunchOverlayImmediate();
+                if (panel != null) {
+                    panel.setStatus(getString(ran ? R.string.status_stopped : R.string.status_failed),
+                            detail != null ? detail : getString(R.string.status_failed_detail));
+                }
+            });
+        }
+    };
     private PanelView panel;
     private final BluetoothPower bluetooth = new BluetoothPower(this);
     private HomeReady homeReady;
@@ -1551,6 +1582,7 @@ public class ContainerActivity extends Activity {
             activeSession.detachSession();
         }
         activeSession = this;
+        Kernel.setDisplayListener(gpuDisplayListener);
         handingOffBundleId = null;
         final int myGen = ++sessionGen;
         if (ContainerBridge.hasDirectLaunchDaemon(this)) {
@@ -1652,6 +1684,11 @@ public class ContainerActivity extends Activity {
         deferredPeripheralsTask = () -> ensurePeripheralsStarted(myGen);
         new Thread(() -> {
             if (sessionGen != myGen || !activityStarted) return;
+            Kernel.DisplayFailure failure = Kernel.displayFailure();
+            if (failure != null) {
+                gpuDisplayListener.onDisplayFailure(failure.ran, failure.detail);
+                return;
+            }
             FastAppMode.setPendingBootTarget(sessionBundleId);
             boolean first = Setup.firstBoot(app);
             BootStats previous = Kernel.stats;
@@ -1951,6 +1988,11 @@ public class ContainerActivity extends Activity {
 
     @Override
     protected void onStop() {
+        Kernel.DisplayFailure failure = displayedFailure;
+        if (failure != null) {
+            failure.leave(isChangingConfigurations() || recreatingAfterRestart);
+        }
+        Kernel.clearDisplayListener(gpuDisplayListener);
         bluetooth.stop();
         if (activeSession == this) {
             detachSession();

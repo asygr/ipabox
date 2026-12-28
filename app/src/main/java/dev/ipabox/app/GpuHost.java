@@ -66,19 +66,30 @@ final class GpuHost {
         hostProcess = null;
     }
 
-    static List<String> start(Context c, File home) {
+    static final class Launch {
+        static final Launch NONE = new Launch(null, Collections.emptyList());
+        final Process displayHost;  // null if the CPU still draws the screen
+        final List<String> options;
+
+        Launch(Process displayHost, List<String> options) {
+            this.displayHost = displayHost;
+            this.options = options;
+        }
+    }
+
+    static Launch start(Context c, File home) {
         return start(c, home, null, null);
     }
 
-    static List<String> start(Context c, File home, PhoneDisplay display) {
+    static Launch start(Context c, File home, PhoneDisplay display) {
         return start(c, home, display, null);
     }
 
-    static List<String> start(Context c, File home, PhoneDisplay display, Runnable awaitPrep) {
-        if (!ContainerSettings.isGpuEnabled(c)) return Collections.emptyList();
+    static Launch start(Context c, File home, PhoneDisplay display, Runnable awaitPrep) {
+        if (!ContainerSettings.isGpuEnabled(c)) return Launch.NONE;
         String libs = c.getApplicationInfo().nativeLibraryDir;
         File host = new File(libs, HOST);
-        if (!host.exists() || new File(home, "no-gpu").exists()) return Collections.emptyList();
+        if (!host.exists() || new File(home, "no-gpu").exists()) return Launch.NONE;
         File dir = new File(home, "gpu"), log = new File(home, "gpu-host.log");
         new File(dir, "tmp").mkdirs();
         try {
@@ -113,10 +124,10 @@ final class GpuHost {
                     Probe probe = a.effectiveProbe(ContainerDevice.current(c), home, log, from);
                     Log.i(TAG, "GPU host is up (" + a.name() + ", " + probe + ")");
                     remember(c, home, a, !timedOut);
-                    if (a.probe == Probe.SERVICES) return serviceOptions(c, home);
+                    if (a.probe == Probe.SERVICES) return new Launch(null, serviceOptions(c, home));
                     List<String> o = options(c, home, a, probe);
                     if (probe == Probe.APPS) Collections.addAll(o, "--gpu-not", "backboardd");
-                    return o;
+                    return new Launch(probe == Probe.APPS ? null : p, o);
                 }
                 if (p.isAlive()) timedOut = true;
                 boolean ended = end(p);
@@ -127,7 +138,7 @@ final class GpuHost {
         } catch (IOException | InterruptedException e) {
             Log.w(TAG, "GPU host error; falling back to CPU", e);
         }
-        return Collections.emptyList();
+        return Launch.NONE;
     }
 
     enum Probe { YES, EXPERIMENTAL, APPS, SERVICES, NO_HOST, REFUSED }

@@ -82,6 +82,11 @@ final class DisplayLink {
         return LOADED && view == owner && onScreenNative();
     }
 
+    /** The row-major 3x3 display colour matrix baked into the GPU layer's current frame, or null. */
+    static synchronized float[] bakedColor(PanelView view) {
+        return LOADED && view == owner ? bakedColorNative() : null;
+    }
+
     private static void onFrameSize() {
         PanelView view = owner;
         if (view != null) view.post(view::layoutByFrameSize);
@@ -91,6 +96,25 @@ final class DisplayLink {
         PanelView view = owner;
         if (view != null) view.post(view::onLayerShown);
     }
+
+    /** Called when GPU display-colour ownership changes on the active layer (API 29-33 fallback). */
+    private static void onColorApplied() {
+        PanelView view = owner;
+        if (view != null) view.post(view::syncColorTransform);
+    }
+
+    /**
+     * Called synchronously on the display-link thread (API 34+) when colour ownership or the baked
+     * matrix changes so parent SurfaceControl colour/corner-radius changes commit atomically with
+     * the incoming GPU buffer or visibility transaction.
+     */
+    private static boolean applyWithColor(float[] baked, long nativeCtx) {
+        PanelView view = owner;
+        if (view == null) return false;
+        return view.applyWithColor(baked, nativeCtx);
+    }
+
+    static native boolean commitNativeTx(long nativeCtx, SurfaceControl.Transaction tx);
 
     static synchronized void frameRate(PanelView view, float hz) {
         if (LOADED && view == owner) setFrameRate(hz);
@@ -127,6 +151,7 @@ final class DisplayLink {
     private static native long frameCount();
     private static native long frameSizeNative();
     private static native boolean onScreenNative();
+    private static native float[] bakedColorNative();
     private static native boolean listeningNative(String path);
     private static native void setPanel(int left, int top, int width, int height, int quarterTurns, boolean on);
     private static native void setCursorImage(int width, int height, byte[] rgba);

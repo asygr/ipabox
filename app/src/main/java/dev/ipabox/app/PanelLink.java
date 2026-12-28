@@ -24,6 +24,8 @@ final class PanelLink {
     private static final int KEY = 0x594B4449;
     private static final int NO_PICTURES = 0x504E4449;
     private static final int SENSOR_RATE = 0x52534449;
+    private static final int COLOR_OPT_IN = 0x4F434449;   // 'IDCO'
+    private static final int COLOR_MATRIX = 0x58434449;   // 'IDCX': then 9 floats, row-major
     private static final int LOCATION_SENSOR = 8;
     private static final int SENSOR = 0x4E534449;
     private static final int DEVICE_MOTION = 0x4D444449;
@@ -49,6 +51,7 @@ final class PanelLink {
         boolean onFrame(int width, int height, ByteBuffer pixels);
         void onPower(PanelLink source, boolean on, int hz);
         default void onBrightness(PanelLink source, int percent) { }
+        default void onColorMatrix(PanelLink source, float[] matrix) { }
         void onConnection(PanelLink source, boolean connected);
     }
 
@@ -385,6 +388,7 @@ final class PanelLink {
                     }
                 }
                 if (DisplayLink.LOADED) send(packet(NO_PICTURES).putInt(1).putInt(0).putInt(0).putInt(0));
+                send(packet(COLOR_OPT_IN).putInt(1).putInt(0).putInt(0).putInt(0));
                 sendRinger();
                 MotionSensors msConnect = sensors;
                 if (msConnect != null) msConnect.seedHostOrientation();
@@ -419,6 +423,14 @@ final class PanelLink {
                         }
                     } else if (magic == FRAME && a > 0 && b > 0 && a <= 8192 && b <= 8192) {
                         readFrame(in, a, b);
+                    } else if (magic == COLOR_MATRIX) {
+                        byte[] body = new byte[36];
+                        in.readFully(body);
+                        if (!running) return;
+                        ByteBuffer mb = ByteBuffer.wrap(body).order(ByteOrder.LITTLE_ENDIAN);
+                        float[] m = new float[9];
+                        for (int i = 0; i < 9; i++) m[i] = mb.getFloat();
+                        listener.onColorMatrix(this, m);
                     } else if (magic == FRAME || !linkMagic(magic)) {
                         android.util.Log.w("IpaBox", "panel link unexpected message 0x" + Integer.toHexString(magic));
                         throw new IOException("unexpected message " + Integer.toHexString(magic));

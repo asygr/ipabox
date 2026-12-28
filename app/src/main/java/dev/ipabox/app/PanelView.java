@@ -84,6 +84,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     };
     private volatile boolean panelOn = true;
     private volatile boolean appRevealAllowed = true;
+    private final ColorTransform color = new ColorTransform();
     private boolean connected;
     private ReadyRedraw readyRedraw;
     private boolean ready;
@@ -258,6 +259,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         boolean resetOrientation = false;
         synchronized (lock) {
             if (link != source) return;
+            if (stats != boot) color.set(null);
             stats = boot;
             linkBaseline = linkFrames;
             if (boot != null && !fresh) {
@@ -469,6 +471,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             downSince = SystemClock.uptimeMillis();
         }
         DisplayLink.surface(this, holder.getSurface());
+        color.setGpuBaked(DisplayLink.bakedColor(this));
+        color.target(this);
         placeLayer();
         int hz = requestedHz;
         if (hz > 0) {
@@ -529,6 +533,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 settleFrames = 0;
                 surfaceCleared = false;
             }
+            color.target(null);
             DisplayLink.surface(this, null);
         }
     }
@@ -664,6 +669,14 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     void applyBrightness(Activity a) {
         WindowBrightness.apply(a, guestBrightness);
+    }
+
+    @Override
+    public void onColorMatrix(PanelLink source, float[] matrix) {
+        synchronized (lock) {
+            if (link != source) return;
+            color.set(matrix);
+        }
     }
 
     @Override
@@ -817,8 +830,19 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         layoutScreen(w, h);
     }
 
+    /** Syncs SurfaceFlinger colour transform with the GPU layer's baked display colour matrix. */
+    void syncColorTransform() {
+        color.setGpuBaked(DisplayLink.bakedColor(this));
+    }
+
+    /** Commits a GPU buffer/visibility transaction atomically with any parent colour transform change. */
+    boolean applyWithColor(float[] baked, long nativeCtx) {
+        return color.applyGpuBakedAtomic(baked, tx -> DisplayLink.commitNativeTx(nativeCtx, tx));
+    }
+
     /** Clears the CPU fallback bitmap and its staging buffer once the GPU layer has completed on screen. */
     void onLayerShown() {
+        syncColorTransform();
         if (!DisplayLink.onScreen(this)) return;
         boolean hadFrame;
         synchronized (lock) {

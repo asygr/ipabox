@@ -51,6 +51,48 @@ final class Kernel {
     private static int phantomKilledBoot;
     static volatile BootStats stats;
 
+    interface DisplayListener {
+        void onDisplayRestart();
+        void onDisplayFailure(boolean ran, String detail);
+    }
+
+    // The failure belongs to a visit, not an Activity. The UI can retire the
+    // exact failure it showed without waiting on the boot lock in onStop.
+    static final class DisplayFailure {
+        final int boot;
+        final boolean ran;
+        final String detail;
+        private volatile boolean left;
+
+        DisplayFailure(int boot, boolean ran, int status) {
+            this.boot = boot;
+            this.ran = ran;
+            detail = GpuHost.HOST + " (" + status + ") · " + LogShare.LOST_GPU;
+        }
+
+        void leave(boolean recreating) {
+            if (!recreating) left = true;
+        }
+    }
+
+    private static volatile DisplayListener displayListener;
+    private static volatile DisplayFailure failedDisplay;
+    private static final java.util.EnumMap<ContainerDevice, BootWait.DisplayRecovery> displayRecovery =
+            new java.util.EnumMap<>(ContainerDevice.class);
+
+    static void setDisplayListener(DisplayListener listener) {
+        displayListener = listener;
+    }
+
+    static void clearDisplayListener(DisplayListener listener) {
+        if (displayListener == listener) displayListener = null;
+    }
+
+    static DisplayFailure displayFailure() {
+        DisplayFailure failure = failedDisplay;
+        return failure != null && failure.boot == generation && !failure.left ? failure : null;
+    }
+
     enum State { NO_FIRMWARE, RUNNING, FAILED }
 
     private Kernel() { }
@@ -181,6 +223,7 @@ final class Kernel {
 
     private static synchronized State boot(Context c, boolean safe) {
         if (!hasFirmware(c)) return State.NO_FIRMWARE;
+        if (!safe && displayFailure() != null) return State.FAILED;
         if (ContainerDevice.current(c).isPhone()) GuestAirDrop.start(c);
         ExitReport.finish();
         NetworkLink.start(c, home(c));
@@ -202,6 +245,7 @@ final class Kernel {
         File home = device.home(c);
         home.mkdirs();
         List<String> extra = safe ? java.util.Collections.emptyList() : lines(new File(home, "ikernel.args"));
+        boolean customArgs = !extra.isEmpty();
         boolean carPlay = BootStats.takeCarPlay(extra) || (!safe && ContainerSettings.isCarPlayEnabled(c));
         boolean wirelessIap = BootStats.takeCarPlayBluetooth(extra);
         List<String> program = safe ? java.util.Collections.emptyList() : lines(new File(home, "ikernel.run"));
@@ -307,20 +351,21 @@ final class Kernel {
             GuestFiles.install(c, root, !safe, packages);
             Locales.apply(c, root);
         };
-        List<String> gpu;
+        GpuHost.Launch graphics;
         if (safe) {
             guestPrep.run();
-            gpu = java.util.Collections.emptyList();
+            graphics = GpuHost.Launch.NONE;
         } else {
             Thread prepThread = new Thread(guestPrep, "guest-prep");
             prepThread.start();
             Runnable awaitPrep = () -> BootWait.joinUninterruptibly(prepThread);
             try {
-                gpu = GpuHost.start(c, home, display, awaitPrep);
+                graphics = GpuHost.start(c, home, display, awaitPrep);
             } finally {
                 awaitPrep.run();
             }
         }
+        List<String> gpu = graphics.options;
         boolean displayReady = CarPlay.enabled(c);
         boolean enableIap = regularPhone && (wirelessIap || displayReady);
         if (enableIap) {
@@ -408,6 +453,9 @@ final class Kernel {
             }
             ExitReport.watch(c, process);
             watchUnexpectedExit(c, process, generation);
+            if (graphics.displayHost != null && program.isEmpty() && !customArgs) {
+                watchDisplay(c.getApplicationContext(), graphics.displayHost, process, generation);
+            }
             Log.i(TAG, "booted: " + ikernel);
             MediaBridge.start(c);
             TorchLink.poke();
@@ -496,6 +544,79 @@ final class Kernel {
         }, "ikernel-phantom");
         t.setDaemon(true);
         t.start();
+    }
+
+    // A driver crash takes the display with it but can leave launchd and the panel socket alive.
+    private static void watchDisplay(Context app, Process host, Process child, int boot) {
+        Thread watcher = new Thread(() -> {
+            try {
+                int status = host.waitFor();
+                // Give a simultaneous launchd exit (including an Android process trim)
+                // to watchUnexpectedExit, which knows how to diagnose it.
+                if (!child.waitFor(PHANTOM_SETTLE_MS, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                    displayEnded(app, child, boot, status);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }, "gpu-host-end");
+        watcher.setDaemon(true);
+        watcher.start();
+    }
+
+    private static synchronized void displayEnded(Context app, Process child, int boot, int status) {
+        if (process != child || generation != boot || !child.isAlive()) return;
+        ++generation;  // retire watchUnexpectedExit / watchBoot before stopping this boot
+        ContainerDevice device = ContainerDevice.current(app);
+        boolean restart = displayRecovery.computeIfAbsent(device, d -> new BootWait.DisplayRecovery())
+                .restart(android.os.SystemClock.elapsedRealtime());
+        Log.e(TAG, "GPU host exited with status " + status + (restart ? ", restarting" : ", stopping"));
+        LogShare.keepTail(home(app), "gpu-host.log", LogShare.LOST_GPU, 2 << 20);
+        boolean ran = stats != null && stats.wasShown();
+        DisplayFailure failure = null;
+        if (!restart) {
+            failure = new DisplayFailure(generation, ran, status);
+            failedDisplay = failure;
+        }
+        stopRuntimeForRecovery(app, restart);
+        awaitPanelGone(app);
+        DisplayListener listener = displayListener;
+        if (restart) {
+            if (listener != null) listener.onDisplayRestart();
+            else if (boot(app) != State.RUNNING) ContainerKeepAliveService.stopRunningInstance();
+        } else {
+            ContainerKeepAliveService.stopRunningInstance();
+            if (listener != null && failure != null) listener.onDisplayFailure(ran, failure.detail);
+        }
+    }
+
+    private static void stopRuntimeForRecovery(Context app, boolean restart) {
+        AudioLink.stopLive();
+        BluetoothOutput.stopLive();
+        if (!restart) ContainerKeepAliveService.stopRunningInstance();
+        WifiLink.stop();
+        VolumeSync.stop();
+        AndroidFolder.stop();
+        TorchLink.turnOff();
+        ExitReport.suppress();
+        killAll();
+        LazyStore.stop();
+        FastAppMode.recordBootState(false);
+        process = null;
+        bootedWithGpu = false;
+        bootedInSafeMode = false;
+        if (!restart) {
+            clearBootMode(home(app));
+            SafeModeNotice.forget(app);
+            AskDialog.forget(app);
+            HomeReady.forget(app);
+            OrientationLockSync.forget(app);
+            ContainerBridge.clearAllPendingCommands(app);
+            ContainerBridge.clearLastLaunchResult(app);
+            ContainerBridge.clearForegroundState(app);
+            ContainerBridge.clearNowPlayingState(app);
+            MediaBridge.stop(app);
+        }
     }
 
     /**
@@ -644,6 +765,7 @@ final class Kernel {
         process = null;
         bootedWithGpu = false;
         bootedInSafeMode = false;
+        failedDisplay = null;
     }
 
     static synchronized void shutdown(Context c) {

@@ -26,6 +26,18 @@ final class BootWait {
         }
     }
 
+    // One automatic restart per device in three minutes. A second crash must
+    // leave the failure visible even if the replacement boot never showed a frame.
+    static final class DisplayRecovery {
+        private long retryAt;
+
+        boolean restart(long now) {
+            if (now < retryAt) return false;
+            retryAt = now + 180_000;
+            return true;
+        }
+    }
+
     /** Exponential reconnect delay (10 ms doubling up to maxMs) so host links attach quickly at boot. */
     static long retryDelayMs(int attempt, long maxMs) {
         if (maxMs <= 0) return 0;

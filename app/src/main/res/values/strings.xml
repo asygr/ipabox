@@ -64,6 +64,7 @@
     <string name="status_first_boot">Starting IpaBox container for the first time</string>
     <string name="status_first_boot_detail">Building app registry. This takes about a minute once; later starts are faster.</string>
     <string name="status_failed">Container runtime did not start</string>
+    <string name="status_stopped">Container runtime stopped</string>
     <string name="status_failed_detail">Check files/ikernel.log</string>
     <string name="status_failed_phantom">Likely stopped by Android\'s 32 child-process limit. Lift it in Developer options or with ADB.</string>
 

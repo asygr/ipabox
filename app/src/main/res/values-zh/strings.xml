@@ -64,6 +64,7 @@
     <string name="status_first_boot">正在首次初始化 IpaBox 容器</string>
     <string name="status_first_boot_detail">正在构建应用注册库，大约需要一分钟；以后启动会很快。</string>
     <string name="status_failed">容器运行时未能启动</string>
+    <string name="status_stopped">容器运行时已停止</string>
     <string name="status_failed_detail">日志位于 files/ikernel.log</string>
     <string name="status_failed_phantom">可能被 Android 的 32 子进程限制终止。请在开发者选项或用 ADB 解除限制。</string>
 

@@ -21,6 +21,10 @@ final class BootStats {
         return failed || (child != null && !child.isAlive());
     }
 
+    synchronized boolean wasShown() {
+        return connected >= 0 || ready >= 0 || first >= 0;
+    }
+
     synchronized void sample(long now, long count, int hz) {
         if (now <= since) return;
         if (count > frames) {

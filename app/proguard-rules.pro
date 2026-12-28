@@ -3,6 +3,8 @@
     native <methods>;
     static void onFrameSize();
     static void onLayerShown();
+    static void onColorApplied();
+    static boolean applyWithColor(float[], long);
 }
 -keepclasseswithmembernames,includedescriptorclasses class * {
     native <methods>;
