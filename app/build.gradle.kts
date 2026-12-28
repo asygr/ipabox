@@ -51,7 +51,7 @@ val resolvedVersionCode: Int = providers.gradleProperty("ipabox.versionCode")
 val resolvedVersionName: String = providers.gradleProperty("ipabox.versionName")
     .orNull
     ?.takeIf { it.isNotBlank() }
-    ?: "0.36.0"
+    ?: "0.37.0"
 
 android {
     namespace = "dev.ipabox.app"
@@ -126,7 +126,7 @@ android {
 }
 
 val upstreamApkProp = providers.gradleProperty("ipabox.upstreamApk")
-    .orElse(rootProject.layout.projectDirectory.file("build/upstream/iDroid-35c6edf2.apk").asFile.absolutePath)
+    .orElse(rootProject.layout.projectDirectory.file("build/upstream/iDroid-19cd15c6.apk").asFile.absolutePath)
 val customNativeDirProp = providers.gradleProperty("ipabox.customNativeDir")
     .orElse(rootProject.layout.projectDirectory.dir("build/custom-native").asFile.absolutePath)
 val customGpuBundleDirProp = providers.gradleProperty("ipabox.customGpuBundleDir")
@@ -216,6 +216,8 @@ val stageRuntimeBinaries = tasks.register("stageRuntimeBinaries") {
         val skippedAssetPrefixes = listOf(
             "audio-mac/",
             "daemons-mac/",
+            "daemons-tv/",
+            "hooks-tvos/",
             "gpu-mac/",
             "gpu-watch/",
             "clip/",
@@ -349,14 +351,14 @@ val stageRuntimeBinaries = tasks.register("stageRuntimeBinaries") {
             File(assetsRoot, "camera/ISP.mediacapture"),
             File(assetsRoot, "gpu/reims-graphics.bundle/reims-graphics"),
             File(assetsRoot, "audio/iDroidAudio.driver/iDroidAudio"),
-            File(assetsRoot, "daemons/idroid-dns"),
-            File(assetsRoot, "daemons/idroid-installd"),
+            File(assetsRoot, "daemons/idroid-daemon"),
+            File(assetsRoot, "hooks-ios/launchdhook-idroid.dylib"),
+            File(assetsRoot, "hooks-ios/SystemHook-idroid.dylib"),
             File(assetsRoot, "daemons/ipa-register.dylib"),
             File(assetsRoot, "daemons/ipabox-flutter.dylib"),
             File(assetsRoot, "daemons/ipabox-back.dylib"),
             File(assetsRoot, "board/IPABoard.app/ipa-board"),
             File(assetsRoot, "board/IPABoard.app/Info.plist"),
-            File(assetsRoot, "daemons/idroid-location"),
             File(assetsRoot, "LICENSE"),
             File(assetsRoot, "tools/ipabox-dev"),
         )

@@ -3,6 +3,7 @@
 package dev.ipabox.app
 
 import android.content.Intent
+import android.text.format.Formatter
 import androidx.activity.ComponentActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -34,11 +35,14 @@ import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -49,7 +53,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -74,7 +78,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
-import java.util.concurrent.atomic.AtomicBoolean
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -99,20 +102,33 @@ internal fun ToolboxTab(
     var mockLocEnabled by remember { mutableStateOf(MockLocationStore.isEnabled(appContext)) }
     var mockLocLabel by remember { mutableStateOf(MockLocationStore.getLabel(appContext)) }
     var tweakCounts by remember { mutableStateOf(0 to 0) }
-    var sileoThere by remember {
-        mutableStateOf(
-            SileoBootstrap.isInstalled(File(Kernel.home(appContext), "root"))
-                || SileoDownload.ready(SileoDownload.dir(Kernel.home(appContext))),
+    var bootstrapInfo by remember {
+        mutableStateOf<DaemonClient.BootstrapInfo?>(
+            DaemonClient.readLocalBootstrap(File(Kernel.home(appContext), "root")),
         )
     }
-    var sileoEnabled by remember { mutableStateOf(sileoThere && ContainerSettings.isSileoEnabled(appContext)) }
-    var tweaksEnabled by remember { mutableStateOf(sileoEnabled && ContainerSettings.isTweaksEnabled(appContext)) }
-    var showSileoConfirm by remember { mutableStateOf(false) }
+    var hasLegacyBootstrap by remember {
+        mutableStateOf(DaemonClient.hasLegacyBootstrap(File(Kernel.home(appContext), "root")))
+    }
+    var tweaksEnabled by remember { mutableStateOf(ContainerSettings.isTweaksEnabled(appContext)) }
+    var bootstrapBusy by remember { mutableStateOf(false) }
+    var showInstallDialog by remember { mutableStateOf(false) }
     var showTweaksConfirm by remember { mutableStateOf(false) }
-    var sileoDownloading by remember { mutableStateOf(false) }
-    var sileoDownloadPercent by remember { mutableIntStateOf(0) }
-    var sileoDownloadError by remember { mutableStateOf<String?>(null) }
-    var sileoDownloadCancel by remember { mutableStateOf<AtomicBoolean?>(null) }
+    var showNotRunningDialog by remember { mutableStateOf(false) }
+    var showLegacyDeleteDialog by remember { mutableStateOf(false) }
+    var legacyDeleting by remember { mutableStateOf(false) }
+    var legacyDeleteFailed by remember { mutableStateOf(false) }
+    var uninstallRoots by remember { mutableStateOf<List<String>?>(null) }
+    var uninstalling by remember { mutableStateOf(false) }
+    var uninstallResultMsg by remember { mutableStateOf<String?>(null) }
+    var uninstallError by remember { mutableStateOf<String?>(null) }
+    var installProgressVisible by remember { mutableStateOf(false) }
+    var installPhaseText by remember { mutableStateOf("") }
+    var installDetailText by remember { mutableStateOf("") }
+    var installProgressFraction by remember { mutableFloatStateOf(-1f) }
+    var installSummaryMsg by remember { mutableStateOf<String?>(null) }
+    var installErrorMsg by remember { mutableStateOf<String?>(null) }
+    var showAlreadyInstalledDialog by remember { mutableStateOf(false) }
     var deviceModel by remember { mutableStateOf(ContainerSettings.getDeviceModel(appContext)) }
     var showDeviceModelDialog by remember { mutableStateOf(false) }
     var pendingRestart by remember { mutableStateOf(false) }
@@ -130,6 +146,43 @@ internal fun ToolboxTab(
         }
     }
 
+    fun formatBootstrapStatus(status: DaemonClient.BootstrapStatus): Triple<String, String, Float> {
+        val label = when (status.phase) {
+            "preparing" -> appContext.getString(R.string.settings_bootstrap_phase_preparing)
+            "downloading" -> if (status.totalBytes > 0L) {
+                val cur = Formatter.formatShortFileSize(appContext, status.downloadedBytes)
+                val total = Formatter.formatShortFileSize(appContext, status.totalBytes)
+                val pct = ((status.downloadedBytes * 100L) / status.totalBytes).toInt().coerceIn(0, 100)
+                appContext.getString(R.string.settings_bootstrap_phase_downloading_progress, cur, total) + " ($pct%)"
+            } else {
+                appContext.getString(R.string.settings_bootstrap_phase_downloading)
+            }
+            "extracting" -> appContext.getString(R.string.settings_bootstrap_phase_extracting)
+            "installing" -> appContext.getString(R.string.settings_bootstrap_phase_installing)
+            "firmware" -> appContext.getString(R.string.settings_bootstrap_phase_firmware)
+            "packages" -> if (status.progressPermille >= 0) {
+                val pct = (status.progressPermille.coerceIn(0, 1000)) / 10
+                appContext.getString(R.string.settings_bootstrap_phase_packages) + " ($pct%)"
+            } else {
+                appContext.getString(R.string.settings_bootstrap_phase_packages)
+            }
+            else -> appContext.getString(R.string.settings_bootstrap_phase_preparing)
+        }
+        val frac = when (status.phase) {
+            "downloading" -> if (status.totalBytes > 0L) {
+                (status.downloadedBytes.toFloat() / status.totalBytes.toFloat()).coerceIn(0f, 1f)
+            } else -1f
+            "extracting" -> 0.7f
+            "installing" -> 0.85f
+            "firmware" -> 0.95f
+            "packages" -> if (status.progressPermille >= 0) {
+                (status.progressPermille / 1000f).coerceIn(0f, 1f)
+            } else -1f
+            else -> -1f
+        }
+        return Triple(label, status.detail ?: "", frac)
+    }
+
     suspend fun refreshToolboxState() {
         mockLocEnabled = MockLocationStore.isEnabled(appContext)
         mockLocLabel = MockLocationStore.getLabel(appContext)
@@ -137,16 +190,29 @@ internal fun ToolboxTab(
         devRunning = DevBridgeService.isRunning()
         devEnabled = ContainerSettings.isDevBridgeEnabled(appContext) || devRunning
         devEndpoint = DevBridgeService.bindSummary(appContext)
-        val (there, counts) = withContext(Dispatchers.IO) {
+        val (info, legacy, counts) = withContext(Dispatchers.IO) {
             val home = Kernel.home(appContext)
-            val hasSileo = SileoBootstrap.isInstalled(File(home, "root"))
-                || SileoDownload.ready(SileoDownload.dir(home))
+            val root = File(home, "root")
+            val local = DaemonClient.readLocalBootstrap(root)
+            val live = if (DaemonClient.socketFile(root).exists()) {
+                try {
+                    DaemonClient.forRoot(root).installedBootstrap(DaemonClient.PROBE_TIMEOUT_MS)
+                } catch (_: IOException) {
+                    null
+                }
+            } else {
+                null
+            }
+            val effective = live ?: local
+            val done = effective != null && effective.installed && effective.isCompleted
+            val anyRoot = effective != null && effective.installed && effective.roots.isNotEmpty()
+            val hasLegacy = !done && !anyRoot && DaemonClient.hasLegacyBootstrap(root)
             val tweaks = TweakManager.listTweaks(appContext)
-            hasSileo to (tweaks.count { it.enabled } to tweaks.size)
+            Triple(effective, hasLegacy, tweaks.count { it.enabled } to tweaks.size)
         }
-        sileoThere = there
-        sileoEnabled = there && ContainerSettings.isSileoEnabled(appContext)
-        tweaksEnabled = sileoEnabled && ContainerSettings.isTweaksEnabled(appContext)
+        bootstrapInfo = info
+        hasLegacyBootstrap = legacy
+        tweaksEnabled = ContainerSettings.isTweaksEnabled(appContext)
         tweakCounts = counts
     }
 
@@ -337,31 +403,58 @@ internal fun ToolboxTab(
                 }
             }
 
-            SettingsSectionLabel(stringResource(R.string.settings_sileo_group))
-            val sileoGroupCount = if (sileoEnabled) 3 else 1
-            ExpressiveListGroup {
-                ExpressiveGroupItem(index = 0, count = sileoGroupCount) {
-                    SettingsSwitchRow(
-                        title = stringResource(R.string.settings_sileo),
-                        detail = "${stringResource(R.string.settings_sileo_detail)} · ${stringResource(R.string.phone_next_boot)}",
-                        checked = sileoEnabled,
-                        onCheckedChange = { on ->
-                            if (!on) {
-                                sileoEnabled = false
-                                tweaksEnabled = false
-                                ContainerSettings.setSileoEnabled(appContext, false)
-                                markRestartNeeded()
-                            } else {
-                                showSileoConfirm = true
+            SettingsSectionLabel(stringResource(R.string.settings_bootstrap_section))
+            val effectiveBootstrap = bootstrapInfo
+            val bootstrapCompleted = effectiveBootstrap != null && effectiveBootstrap.installed && effectiveBootstrap.isCompleted
+            val bootstrapHasAnyRoot = effectiveBootstrap != null && effectiveBootstrap.installed && effectiveBootstrap.roots.isNotEmpty()
+
+            val triggerUninstallProbe = {
+                if (!bootstrapBusy) {
+                    bootstrapBusy = true
+                    scope.launch {
+                        val root = File(Kernel.home(appContext), "root")
+                        val probe = withContext(Dispatchers.IO) {
+                            try {
+                                DaemonClient.forRoot(root).installedBootstrap(DaemonClient.DEFAULT_TIMEOUT_MS) to null
+                            } catch (e: IOException) {
+                                null to e
                             }
+                        }
+                        bootstrapBusy = false
+                        val live = probe.first
+                        val err = probe.second
+                        if (err != null) {
+                            showNotRunningDialog = true
+                        } else if (live == null || !live.installed || live.roots.isEmpty()) {
+                            refreshToolboxState()
+                            uninstallError = appContext.getString(R.string.settings_bootstrap_uninstall_none)
+                        } else {
+                            uninstallRoots = live.roots
+                        }
+                    }
+                }
+            }
+
+            ExpressiveListGroup {
+                if (bootstrapCompleted && effectiveBootstrap != null) {
+                    val layoutName = stringResource(
+                        if (DaemonClient.LAYOUT_ROOTLESS == effectiveBootstrap.layout) {
+                            R.string.settings_bootstrap_layout_rootless
+                        } else {
+                            R.string.settings_bootstrap_layout_roothide
                         },
                     )
-                }
-                if (sileoEnabled) {
-                    ExpressiveGroupItem(index = 1, count = sileoGroupCount) {
+                    ExpressiveGroupItem(index = 0, count = 4) {
+                        SettingsClickRow(
+                            title = stringResource(R.string.settings_bootstrap_status),
+                            detail = "$layoutName · ${effectiveBootstrap.jbroot ?: ""}",
+                            onClick = {},
+                        )
+                    }
+                    ExpressiveGroupItem(index = 1, count = 4) {
                         SettingsSwitchRow(
                             title = stringResource(R.string.settings_tweaks),
-                            detail = stringResource(R.string.settings_tweaks_detail),
+                            detail = "${stringResource(R.string.settings_tweaks_detail)} · ${stringResource(R.string.phone_next_boot)}",
                             checked = tweaksEnabled,
                             onCheckedChange = { on ->
                                 if (!on) {
@@ -374,7 +467,7 @@ internal fun ToolboxTab(
                             },
                         )
                     }
-                    ExpressiveGroupItem(index = 2, count = sileoGroupCount) {
+                    ExpressiveGroupItem(index = 2, count = 4) {
                         SettingsClickRow(
                             title = stringResource(R.string.tweak_mgr_title),
                             detail = if (tweakCounts.second > 0) {
@@ -386,6 +479,49 @@ internal fun ToolboxTab(
                                 context.startActivity(Intent(context, TweakManagerActivity::class.java))
                             },
                         )
+                    }
+                    ExpressiveGroupItem(index = 3, count = 4) {
+                        SettingsClickRow(
+                            title = stringResource(R.string.settings_bootstrap_uninstall),
+                            detail = stringResource(R.string.settings_bootstrap_uninstall_detail),
+                            onClick = triggerUninstallProbe,
+                        )
+                    }
+                } else {
+                    val count = (if (hasLegacyBootstrap) 1 else 0) + 1 + (if (bootstrapHasAnyRoot) 1 else 0)
+                    var idx = 0
+                    if (hasLegacyBootstrap) {
+                        ExpressiveGroupItem(index = idx++, count = count) {
+                            SettingsClickRow(
+                                title = stringResource(R.string.settings_bootstrap_legacy_title),
+                                detail = stringResource(R.string.settings_bootstrap_legacy_detail),
+                                onClick = { if (!bootstrapBusy) showLegacyDeleteDialog = true },
+                            )
+                        }
+                    }
+                    ExpressiveGroupItem(index = idx++, count = count) {
+                        SettingsClickRow(
+                            title = stringResource(R.string.settings_bootstrap_install),
+                            detail = stringResource(R.string.settings_bootstrap_install_detail),
+                            onClick = {
+                                if (!bootstrapBusy) {
+                                    if (hasLegacyBootstrap) {
+                                        showLegacyDeleteDialog = true
+                                    } else {
+                                        showInstallDialog = true
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    if (bootstrapHasAnyRoot) {
+                        ExpressiveGroupItem(index = idx, count = count) {
+                            SettingsClickRow(
+                                title = stringResource(R.string.settings_bootstrap_uninstall),
+                                detail = stringResource(R.string.settings_bootstrap_uninstall_detail),
+                                onClick = triggerUninstallProbe,
+                            )
+                        }
                     }
                 }
             }
@@ -500,69 +636,167 @@ internal fun ToolboxTab(
         )
     }
 
-    if (showSileoConfirm) {
+    if (showInstallDialog) {
+        var selectedLayout by remember { mutableStateOf(DaemonClient.LAYOUT_ROOTHIDE) }
+        var alsoOwnGoal by remember { mutableStateOf(true) }
         AlertDialog(
-            onDismissRequest = { showSileoConfirm = false },
-            title = { Text(stringResource(R.string.settings_sileo_confirm)) },
-            text = { Text(stringResource(R.string.settings_sileo_warning)) },
+            onDismissRequest = { showInstallDialog = false },
+            title = { Text(stringResource(R.string.settings_bootstrap_install_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stringResource(R.string.settings_bootstrap_install_message))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { selectedLayout = DaemonClient.LAYOUT_ROOTHIDE },
+                    ) {
+                        RadioButton(
+                            selected = selectedLayout == DaemonClient.LAYOUT_ROOTHIDE,
+                            onClick = { selectedLayout = DaemonClient.LAYOUT_ROOTHIDE },
+                        )
+                        Text(stringResource(R.string.settings_bootstrap_layout_roothide_recommended))
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { selectedLayout = DaemonClient.LAYOUT_ROOTLESS },
+                    ) {
+                        RadioButton(
+                            selected = selectedLayout == DaemonClient.LAYOUT_ROOTLESS,
+                            onClick = { selectedLayout = DaemonClient.LAYOUT_ROOTLESS },
+                        )
+                        Text(stringResource(R.string.settings_bootstrap_layout_rootless_deprecated))
+                    }
+                    if (selectedLayout == DaemonClient.LAYOUT_ROOTLESS) {
+                        Text(
+                            text = stringResource(R.string.settings_bootstrap_rootless_warning),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = IpaBoxThemeTokens.status.warning,
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { alsoOwnGoal = !alsoOwnGoal },
+                    ) {
+                        Checkbox(
+                            checked = alsoOwnGoal,
+                            onCheckedChange = { alsoOwnGoal = it },
+                        )
+                        Text(stringResource(R.string.settings_bootstrap_also_owngoal))
+                    }
+                }
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        showSileoConfirm = false
-                        if (sileoThere) {
-                            sileoEnabled = true
-                            ContainerSettings.setSileoEnabled(appContext, true)
-                            markRestartNeeded()
-                        } else if (!sileoDownloading) {
-                            val cancelFlag = AtomicBoolean(false)
-                            sileoDownloadCancel = cancelFlag
-                            sileoDownloadPercent = 0
-                            sileoDownloading = true
-                            scope.launch(Dispatchers.IO) {
-                                var err: String? = null
-                                try {
-                                    val home = Kernel.home(appContext)
-                                    val fwprep = File(appContext.applicationInfo.nativeLibraryDir, "libfwprep.so")
-                                    var shown = 0
-                                    SileoDownload.fetch(
-                                        SileoDownload.items(fwprep),
-                                        SileoDownload.dir(home),
-                                        SileoDownload.https("IpaBox/$version"),
-                                        { done, total ->
-                                            val pct = if (total > 0L) ((done * 100L) / total).toInt().coerceIn(0, 100) else 0
-                                            if (pct != shown) {
-                                                shown = pct
-                                                activity.runOnUiThread {
-                                                    sileoDownloadPercent = pct
-                                                }
-                                            }
-                                        },
-                                        cancelFlag,
-                                    )
-                                } catch (e: IOException) {
-                                    err = e.message ?: e.toString()
-                                }
+                        val layout = selectedLayout
+                        val ownGoal = alsoOwnGoal
+                        showInstallDialog = false
+                        if (bootstrapBusy) return@TextButton
+                        bootstrapBusy = true
+                        installPhaseText = appContext.getString(R.string.settings_bootstrap_phase_preparing)
+                        installDetailText = ""
+                        installProgressFraction = -1f
+                        installProgressVisible = true
+                        scope.launch(Dispatchers.IO) {
+                            val root = File(Kernel.home(appContext), "root")
+                            val client = DaemonClient.forRoot(root)
+                            val reachable = try {
+                                client.bootstrapStatus(DaemonClient.PROBE_TIMEOUT_MS)
+                                true
+                            } catch (_: IOException) {
+                                false
+                            }
+                            if (!reachable) {
                                 withContext(Dispatchers.Main) {
-                                    sileoDownloading = false
-                                    sileoDownloadCancel = null
-                                    if (err == null) {
-                                        sileoThere = true
-                                        sileoEnabled = true
-                                        ContainerSettings.setSileoEnabled(appContext, true)
-                                        markRestartNeeded()
-                                    } else if (!cancelFlag.get()) {
-                                        sileoDownloadError = err
+                                    bootstrapBusy = false
+                                    installProgressVisible = false
+                                    showNotRunningDialog = true
+                                }
+                                return@launch
+                            }
+                            val poller = launch {
+                                while (true) {
+                                    try {
+                                        val st = client.bootstrapStatus(DaemonClient.PROBE_TIMEOUT_MS)
+                                        val (p, d, f) = formatBootstrapStatus(st)
+                                        withContext(Dispatchers.Main) {
+                                            installPhaseText = p
+                                            installDetailText = d
+                                            installProgressFraction = f
+                                        }
+                                    } catch (_: IOException) {
                                     }
+                                    kotlinx.coroutines.delay(300L)
+                                }
+                            }
+                            var result: DaemonClient.InstallResult? = null
+                            var failure: IOException? = null
+                            try {
+                                result = client.installBootstrap(layout, ownGoal, null) { st ->
+                                    val (p, d, f) = formatBootstrapStatus(st)
+                                    activity.runOnUiThread {
+                                        installPhaseText = p
+                                        installDetailText = d
+                                        installProgressFraction = f
+                                    }
+                                }
+                            } catch (e: IOException) {
+                                failure = e
+                            } finally {
+                                poller.cancel()
+                            }
+                            withContext(Dispatchers.Main) {
+                                bootstrapBusy = false
+                                installProgressVisible = false
+                                refreshToolboxState()
+                                if (result != null) {
+                                    val rootPath = result.jbroot ?: ""
+                                    val sb = StringBuilder()
+                                    if (!result.version.isNullOrEmpty()) {
+                                        sb.append(appContext.getString(R.string.settings_bootstrap_installed_summary, result.version, rootPath))
+                                    } else {
+                                        sb.append(appContext.getString(R.string.settings_bootstrap_installed_summary_no_version, rootPath))
+                                    }
+                                    if (result.serviceStartWarning != null) {
+                                        sb.append("\n\n").append(appContext.getString(R.string.settings_bootstrap_service_warning))
+                                    }
+                                    if (result.packagesAttempted) {
+                                        when {
+                                            result.packagesError != null -> sb.append("\n\n").append(
+                                                appContext.getString(R.string.settings_bootstrap_packages_failed, result.packagesError),
+                                            )
+                                            result.packagesSkipped != null -> sb.append("\n\n").append(
+                                                appContext.getString(R.string.settings_bootstrap_packages_skipped, result.packagesSkipped),
+                                            )
+                                            result.installedPackages.isNotEmpty() -> sb.append("\n\n").append(
+                                                appContext.getString(
+                                                    R.string.settings_bootstrap_packages_installed,
+                                                    result.installedPackages.joinToString(", "),
+                                                ),
+                                            )
+                                        }
+                                    }
+                                    installSummaryMsg = sb.toString()
+                                } else if (failure is DaemonClient.RpcException && failure.isAlreadyInstalled) {
+                                    showAlreadyInstalledDialog = true
+                                } else {
+                                    val reason = failure?.message ?: failure.toString()
+                                    installErrorMsg = appContext.getString(R.string.settings_bootstrap_install_failed, reason)
                                 }
                             }
                         }
                     },
                 ) {
-                    Text(stringResource(R.string.settings_sileo_enable))
+                    Text(stringResource(R.string.settings_bootstrap_install_action))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showSileoConfirm = false }) {
+                TextButton(onClick = { showInstallDialog = false }) {
                     Text(stringResource(android.R.string.cancel))
                 }
             },
@@ -594,28 +828,234 @@ internal fun ToolboxTab(
         )
     }
 
-    if (sileoDownloading) {
+    if (installProgressVisible) {
         AlertDialog(
             onDismissRequest = {},
-            title = { Text(stringResource(R.string.settings_sileo)) },
-            text = { Text(stringResource(R.string.settings_sileo_downloading, sileoDownloadPercent)) },
+            title = { Text(stringResource(R.string.settings_bootstrap_install_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(installPhaseText)
+                    if (installProgressFraction >= 0f) {
+                        LinearProgressIndicator(
+                            progress = { installProgressFraction },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    if (installDetailText.isNotEmpty()) {
+                        Text(
+                            text = installDetailText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+        )
+    }
+
+    installSummaryMsg?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { installSummaryMsg = null },
+            title = { Text(stringResource(R.string.settings_bootstrap_installed_title)) },
+            text = { Text(msg) },
+            confirmButton = {
+                TextButton(onClick = { installSummaryMsg = null }) {
+                    Text(stringResource(android.R.string.ok))
+                }
+            },
+        )
+    }
+
+    installErrorMsg?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { installErrorMsg = null },
+            title = { Text(stringResource(R.string.settings_bootstrap_install_failed_title)) },
+            text = { Text(msg) },
+            confirmButton = {
+                TextButton(onClick = { installErrorMsg = null }) {
+                    Text(stringResource(android.R.string.ok))
+                }
+            },
+        )
+    }
+
+    if (showAlreadyInstalledDialog) {
+        AlertDialog(
+            onDismissRequest = { showAlreadyInstalledDialog = false },
+            title = { Text(stringResource(R.string.settings_bootstrap_install_title)) },
+            text = { Text(stringResource(R.string.settings_bootstrap_already_installed)) },
+            confirmButton = {
+                TextButton(onClick = { showAlreadyInstalledDialog = false }) {
+                    Text(stringResource(android.R.string.ok))
+                }
+            },
+        )
+    }
+
+    if (showNotRunningDialog) {
+        AlertDialog(
+            onDismissRequest = { showNotRunningDialog = false },
+            title = { Text(stringResource(R.string.settings_bootstrap_not_running_title)) },
+            text = { Text(stringResource(R.string.settings_bootstrap_not_running_message)) },
+            confirmButton = {
+                TextButton(onClick = { showNotRunningDialog = false }) {
+                    Text(stringResource(android.R.string.ok))
+                }
+            },
+        )
+    }
+
+    uninstallRoots?.let { roots ->
+        val runUninstall: (Boolean) -> Unit = { reboot ->
+            uninstallRoots = null
+            if (!bootstrapBusy) {
+                bootstrapBusy = true
+                uninstalling = true
+                scope.launch(Dispatchers.IO) {
+                    val root = File(Kernel.home(appContext), "root")
+                    var err: IOException? = null
+                    try {
+                        DaemonClient.forRoot(root).uninstallBootstrap(roots, reboot)
+                    } catch (e: IOException) {
+                        err = e
+                    }
+                    withContext(Dispatchers.Main) {
+                        bootstrapBusy = false
+                        uninstalling = false
+                        if (err == null) {
+                            tweaksEnabled = false
+                            ContainerSettings.setTweaksEnabled(appContext, false)
+                            refreshToolboxState()
+                            uninstallResultMsg = appContext.getString(
+                                if (reboot) R.string.settings_bootstrap_uninstalled_restarting
+                                else R.string.settings_bootstrap_uninstalled,
+                            )
+                        } else {
+                            refreshToolboxState()
+                            val reason = err.message ?: err.toString()
+                            uninstallError = appContext.getString(R.string.settings_bootstrap_uninstall_failed, reason)
+                        }
+                    }
+                }
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { uninstallRoots = null },
+            title = { Text(stringResource(R.string.settings_bootstrap_uninstall_title)) },
+            text = { Text(stringResource(R.string.settings_bootstrap_uninstall_confirm, roots.joinToString("\n"))) },
+            confirmButton = {
+                TextButton(onClick = { runUninstall(true) }) {
+                    Text(stringResource(R.string.settings_bootstrap_uninstall_restart))
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { uninstallRoots = null }) {
+                        Text(stringResource(android.R.string.cancel))
+                    }
+                    TextButton(onClick = { runUninstall(false) }) {
+                        Text(stringResource(R.string.settings_bootstrap_uninstall_only))
+                    }
+                }
+            },
+        )
+    }
+
+    if (uninstalling) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text(stringResource(R.string.settings_bootstrap_uninstall_title)) },
+            text = { Text(stringResource(R.string.settings_bootstrap_uninstalling)) },
+            confirmButton = {},
+        )
+    }
+
+    uninstallResultMsg?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { uninstallResultMsg = null },
+            title = { Text(stringResource(R.string.settings_bootstrap_uninstall_title)) },
+            text = { Text(msg) },
+            confirmButton = {
+                TextButton(onClick = { uninstallResultMsg = null }) {
+                    Text(stringResource(android.R.string.ok))
+                }
+            },
+        )
+    }
+
+    uninstallError?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { uninstallError = null },
+            title = { Text(stringResource(R.string.settings_bootstrap_uninstall_title)) },
+            text = { Text(msg) },
+            confirmButton = {
+                TextButton(onClick = { uninstallError = null }) {
+                    Text(stringResource(android.R.string.ok))
+                }
+            },
+        )
+    }
+
+    if (showLegacyDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = { showLegacyDeleteDialog = false },
+            title = { Text(stringResource(R.string.settings_bootstrap_legacy_title)) },
+            text = { Text(stringResource(R.string.settings_bootstrap_legacy_confirm)) },
             confirmButton = {
                 TextButton(
-                    onClick = { sileoDownloadCancel?.set(true) },
+                    onClick = {
+                        showLegacyDeleteDialog = false
+                        if (bootstrapBusy) return@TextButton
+                        bootstrapBusy = true
+                        legacyDeleting = true
+                        scope.launch(Dispatchers.IO) {
+                            val deleted = DaemonClient.deleteLegacyBootstrap(File(Kernel.home(appContext), "root"))
+                            withContext(Dispatchers.Main) {
+                                bootstrapBusy = false
+                                legacyDeleting = false
+                                if (deleted) {
+                                    tweaksEnabled = false
+                                    ContainerSettings.setTweaksEnabled(appContext, false)
+                                    refreshToolboxState()
+                                } else {
+                                    legacyDeleteFailed = true
+                                }
+                            }
+                        }
+                    },
                 ) {
+                    Text(stringResource(R.string.settings_bootstrap_legacy_delete))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLegacyDeleteDialog = false }) {
                     Text(stringResource(android.R.string.cancel))
                 }
             },
         )
     }
 
-    sileoDownloadError?.let { err ->
+    if (legacyDeleting) {
         AlertDialog(
-            onDismissRequest = { sileoDownloadError = null },
-            title = { Text(stringResource(R.string.settings_sileo)) },
-            text = { Text(stringResource(R.string.settings_sileo_download_failed, err)) },
+            onDismissRequest = {},
+            title = { Text(stringResource(R.string.settings_bootstrap_legacy_title)) },
+            text = { Text(stringResource(R.string.settings_bootstrap_legacy_deleting)) },
+            confirmButton = {},
+        )
+    }
+
+    if (legacyDeleteFailed) {
+        AlertDialog(
+            onDismissRequest = { legacyDeleteFailed = false },
+            title = { Text(stringResource(R.string.settings_bootstrap_legacy_title)) },
+            text = { Text(stringResource(R.string.settings_bootstrap_legacy_failed)) },
             confirmButton = {
-                TextButton(onClick = { sileoDownloadError = null }) {
+                TextButton(onClick = { legacyDeleteFailed = false }) {
                     Text(stringResource(android.R.string.ok))
                 }
             },

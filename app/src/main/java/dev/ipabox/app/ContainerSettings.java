@@ -307,11 +307,11 @@ public final class ContainerSettings {
     }
 
     static boolean isTweaksEnabled(Context c) {
-        return isSileoEnabled(c) && prefs(c).getBoolean(KEY_TWEAKS, false);
+        return prefs(c).getBoolean(KEY_TWEAKS, false);
     }
 
     static void setTweaksEnabled(Context c, boolean enabled) {
-        prefs(c).edit().putBoolean(KEY_TWEAKS, enabled && isSileoEnabled(c)).apply();
+        prefs(c).edit().putBoolean(KEY_TWEAKS, enabled).apply();
     }
 
     static boolean isDevBridgeEnabled(Context c) {

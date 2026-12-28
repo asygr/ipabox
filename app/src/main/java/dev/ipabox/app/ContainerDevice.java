@@ -207,12 +207,25 @@ public enum ContainerDevice {
         android.view.Display d = dm == null ? null : dm.getDisplay(android.view.Display.DEFAULT_DISPLAY);
         android.view.DisplayCutout cutout = d == null ? null : d.getCutout();
         if (cutout == null) return null;
-        android.graphics.RectF hole = new android.graphics.RectF();
-        android.graphics.Path outline = android.os.Build.VERSION.SDK_INT >= 31 ? cutout.getCutoutPath() : null;
-        if (outline != null) outline.computeBounds(hole, true);
-        else if (cutout.getBoundingRects().size() == 1) hole.set(cutout.getBoundingRects().get(0));
+        java.util.List<android.graphics.Rect> rects = cutout.getBoundingRects();
+        if (rects.size() != 1) return null;
         android.graphics.Point real = new android.graphics.Point();
         d.getRealSize(real);
+        if (real.x <= 0 || real.y <= 0) return null;
+        android.graphics.RectF hole = new android.graphics.RectF();
+        // Rasterize through Region so standalone leading move-to anchors (e.g. "M 0,0 M ..."
+        // in OEM cutoutSpec strings) do not pull hole.top down to 0 in Path.computeBounds().
+        android.graphics.Path outline = android.os.Build.VERSION.SDK_INT >= 31 ? cutout.getCutoutPath() : null;
+        if (outline != null) {
+            android.graphics.Region region = new android.graphics.Region();
+            if (region.setPath(outline, new android.graphics.Region(0, 0, real.x, real.y))) {
+                hole.set(region.getBounds());
+            } else {
+                hole.set(rects.get(0));
+            }
+        } else {
+            hole.set(rects.get(0));
+        }
         int width = display == null ? 1170 : display.width;
         int height = display == null ? 2532 : display.height;
         int scale = display == null ? 3 : display.scale;

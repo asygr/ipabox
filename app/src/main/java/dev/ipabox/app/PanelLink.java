@@ -412,7 +412,7 @@ final class PanelLink {
                         }
                     } else if (magic == SENSOR_RATE) {
                         if (a == LOCATION_SENSOR) {
-                            LocationLink.setDemanded(context, this, b != 0);
+                            LocationLink.setDemand(context, this, b);
                         } else {
                             MotionSensors ms = sensors;
                             if (ms != null) ms.rate(a, b);
@@ -430,7 +430,7 @@ final class PanelLink {
                 releaseFrameBuffer();
                 MotionSensors ms = sensors;
                 if (ms != null) ms.off();
-                LocationLink.setDemanded(context, this, false);
+                LocationLink.setDemand(context, this, 0);
                 synchronized (this) {
                     synchronized (queueLock) {
                         socket = null;

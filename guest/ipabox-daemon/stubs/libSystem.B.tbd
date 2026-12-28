@@ -35,8 +35,11 @@ exports:
       - _memset
       - _mkdir
       - _mkfifo
+      - _notify_get_state
       - _notify_post
+      - _notify_register_check
       - _notify_register_dispatch
+      - _notify_set_state
       - __NSConcreteGlobalBlock
       - __NSConcreteStackBlock
       - __NSGetEnviron

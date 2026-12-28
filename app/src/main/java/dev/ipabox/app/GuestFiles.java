@@ -34,11 +34,11 @@ final class GuestFiles {
         String single = FastAppMode.isConfigured(c) ? "1" : "0";
         String back = ContainerSettings.isBackBridgeEnabled(c) ? "1" : "0";
         String mic = MicLink.desired(c) ? "1" : "0";
-        String sileo = ContainerSettings.isSileoEnabled(c) ? "1" : "0";
+        String tweaks = ContainerSettings.isTweaksEnabled(c) ? "1" : "0";
         String carplay = (ContainerDevice.current(c).isPhone()
                 && (CarPlay.enabled(c) || ContainerSettings.isCarPlayEnabled(c))) ? "1" : "0";
         String extra = " lite=" + lite + " single=" + single + " back=" + back
-                + " mic=" + mic + " sileo=" + sileo + " carplay=" + carplay;
+                + " mic=" + mic + " tweaks=" + tweaks + " carplay=" + carplay;
         try {
             android.content.pm.PackageInfo info = c.getPackageManager().getPackageInfo(c.getPackageName(), 0);
             long ver = android.os.Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
@@ -58,7 +58,9 @@ final class GuestFiles {
             return false;
         }
         return new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver/iDroidAudio").isFile()
-                && new File(root, "usr/libexec/idroid-installd").isFile()
+                && new File(root, "usr/libexec/idroid-daemon").isFile()
+                && new File(root, "usr/lib/launchdhook-idroid.dylib").isFile()
+                && new File(root, "usr/lib/SystemHook-idroid.dylib").isFile()
                 && new File(root, "usr/libexec/ipa-register.dylib").isFile()
                 && new File(root, "usr/libexec/ipabox-flutter.dylib").isFile()
                 && new File(root, "usr/libexec/ipabox-back.dylib").isFile()
@@ -66,7 +68,6 @@ final class GuestFiles {
                         || new File(root, "System/Library/CoreServices/IPABoard.app/ipa-board").isFile())
                 && (!ContainerBridge.hasDirectLaunchDaemon(c)
                         || new File(root, "usr/libexec/ipabox-daemon").isFile())
-                && new File(root, "usr/libexec/idroid-dns").isFile()
                 && new File(root, "private/var/Managed Preferences/mobile/.GlobalPreferences.plist").isFile()
                 && (!CarPlay.enabled(c)
                         || new File(root, "System/Library/VideoEncoders/H264H7.videoencoder").isFile());
@@ -100,8 +101,9 @@ final class GuestFiles {
                 camera(c, root);
             }
             FastAppMode.syncBeforeFwprepJob(c, root, !allowCamera);
-            prepareSileo(c, root, enableSileo);
-            boolean jobsReady = daemonJobs(c, root, enableSileo && SileoBootstrap.isInstalled(root));
+            // Package LaunchDaemons are now managed dynamically at runtime by idroid-daemon;
+            // fwprep job still cleans up any legacy synthetic entries from older boots.
+            boolean jobsReady = daemonJobs(c, root, false);
             if (!jobsReady && CarPlay.enabled(c)) {
                 Log.w(TAG, "CarPlay disabled for this boot: the guest services could not be prepared");
                 CarPlay.stop();
@@ -128,8 +130,9 @@ final class GuestFiles {
         if (cameraEnabled) {
             camera(c, root);
         }
-        prepareSileo(c, root, enableSileo);
-        boolean jobsReady = daemonJobs(c, root, enableSileo && SileoBootstrap.isInstalled(root));
+        // Package LaunchDaemons are now managed dynamically at runtime by idroid-daemon;
+        // fwprep job still cleans up any legacy synthetic entries from older boots.
+        boolean jobsReady = daemonJobs(c, root, false);
         if (!jobsReady && CarPlay.enabled(c)) {
             Log.w(TAG, "CarPlay disabled for this boot: the guest services could not be prepared");
             CarPlay.stop();
@@ -137,19 +140,10 @@ final class GuestFiles {
         writeStamp(new File(Kernel.home(c), STAMP_FILE), installStamp(c));
     }
 
-    private static void prepareSileo(Context c, File root, boolean enableSileo) {
-        File downloads = SileoDownload.dir(root.getParentFile());
-        try {
-            File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
-            SileoBootstrap.installOrRefresh(
-                    enableSileo ? SileoDownload.archive(fwprep, downloads) : null,
-                    root,
-                    enableSileo,
-                    GuestFiles::setGuestMode);
-            if (SileoBootstrap.isInstalled(root)) SileoDownload.clear(downloads);
-        } catch (IOException e) {
-            Log.w(TAG, "cannot prepare rootless bootstrap", e);
-            if (!SileoBootstrap.isInstalled(root)) SileoDownload.reject(downloads);
+    /** Deletes retired per-service daemon binaries now consolidated into idroid-daemon. */
+    private static void deleteRetiredDaemons(File root, String... names) {
+        for (String name : names) {
+            new File(root, "usr/libexec/" + name).delete();
         }
     }
 
@@ -228,6 +222,14 @@ final class GuestFiles {
         if (count == 0) {
             copy(c, "assets/installer/", libexec);
         }
+        deleteRetiredDaemons(root, "idroid-installd", "idroid-dns", "idroid-location", "idroid-cellular");
+        if (ContainerDevice.current(c).isPhone()) {
+            // SpringBoard keeps previously published status bar overrides over a restart;
+            // idroid-daemon republishes fresh data when cellular is enabled, and clearing
+            // here ensures turning cellular off removes stale overrides.
+            new File(root, "private/var/mobile/Library/SpringBoard/StatusBarOverrides.archive").delete();
+        }
+        copy(c, "assets/hooks-ios/", new File(root, "usr/lib"));
         if (ContainerBridge.hasDirectLaunchDaemon(c)) {
             byte[] bytes = readApkAsset(c, "assets/daemon/ipabox-daemon");
             if (bytes != null) {

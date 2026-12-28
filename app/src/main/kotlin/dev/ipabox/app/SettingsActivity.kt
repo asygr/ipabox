@@ -73,6 +73,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -127,8 +128,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.BufferedReader
 import java.io.File
 import java.io.IOException
+import java.io.InputStreamReader
+import java.util.concurrent.ExecutionException
 
 /**
  * Container settings organized as a grouped overview drilling into focused subpages,
@@ -183,7 +187,7 @@ class SettingsActivity : ComponentActivity() {
                 .append(", SingleAppMode: ").append(if (ContainerSettings.isSingleAppModeEnabled(c)) "on" else "off")
                 .append(", BackBridge: ").append(if (ContainerSettings.isBackBridgeEnabled(c)) "on" else "off")
                 .append(", StreamedFw: ").append(if (LazyStore.isStreamedRoot(c)) "on" else "off")
-                .append(", Sileo: ").append(if (ContainerSettings.isSileoEnabled(c)) "on" else "off")
+                .append(", Bootstrap: ").append(DaemonClient.readLocalBootstrap(File(Kernel.home(c), "root"))?.layout ?: "none")
                 .append(", Tweaks: ").append(if (ContainerSettings.isTweaksEnabled(c)) "on" else "off")
                 .append(", CameraMode: ").append(VirtualCameraConfig.modeName(c))
                 .append(", Mic: ").append(if (MicLink.enabled(c)) "on" else "off").append('\n')
@@ -327,6 +331,9 @@ internal fun SettingsScreen(
     var pendingRestart by remember { mutableStateOf(false) }
     var showSafeModeConfirm by remember { mutableStateOf(false) }
     var startingSafeMode by remember { mutableStateOf(false) }
+    var showRepairPermsConfirm by remember { mutableStateOf(false) }
+    var repairingPermissions by remember { mutableStateOf(false) }
+    var repairPermsResult by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var sharedFolderLabel by remember { mutableStateOf<String?>(null) }
     var hasSharedFolder by remember { mutableStateOf(AndroidFolder.savedUri(context) != null) }
     var showFolderOptionsDialog by remember { mutableStateOf(false) }
@@ -556,7 +563,7 @@ internal fun SettingsScreen(
     }
 
     val triggerContainerRestart: () -> Unit = {
-        if (!restartingContainer && !shuttingDown && !startingSafeMode) {
+        if (!restartingContainer && !shuttingDown && !startingSafeMode && !repairingPermissions) {
             if (DownloadService.running() || DownloadService.installing()) {
                 Toast.makeText(context, R.string.settings_shutdown_busy, Toast.LENGTH_LONG).show()
             } else if (!Kernel.hasFirmware(appContext) || Setup.needed(appContext)) {
@@ -2056,6 +2063,23 @@ internal fun SettingsScreen(
                                     ContainerSettings.setRebuildIconsRequested(appContext, activeDevice.model, checked)
                                 },
                             )
+                            if (Kernel.hasFirmware(appContext)) {
+                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                SettingsClickRow(
+                                    title = stringResource(R.string.repair_perms),
+                                    detail = stringResource(R.string.repair_perms_detail),
+                                    onClick = {
+                                        if (repairingPermissions || startingSafeMode || shuttingDown || deletingSystem || restartingContainer) {
+                                            return@SettingsClickRow
+                                        }
+                                        if (DownloadService.running() || DownloadService.installing() || InstallProgressStore.hasActiveInstalls()) {
+                                            Toast.makeText(context, R.string.settings_shutdown_busy, Toast.LENGTH_LONG).show()
+                                            return@SettingsClickRow
+                                        }
+                                        showRepairPermsConfirm = true
+                                    },
+                                )
+                            }
                             HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
                             SettingsClickRow(
                                 title = stringResource(R.string.crashes_title),
@@ -2648,6 +2672,163 @@ internal fun SettingsScreen(
                 TextButton(onClick = { showSafeModeConfirm = false }) {
                     Text(stringResource(android.R.string.cancel))
                 }
+            },
+        )
+    }
+
+    if (showRepairPermsConfirm) {
+        AlertDialog(
+            onDismissRequest = { showRepairPermsConfirm = false },
+            title = { Text(stringResource(R.string.repair_perms)) },
+            text = { Text(stringResource(R.string.repair_perms_confirm_message)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showRepairPermsConfirm = false
+                        repairingPermissions = true
+                        scope.launch(Dispatchers.IO) {
+                            var repaired = -1
+                            var skipped = 0
+                            var error: String? = null
+                            try {
+                                val home = Kernel.home(appContext)
+                                val root = File(home, "root")
+                                val fwprep = File(appContext.applicationInfo.nativeLibraryDir, "libfwprep.so")
+                                if (!fwprep.exists()) throw IOException("libfwprep.so missing")
+                                if (!root.isDirectory) throw IOException("root directory missing")
+                                if (DownloadService.running() || DownloadService.installing()) {
+                                    throw IOException(appContext.getString(R.string.settings_shutdown_busy))
+                                }
+                                val parsed = intArrayOf(-1, 0)
+                                val procErr = arrayOfNulls<String>(1)
+                                IpaInstaller.between {
+                                    Kernel.runOfflineMaintenance(appContext) {
+                                        val logFile = File(home, "fwprep-perms.log")
+                                        val p = ProcessBuilder(*Pin.wrap(fwprep.path, "repair-perms", "-root", root.path))
+                                            .redirectError(logFile)
+                                            .start()
+                                        var lastError: String? = null
+                                        BufferedReader(InputStreamReader(p.inputStream)).use { br ->
+                                            while (true) {
+                                                val line = br.readLine() ?: break
+                                                if (line.startsWith("repaired ")) {
+                                                    val parts = line.trim().split(Regex("\\s+"))
+                                                    try {
+                                                        if (parts.size >= 2) parsed[0] = parts[1].toInt()
+                                                        if (parts.size >= 4 && parts[2] == "skipped") {
+                                                            parsed[1] = parts[3].toInt()
+                                                        }
+                                                    } catch (_: NumberFormatException) {
+                                                    }
+                                                } else if (line.startsWith("error ")) {
+                                                    lastError = line.substring("error ".length).trim()
+                                                }
+                                            }
+                                        }
+                                        val exit = p.waitFor()
+                                        if (exit != 0) {
+                                            procErr[0] = lastError ?: "fwprep exited with $exit"
+                                        }
+                                        null
+                                    }
+                                }
+                                if (procErr[0] != null) {
+                                    error = procErr[0]
+                                } else {
+                                    repaired = maxOf(0, parsed[0])
+                                    skipped = maxOf(0, parsed[1])
+                                }
+                            } catch (e: InterruptedException) {
+                                Thread.currentThread().interrupt()
+                                error = e.message ?: "interrupted"
+                            } catch (e: ExecutionException) {
+                                val cause = e.cause ?: e
+                                error = cause.message ?: cause.javaClass.simpleName
+                            } catch (e: Exception) {
+                                error = e.message ?: e.javaClass.simpleName
+                            }
+                            val finalRepaired = repaired
+                            val finalSkipped = skipped
+                            val finalError = error
+                            withContext(Dispatchers.Main) {
+                                repairingPermissions = false
+                                pendingRestart = false
+                                repairPermsResult = if (finalError != null) {
+                                    context.getString(R.string.repair_perms_failed, finalError) to false
+                                } else {
+                                    val msg = when {
+                                        finalRepaired > 0 && finalSkipped > 0 ->
+                                            context.getString(R.string.repair_perms_done_updated_skipped, finalRepaired, finalSkipped)
+                                        finalRepaired > 0 ->
+                                            context.getString(R.string.repair_perms_done_updated, finalRepaired)
+                                        finalSkipped > 0 ->
+                                            context.getString(R.string.repair_perms_done_skipped, finalSkipped)
+                                        else ->
+                                            context.getString(R.string.repair_perms_done_clean)
+                                    }
+                                    msg to true
+                                }
+                            }
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.repair_perms_action))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRepairPermsConfirm = false }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            },
+        )
+    }
+
+    if (repairingPermissions) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text(stringResource(R.string.repair_perms)) },
+            text = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                    Text(stringResource(R.string.repair_perms_running))
+                }
+            },
+            confirmButton = {},
+        )
+    }
+
+    repairPermsResult?.let { (message, canRestart) ->
+        AlertDialog(
+            onDismissRequest = { repairPermsResult = null },
+            title = { Text(stringResource(R.string.repair_perms)) },
+            text = { Text(message) },
+            confirmButton = {
+                if (canRestart) {
+                    TextButton(
+                        onClick = {
+                            repairPermsResult = null
+                            triggerContainerRestart()
+                        },
+                    ) {
+                        Text(stringResource(R.string.repair_perms_restart))
+                    }
+                } else {
+                    TextButton(onClick = { repairPermsResult = null }) {
+                        Text(stringResource(android.R.string.ok))
+                    }
+                }
+            },
+            dismissButton = if (canRestart) {
+                {
+                    TextButton(onClick = { repairPermsResult = null }) {
+                        Text(stringResource(R.string.repair_perms_later))
+                    }
+                }
+            } else {
+                null
             },
         )
     }

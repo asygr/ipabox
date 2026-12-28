@@ -76,7 +76,12 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private boolean surfaceCleared;
     private int settleFrames;
     private static final int SETTLE_FRAMES = Build.VERSION.SDK_INT < 34 ? 2 : 1;
+    private static final int[] REDRAWS_MS = {50, 200, 600};
     private final Runnable settle = this::settleSurface;
+    private final Runnable redrawAfterResize = () -> {
+        synchronized (lock) { surfaceCleared = false; }
+        draw();
+    };
     private volatile boolean panelOn = true;
     private volatile boolean appRevealAllowed = true;
     private boolean connected;
@@ -487,6 +492,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         draw();
         removeCallbacks(settle);
         postOnAnimation(settle);
+        removeCallbacks(redrawAfterResize);
+        for (int ms : REDRAWS_MS) postDelayed(redrawAfterResize, ms);
     }
 
     /**
@@ -515,6 +522,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
         synchronized (drawLock) {
             removeCallbacks(settle);
+            removeCallbacks(redrawAfterResize);
             synchronized (lock) {
                 surfaceReady = false;
                 surfaceWidth = surfaceHeight = 0;

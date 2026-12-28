@@ -125,7 +125,18 @@ chmod 755 "$TMP/ipa-board"
 cp -f guest/ipa-board/Info.plist "$BOARD_OUT/Info.plist"
 mv -f "$TMP/ipa-board" "$BOARD_OUT/ipa-board"
 
-python3 - "$UPSTREAM_APK" "$TMP/idroid-installd" <<'PY'
+HAS_UNIFIED_DAEMON=$(python3 - "$UPSTREAM_APK" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "r") as z:
+    print("1" if "assets/daemons/idroid-daemon" in z.namelist() else "0")
+PY
+)
+
+if [[ "$HAS_UNIFIED_DAEMON" == "1" ]]; then
+  echo "Detected unified idroid-daemon in $UPSTREAM_APK; skipping idroid-installd patch (ipa-register.dylib injected via ikernel guest_env)."
+  rm -f "$OUT/idroid-installd"
+else
+  python3 - "$UPSTREAM_APK" "$TMP/idroid-installd" <<'PY'
 import sys, zipfile
 from pathlib import Path
 with zipfile.ZipFile(sys.argv[1], "r") as z:
@@ -138,18 +149,19 @@ with zipfile.ZipFile(sys.argv[1], "r") as z:
         raise SystemExit("No idroid-installd found in upstream APK")
 PY
 
-python3 scripts/macho-edit.py merge-entitlements \
-  "$TMP/idroid-installd" \
-  "guest/ipa-register/extra-entitlements.plist" \
-  "$TMP/installd-entitlements.plist"
+  python3 scripts/macho-edit.py merge-entitlements \
+    "$TMP/idroid-installd" \
+    "guest/ipa-register/extra-entitlements.plist" \
+    "$TMP/installd-entitlements.plist"
 
-python3 scripts/macho-edit.py weak "$TMP/idroid-installd" "/usr/libexec/ipa-register.dylib"
-python3 scripts/codesign-macho.py "$TMP/idroid-installd" "$TMP/installd-entitlements.plist" "idroid-installd"
-chmod 755 "$TMP/idroid-installd"
+  python3 scripts/macho-edit.py weak "$TMP/idroid-installd" "/usr/libexec/ipa-register.dylib"
+  python3 scripts/codesign-macho.py "$TMP/idroid-installd" "$TMP/installd-entitlements.plist" "idroid-installd"
+  chmod 755 "$TMP/idroid-installd"
+  mv -f "$TMP/idroid-installd" "$OUT/idroid-installd"
+fi
 
 mv -f "$TMP/ipa-register.dylib" "$OUT/ipa-register.dylib"
 mv -f "$TMP/ipabox-flutter.dylib" "$OUT/ipabox-flutter.dylib"
 mv -f "$TMP/ipabox-back.dylib" "$OUT/ipabox-back.dylib"
-mv -f "$TMP/idroid-installd" "$OUT/idroid-installd"
 
-ls -lh "$OUT/idroid-installd" "$OUT/ipa-register.dylib" "$OUT/ipabox-flutter.dylib" "$OUT/ipabox-back.dylib" "$BOARD_OUT/ipa-board"
+ls -lh "$OUT/" "$BOARD_OUT/ipa-board"

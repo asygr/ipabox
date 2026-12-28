@@ -741,6 +741,7 @@ public class ContainerActivity extends Activity {
         }
         BatteryLink.start(this);
         TorchLink.start(this);
+        setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (Build.VERSION.SDK_INT >= 28) configureDisplayCutout();
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
@@ -790,7 +791,7 @@ public class ContainerActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 34) followBackGestures();
         else if (Build.VERSION.SDK_INT >= 33) takeBack();
 
-        askDialog = new AskDialog(this);
+        askDialog = new AskDialog(this, this::leaveContainerOnBack);
         lazyBadge = new LazyStore.Badge(this);
         appContextRef = getApplicationContext();
         syncSessionsFromAppTasks(this);
@@ -1234,6 +1235,10 @@ public class ContainerActivity extends Activity {
             }
             case KeyEvent.KEYCODE_VOLUME_UP:
             case KeyEvent.KEYCODE_VOLUME_DOWN:
+                // In Fast Lite Mode (ipa-board) there is no SpringBoard consuming HID volume keys;
+                // let Android adjust STREAM_MUSIC and show its native slider while VolumeSync
+                // forwards the new level to iOS audio.
+                if (FastAppMode.isBoardBootActive(this)) return super.dispatchKeyEvent(e);
                 if (e.getRepeatCount() == 0 && (e.getAction() == KeyEvent.ACTION_DOWN || e.getAction() == KeyEvent.ACTION_UP))
                     volumeKeys.handle(e.getKeyCode() == KeyEvent.KEYCODE_VOLUME_UP,
                             e.getAction() == KeyEvent.ACTION_DOWN, e.isCanceled(), true);

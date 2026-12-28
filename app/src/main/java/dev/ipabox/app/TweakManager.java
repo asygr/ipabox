@@ -85,7 +85,14 @@ public final class TweakManager {
 
     public static File tweakDir(Context c) {
         File root = new File(Kernel.home(c), "root");
-        File jb = new File(root, "private/var/jb");
+        DaemonClient.BootstrapInfo info = DaemonClient.readLocalBootstrap(root);
+        File jb;
+        if (info != null && info.isCompleted()) {
+            String rel = info.jbroot.startsWith("/") ? info.jbroot.substring(1) : info.jbroot;
+            jb = new File(root, rel);
+        } else {
+            jb = new File(root, "private/var/jb");
+        }
         try {
             SileoBootstrap.normalizeTweakInjectLayout(jb, SileoBootstrap::setPosixMode);
         } catch (IOException e) {

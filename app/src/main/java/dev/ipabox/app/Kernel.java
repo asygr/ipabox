@@ -290,7 +290,11 @@ final class Kernel {
             cmd.add(customSerial);
         }
         File root = new File(home, "root");
-        boolean sileoSetting = !safe && ContainerSettings.isSileoEnabled(c);
+        // Keep --packages enabled on non-safe boots so first-time online bootstrap
+        // installation (postinst /bin/sh scripts and in-session terminal spawns) works without
+        // a reboot; all --packages paths are no-ops when no bootstrap root exists, and --tweaks
+        // stays gated separately below on an installed bootstrap + explicit opt-in.
+        boolean packages = !safe;
         String defaultSer = defaultSerial(c);
         String bootSerial = safe ? defaultSer : resolveBootSerial(defaultSer, customSerial, extra);
         String bootModel = (safe ? device.model : deviceModel) + "\t3";
@@ -300,7 +304,7 @@ final class Kernel {
                 syncAppliedModel(home, bootModel);
             }
             MicLink.prepare(c, home);
-            GuestFiles.install(c, root, !safe, sileoSetting);
+            GuestFiles.install(c, root, !safe, packages);
             Locales.apply(c, root);
         };
         List<String> gpu;
@@ -329,8 +333,8 @@ final class Kernel {
                 if (displayReady) CarPlay.stop();
             }
         }
-        boolean sileo = sileoSetting && SileoBootstrap.isInstalled(root);
-        boolean tweaks = sileo && ContainerSettings.isTweaksEnabled(c);
+        boolean tweaks = packages && ContainerSettings.isTweaksEnabled(c)
+                && (DaemonClient.readLocalBootstrap(root) != null || SileoBootstrap.isInstalled(root));
         bootedInSafeMode = safe;
         bootedWithGpu = !gpu.isEmpty();
         FastAppMode.recordBootState(!safe && FastAppMode.hasActiveConfigFile(root));
@@ -341,10 +345,14 @@ final class Kernel {
             cmd.add("--system-env");
             cmd.add("CA_DISABLE_ASYNCHRONOUS=1");
         }
+        // Disable EDR/HDR headroom so iOS renders SDR content at full brightness from the very
+        // first frame instead of ~25% brightness during the first ~8 seconds after boot.
+        cmd.add("--system-env");
+        cmd.add("CA_DISPLAY_EDR_HEADROOM=1");
         if (!safe) {
             Locales.reduceTransparency(c, root, cpuCompositor || ContainerSettings.isLiteModeEnabled(c));
         }
-        if (sileo && !extra.contains("--sileo")) cmd.add("--sileo");
+        if (packages && !extra.contains("--packages")) cmd.add("--packages");
         if (tweaks && !extra.contains("--tweaks")) cmd.add("--tweaks");
         boolean repair = !safe && IconCache.eligible(true, program, gpu, extra)
                 && ContainerSettings.isRebuildIconsRequested(c, device.model);
@@ -661,6 +669,54 @@ final class Kernel {
         return true;
     }
 
+    interface OfflineTask<T> {
+        T run() throws IOException, InterruptedException;
+    }
+
+    /**
+     * Stops the guest, verifies that no {@code libikernel.so} process remains alive under this
+     * app UID, and runs {@code task} while holding the Kernel monitor.
+     */
+    static synchronized <T> T runOfflineMaintenance(Context c, OfflineTask<T> task)
+            throws IOException, InterruptedException {
+        if (DownloadService.running() || DownloadService.installing()) {
+            throw new IOException(c.getString(R.string.settings_shutdown_busy));
+        }
+        shutdown(c);
+        awaitPanelGone(c);
+        ContainerActivity.finishAllTasks();
+        if (panelAnswers(c)) {
+            throw new IOException("iOS is still running");
+        }
+        boolean stillAlive = true;
+        int myUid = android.os.Process.myUid();
+        for (int i = 0; i < 30; ++i) {
+            File[] all = new File("/proc").listFiles();
+            if (all == null) {
+                throw new IOException("Cannot check guest processes");
+            }
+            boolean alive = false;
+            for (File f : all) {
+                try {
+                    if (Os.stat(f.getPath()).st_uid == myUid
+                            && exePath(Os.readlink(f + "/exe")).endsWith("/libikernel.so")) {
+                        alive = true;
+                        break;
+                    }
+                } catch (ErrnoException ignored) { }
+            }
+            if (!alive) {
+                stillAlive = false;
+                break;
+            }
+            android.os.SystemClock.sleep(100);
+        }
+        if (stillAlive) {
+            throw new IOException("Guest processes are still running");
+        }
+        return task.run();
+    }
+
     /** Switches the active guest device profile, stopping any running container first. */
     static synchronized void switchDevice(Context c, ContainerDevice target) {
         if (target == null || target == ContainerDevice.current(c)) return;
@@ -702,7 +758,7 @@ final class Kernel {
                 "root", "root.new", "firmware", "setup-by-script", "first-boot-done",
                 "store.source", "store.prefetch", "store.prefetch.done", "store.progress",
                 "store.log", "store-fetch.log", "store-names.log", "ios.index.gz",
-                "ios.ipsw", "net-install.total", "web.profile"
+                "ios.ipsw", "net-install.total", "web.profile", "keyboard.profile", "symbols.profile"
         }) {
             File f = new File(home, name);
             if (!f.exists()) continue;

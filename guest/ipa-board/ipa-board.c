@@ -42,6 +42,7 @@ extern int vsnprintf(char *buf, size_t n, const char *fmt, __builtin_va_list ap)
 extern int gettimeofday(void *tv, void *tz);
 extern unsigned notify_post(const char *name);
 extern unsigned notify_register_dispatch(const char *name, int *token, void *queue, void *handler);
+extern unsigned notify_get_state(int token, unsigned long *state);
 extern char _dispatch_main_q[];
 extern int unlink(const char *path);
 extern int mkdir(const char *path, unsigned short mode);
@@ -277,9 +278,10 @@ enum {
   kPolicyAuto = 0,
   kPolicyLocked = 1,
   kPolicyPortrait = 2,
-  kPolicyLandscape = 3
+  kPolicyLandscape = 3,
+  kTurnedByApp = 100
 };
-static unsigned long g_bundleOrientMask, g_clientOrientMask, g_actionOrientMask, g_reportedMask;
+static unsigned long g_bundleOrientMask, g_frontScreenMask, g_clientOrientMask, g_actionOrientMask, g_reportedMask;
 static long g_clientPreferredOrient, g_deviceOrient = 1, g_sceneOrient = 1, g_reportedOrient;
 static int g_clientOrientLocked, g_orientPolicy = kPolicyLocked;
 
@@ -962,22 +964,33 @@ static void reloadOrientPolicy(void *arg) {
 static void syncSceneOrientation(void *arg) {
   (void)arg;
   unsigned long mask = g_actionOrientMask ? g_actionOrientMask
-                     : (g_clientOrientMask ? g_clientOrientMask : g_bundleOrientMask);
+                     : (g_frontScreenMask ? g_frontScreenMask
+                     : (g_clientOrientMask ? g_clientOrientMask : g_bundleOrientMask));
   if (!mask) mask = kMaskDefault;
   long target = chooseSceneOrient(mask);
   writeSceneOrientStatus(mask, target);
   if (!g_scene || !M0(BOOL, g_scene, "isValid")) return;
-  long dev = (g_deviceOrient >= 1 && g_deviceOrient <= 4) ? g_deviceOrient : target;
   if (target == g_sceneOrient) return;
   g_sceneOrient = target;
-  blog("scene orientation -> %ld (device=%ld mask=%#lx)", g_sceneOrient, dev, mask);
+  blog("scene orientation -> %ld (rawDev=%ld mask=%#lx)", g_sceneOrient, g_deviceOrient, mask);
   id pub = M0(id, getClass("FBMainDisplayLayoutPublisher"), "sharedInstance");
   if (hasSel(pub, "setInterfaceOrientation:")) M1(void, pub, "setInterfaceOrientation:", long, g_sceneOrient);
   M1(void, g_scene, "performUpdate:", id, (id)^(id s, id transition) {
     (void)transition;
     M1(void, s, "setInterfaceOrientation:", long, g_sceneOrient);
-    if (hasSel(s, "setDeviceOrientation:")) M1(void, s, "setDeviceOrientation:", long, dev);
+    if (hasSel(s, "setDeviceOrientation:")) M1(void, s, "setDeviceOrientation:", long, g_sceneOrient);
     if (hasSel(s, "setDeviceOrientationEventsEnabled:")) M1(void, s, "setDeviceOrientationEventsEnabled:", BOOL, 1);
+  });
+}
+
+static void watchTurns(void) {
+  int token = 0;
+  notify_register_dispatch("dev.ipabox.turns", &token, _dispatch_main_q, ^(int t) {
+    unsigned long mask = 0;
+    if (notify_get_state(t, &mask) || !(mask & (unsigned long)kMaskAllValid)) return;
+    g_frontScreenMask = mask & (unsigned long)kMaskAllValid;
+    if (g_actionOrientMask && (g_actionOrientMask & g_frontScreenMask)) g_actionOrientMask = 0;
+    syncSceneOrientation(0);
   });
 }
 
@@ -1197,6 +1210,7 @@ static void showApp(void) {
 
   dropScene();
   g_drew = 0;
+  g_frontScreenMask = 0;
   g_clientOrientMask = 0;
   g_actionOrientMask = 0;
   g_clientPreferredOrient = 0;
@@ -1234,9 +1248,10 @@ static void showApp(void) {
         M1(void, s, "setFrame:", CGRect, frame);
         M1(void, s, "setLevel:", double, 1.0);
         M1(void, s, "setInterfaceOrientation:", long, g_sceneOrient);
+        if (hasSel(s, "setInterfaceOrientationMode:"))
+          M1(void, s, "setInterfaceOrientationMode:", long, kTurnedByApp);
         if (hasSel(s, "setDeviceOrientation:"))
-          M1(void, s, "setDeviceOrientation:", long,
-             (g_deviceOrient >= 1 && g_deviceOrient <= 4) ? g_deviceOrient : g_sceneOrient);
+          M1(void, s, "setDeviceOrientation:", long, g_sceneOrient);
         if (hasSel(s, "setDeviceOrientationEventsEnabled:"))
           M1(void, s, "setDeviceOrientationEventsEnabled:", BOOL, 1);
         M1(void, s, "setForeground:", BOOL, 0);
@@ -1369,6 +1384,7 @@ static BOOL didFinishLaunching(id self, SEL cmd, id app, id options) {
     if (pthread_create(&thread, 0, rebuildApps, 0) != 0) blog("no thread for the rebuild");
   }
   watchBacks();
+  watchTurns();
   startAsks();
   startGeo();
   void *opens;

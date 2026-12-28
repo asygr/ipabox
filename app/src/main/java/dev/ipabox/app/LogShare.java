@@ -45,7 +45,7 @@ final class LogShare {
     private static final int CRASH_REPORTS = 30;
     private static final String[] LOGS = {
         "ikernel.log", "ikernel.log.prev", "gpu-host.log", "gpu-host.log.prev",
-        "gpu-probe.log", "fwprep.log", "fwprep-job.log",
+        "gpu-probe.log", "fwprep.log", "fwprep-job.log", "fwprep-perms.log",
         "fwprep-registry.log", "fwprep-camera.log", "fwprep-locale.log",
         "store.log", "store-fetch.log", "store-names.log",
     };

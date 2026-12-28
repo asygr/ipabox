@@ -24,7 +24,9 @@ typedef signed char BOOL;
 extern int gettimeofday(void *tv, void *tz);
 extern void *dlsym(void *handle, const char *symbol);
 extern unsigned notify_post(const char *name);
+extern unsigned notify_register_check(const char *name, int *token);
 extern unsigned notify_register_dispatch(const char *name, int *token, void *queue, void *handler);
+extern unsigned notify_set_state(int token, unsigned long state);
 extern unsigned long dispatch_time(unsigned long when, long delta);
 extern void dispatch_after_f(unsigned long when, void *queue, void *arg, void (*fn)(void *));
 extern void *dispatch_get_global_queue(long priority, unsigned long flags);
@@ -325,10 +327,39 @@ static void observeKeyboard(void) {
       });
 }
 
+static const char kTurns[] = "dev.ipabox.turns";
+static void sayTurns(void *arg) {
+  (void)arg;
+  static int token;
+  static unsigned long said;
+  id window = appWindow();
+  id scene = window ? get(window, "windowScene") : 0;
+  if (!can(scene, "_currentlySupportedInterfaceOrientations")) return;
+  unsigned long mask = M0(unsigned long, scene, "_currentlySupportedInterfaceOrientations") & 0x1eUL;
+  if (!mask || mask == said || (!said && notify_register_check(kTurns, &token))) return;
+  said = mask;
+  notify_set_state(token, mask);
+  notify_post(kTurns);
+}
+
+static void (*g_updateTurns)(id, SEL, BOOL);
+static void turnsChanged(id self, SEL cmd, BOOL animated) {
+  g_updateTurns(self, cmd, animated);
+  dispatch_after_f(dispatch_time(0, 20 * 1000000L), _dispatch_main_q, 0, sayTurns);
+  dispatch_after_f(dispatch_time(0, 700 * 1000000L), _dispatch_main_q, 0, sayTurns);
+}
+
 static void startBackObserver(void *arg) {
   (void)arg;
   if (!getClass("UIApplication") || !getClass("NSNotificationCenter")) return;
   observeKeyboard();
+  Class windowCls = getClass("UIWindow");
+  Method turnMethod = windowCls ? instanceMethod(windowCls, selector("_updateOrientationPreferencesAnimated:")) : 0;
+  if (turnMethod) {
+    g_updateTurns = (void (*)(id, SEL, BOOL))implementation(turnMethod);
+    setImplementation(turnMethod, (IMP)turnsChanged);
+  }
+  dispatch_after_f(dispatch_time(0, 700 * 1000000L), _dispatch_main_q, 0, sayTurns);
   int token = 0;
   notify_register_dispatch(kAsk, &token, dispatch_get_global_queue(0, 0), ^(int t) {
     (void)t;

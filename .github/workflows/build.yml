@@ -54,10 +54,12 @@ jobs:
             app/src/main/java/dev/ipabox/app/ApplePng.java \
             app/src/main/java/dev/ipabox/app/OtaManifest.java \
             app/src/main/java/dev/ipabox/app/UpdateVersion.java \
+            app/src/main/java/dev/ipabox/app/IpaPayload.java \
             tests/TestBinaryPlist.java \
             tests/TestApplePng.java \
             tests/TestOtaInstaller.java \
-            tests/TestUpdateVersion.java
+            tests/TestUpdateVersion.java \
+            tests/TestIpaPayloadEncryption.java
           python3 - <<'PY'
           import plistlib, pathlib
           data = {
@@ -75,6 +77,7 @@ jobs:
           java -cp build/ci/classes TestApplePng
           java -cp build/ci/classes TestOtaInstaller
           java -cp build/ci/classes TestUpdateVersion
+          java -cp build/ci/classes TestIpaPayloadEncryption
           python3 tests/test_dev_bridge_cli.py
           python3 tests/test_codesign_macho.py
 
@@ -88,18 +91,25 @@ jobs:
           import json, os, subprocess
 
           repo = os.environ.get("GITHUB_REPOSITORY", "wkbin/IpaBox")
-          for endpoint in (f"repos/{repo}/releases/tags/beta", f"repos/{repo}/releases/latest"):
+          candidates = []
+          for endpoint in (f"repos/{repo}/releases/latest", f"repos/{repo}/releases/tags/beta"):
               p = subprocess.run(["gh", "api", endpoint], capture_output=True, text=True)
               if p.returncode != 0:
                   continue
               data = json.loads(p.stdout)
+              stamp = data.get("updated_at") or data.get("published_at") or ""
               for asset in data.get("assets") or []:
                   dl = asset.get("browser_download_url") or ""
                   name = (asset.get("name") or "").lower()
                   if name.endswith(".apk") and dl.startswith("https://"):
-                      print(dl)
-                      raise SystemExit(0)
-          print("https://github.com/wkbin/IpaBox/releases/download/v0.33.0/IpaBox-v0.33.0-release.apk")
+                      a_stamp = asset.get("updated_at") or stamp
+                      candidates.append((a_stamp, dl))
+                      break
+          if candidates:
+              candidates.sort(reverse=True)
+              print(candidates[0][1])
+              raise SystemExit(0)
+          print("https://github.com/wkbin/IpaBox/releases/download/v0.36.0/IpaBox-v0.36.0-release.apk")
           PY
           )
           echo "Downloading runtime base APK from: $url"

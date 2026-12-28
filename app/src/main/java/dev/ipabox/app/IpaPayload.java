@@ -6,12 +6,18 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.RandomAccessFile;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilder;
@@ -24,7 +30,7 @@ import org.xml.sax.InputSource;
 /**
  * The app an unpacked IPA holds, checked before iOS is asked to install it.
  */
-final class IpaPayload {
+public final class IpaPayload {
     static final String ONE_APP = "The IPA file does not have one app in it.";
     static final String BAD_INFO = "Its Info.plist cannot be read (it is not a property list).";
     static final String NO_NAMES = "Its Info.plist has no bundle identifier or executable.";
@@ -68,6 +74,91 @@ final class IpaPayload {
             return NO_NAMES;
         if (!isRegularFileNoFollow(new File(app, exe).toPath())) return NO_EXECUTABLE;
         return null;
+    }
+
+    private static final int FAT_MAGIC = 0xcafebabe;
+    private static final int MACHO_MAGIC_64 = 0xfeedfacf;
+    private static final int CPU_ARM64 = 0x0100000c;
+    private static final int LC_ENCRYPTION_INFO_64 = 0x2c;
+    private static final int MAX_COMMANDS = 16 << 20;
+
+    /**
+     * Returns any App Store–encrypted {@code .appex} extension bundles under {@code PlugIns/} or
+     * {@code Extensions/} inside {@code staging/Payload/*.app} so the installer can strip them
+     * instead of failing the whole app installation.
+     */
+    public static List<File> encryptedExtensions(File staging) {
+        List<File> found = new ArrayList<>();
+        if (staging == null) return found;
+        File[] apps = new File(staging, "Payload").listFiles((dir, name) -> name.endsWith(".app"));
+        if (apps == null) return found;
+        for (File app : apps) {
+            for (String folder : new String[] {"PlugIns", "Extensions"}) {
+                File[] bundles = new File(app, folder).listFiles((dir, name) -> name.endsWith(".appex"));
+                if (bundles == null) continue;
+                Arrays.sort(bundles);
+                for (File bundle : bundles) {
+                    File binary = extensionExecutable(bundle);
+                    if (binary != null && isEncryptedMachO(binary)) found.add(bundle);
+                }
+            }
+        }
+        return found;
+    }
+
+    private static File extensionExecutable(File bundle) {
+        byte[] raw = readBounded(new File(bundle, "Info.plist").toPath(), MAX_INFO);
+        if (raw == null || raw.length == 0) return null;
+        Map<String, String> info = read(raw);
+        String exe = info == null ? null : info.get("CFBundleExecutable");
+        if (exe == null || exe.isEmpty() || exe.equals(".") || exe.equals("..")
+                || exe.indexOf('/') >= 0 || exe.indexOf('\0') >= 0) {
+            return null;
+        }
+        return new File(bundle, exe);
+    }
+
+    public static boolean isEncryptedMachO(File binary) {
+        if (binary == null || !isRegularFileNoFollow(binary.toPath())) return false;
+        try (RandomAccessFile f = new RandomAccessFile(binary, "r")) {
+            if (f.length() < 32) return false;
+            if (f.readInt() != FAT_MAGIC) return isEncryptedSliceAt(f, 0);
+            int slices = f.readInt();
+            for (int i = 0; i < slices && 8 + (i + 1) * 20L <= f.length(); i++) {
+                f.seek(8 + i * 20L);
+                int cpu = f.readInt();
+                f.readInt();
+                long offset = f.readInt() & 0xffffffffL;
+                if (cpu == CPU_ARM64 && isEncryptedSliceAt(f, offset)) return true;
+            }
+            return false;
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isEncryptedSliceAt(RandomAccessFile f, long offset) throws IOException {
+        if (offset < 0 || offset + 32 > f.length()) return false;
+        f.seek(offset);
+        byte[] head = new byte[32];
+        f.readFully(head);
+        ByteBuffer b = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN);
+        if (b.getInt(0) != MACHO_MAGIC_64 || b.getInt(4) != CPU_ARM64) return false;
+        int commands = b.getInt(16), size = b.getInt(20);
+        if (size < 0 || size > MAX_COMMANDS || size > f.length() - offset - head.length) return false;
+        byte[] data = new byte[size];
+        f.readFully(data);
+        b = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
+        int at = 0;
+        for (int i = 0; i < commands && at <= size - 8; i++) {
+            int length = b.getInt(at + 4);
+            if (length < 8 || length > size - at) return false;
+            if (b.getInt(at) == LC_ENCRYPTION_INFO_64 && length >= 20 && b.getInt(at + 16) != 0) {
+                return true;
+            }
+            at += length;
+        }
+        return false;
     }
 
     private static boolean isRegularFileNoFollow(Path path) {

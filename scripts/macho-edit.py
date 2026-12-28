@@ -102,7 +102,15 @@ def main(argv: list[str]) -> int:
         macho_path, extra_path, out_path = Path(argv[1]), Path(argv[2]), Path(argv[3])
         merged = extract_xml_entitlements(macho_path.read_bytes())
         extra = plistlib.loads(extra_path.read_bytes())
-        merged.update(extra)
+        for k, v in extra.items():
+            cur = merged.get(k)
+            if cur is True:
+                # Never narrow an existing blanket boolean entitlement with a list/subset.
+                continue
+            if isinstance(cur, list) and isinstance(v, list):
+                merged[k] = list(dict.fromkeys(cur + v))
+            else:
+                merged[k] = v
         out_path.write_bytes(plistlib.dumps(merged, fmt=plistlib.FMT_XML, sort_keys=True))
         return 0
     print(__doc__, file=sys.stderr)

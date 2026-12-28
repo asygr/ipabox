@@ -43,6 +43,9 @@ object InstallProgressStore {
     val installs: List<ActiveInstall>
         get() = _installs.value
 
+    @JvmStatic
+    fun hasActiveInstalls(): Boolean = synchronized(lock) { tasks.isNotEmpty() }
+
     private fun publishLocked() {
         val snapshot = tasks.values.toList()
         mainHandler.post {

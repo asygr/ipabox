@@ -57,7 +57,7 @@ final class SileoDownload {
     private SileoDownload() { }
 
     static File dir(File home) {
-        return new File(home, "sileo-download");
+        return new File(home, "package-download");
     }
 
     /** Are both files there, whole and checked? */
@@ -108,7 +108,7 @@ final class SileoDownload {
     }
 
     static List<Item> items(File fwprep) throws IOException {
-        Process p = new ProcessBuilder(Pin.wrap(fwprep.getPath(), "sileo", "list")).start();
+        Process p = new ProcessBuilder(Pin.wrap(fwprep.getPath(), "bootstrap", "list")).start();
         try (InputStream in = p.getInputStream()) {
             java.io.ByteArrayOutputStream all = new java.io.ByteArrayOutputStream();
             byte[] buf = new byte[4096];
@@ -119,9 +119,9 @@ final class SileoDownload {
             } catch (InterruptedException e) {
                 p.destroyForcibly();
                 Thread.currentThread().interrupt();
-                throw new InterruptedIOException("interrupted waiting for fwprep sileo list");
+                throw new InterruptedIOException("interrupted waiting for fwprep bootstrap list");
             }
-            if (status != 0) throw new IOException("fwprep sileo list failed (exit " + status + ")");
+            if (status != 0) throw new IOException("fwprep bootstrap list failed (exit " + status + ")");
             return parse(new String(all.toByteArray(), StandardCharsets.UTF_8));
         } finally {
             p.destroy();
@@ -234,7 +234,7 @@ final class SileoDownload {
     static SileoBootstrap.Archive archive(File fwprep, File dir) {
         if (!ready(dir)) return null;
         return () -> {
-            Process p = new ProcessBuilder(Pin.wrap(fwprep.getPath(), "sileo", "tar", dir.getPath()))
+            Process p = new ProcessBuilder(Pin.wrap(fwprep.getPath(), "bootstrap", "tar", dir.getPath()))
                     .redirectError(new File(dir, "fwprep.log")).start();
             return new FilterInputStream(p.getInputStream()) {
                 @Override public void close() throws IOException {
@@ -248,7 +248,7 @@ final class SileoDownload {
                         try {
                             int status = p.waitFor();
                             if (closeErr == null && status != 0) {
-                                closeErr = new IOException("fwprep sileo tar failed (" + dir + "/fwprep.log)");
+                                closeErr = new IOException("fwprep bootstrap tar failed (" + dir + "/fwprep.log)");
                             }
                         } catch (InterruptedException e) {
                             p.destroyForcibly();

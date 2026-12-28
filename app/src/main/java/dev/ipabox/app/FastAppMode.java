@@ -33,7 +33,10 @@ final class FastAppMode {
         if (!ContainerSettings.isLiteModeEnabled(c)) return false;
         if (!ContainerDevice.current(c).isPhone()) return false;
         if (CarPlay.enabled(c) || ContainerSettings.isCarPlayEnabled(c)) return false;
-        if (ContainerSettings.isSileoEnabled(c) && ContainerSettings.isTweaksEnabled(c)) return false;
+        if (ContainerSettings.isTweaksEnabled(c)) {
+            java.io.File root = new java.io.File(Kernel.home(c), "root");
+            if (DaemonClient.readLocalBootstrap(root) != null || SileoBootstrap.isInstalled(root)) return false;
+        }
         return true;
     }
 

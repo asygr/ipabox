@@ -57,7 +57,9 @@ final class LazyStore {
             String source = new String(Files.readAllBytes(sourceFile.toPath()), StandardCharsets.UTF_8).trim();
             if (source.isEmpty()) return;
             sock.delete();
-            syncWebProfile(c, new File(files, "web.profile"));
+            syncProfileAsset(c, files, "web.profile");
+            syncProfileAsset(c, files, "keyboard.profile");
+            syncProfileAsset(c, files, "symbols.profile");
             new File(files, "store.progress").delete();
             java.util.List<String> cmd = new java.util.ArrayList<>(
                     Arrays.asList(fwprep.getPath(), "store", "-root", root.getPath(), "-source", source));
@@ -89,8 +91,9 @@ final class LazyStore {
         }
     }
 
-    private static void syncWebProfile(Context c, File target) {
-        try (InputStream in = c.getAssets().open("ios/web.profile")) {
+    private static void syncProfileAsset(Context c, File filesDir, String name) {
+        File target = new File(filesDir, name);
+        try (InputStream in = c.getAssets().open("ios/" + name)) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buf = new byte[65536];
             for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
@@ -101,11 +104,16 @@ final class LazyStore {
             }
             Files.write(target.toPath(), raw);
         } catch (IOException e) {
-            Log.w(TAG, "cannot stage ios/web.profile", e);
+            Log.w(TAG, "cannot stage ios/" + name, e);
         }
     }
 
-    /** Triggers background WebKit framework prefetch on unmetered Wi-Fi when an app links WebKit. */
+    /**
+     * Triggers background prefetch on unmetered Wi-Fi once an app opens:
+     * 1. {@code keyboard.profile} (number keypad & SFSymbols glyphs, ~2.7 MB)
+     * 2. {@code symbols.profile} (stack-trace symbol tables in dyldlinkedit, ~10 MB)
+     * 3. {@code web.profile} (WebKit frameworks, only when the app links WebKit)
+     */
     static void prefetchWebIfNeeded(Context c, String bundleId) {
         if (bundleId == null || bundleId.isEmpty() || !isStreamedRoot(c)) return;
         ConnectivityManager cm = c.getSystemService(ConnectivityManager.class);
@@ -115,14 +123,25 @@ final class LazyStore {
         new Thread(() -> {
             AppRegistry.AppInfo app = AppRegistry.findApp(c, bundleId);
             if (app == null || app.bundleDir == null) return;
-            File appDir = app.bundleDir;
-            if (!linksWebKit(appDir)) return;
-            try (HostSocket s = HostSocket.connect(sock)) {
-                OutputStream os = s.getOutputStream();
-                os.write("soon web\n".getBytes(StandardCharsets.US_ASCII));
-                os.flush();
-            } catch (IOException ignored) { }
-        }, "lazy-web-prefetch").start();
+            askSoon(sock, "keyboard");
+            askSoon(sock, "symbols");
+            if (linksWebKit(app.bundleDir)) {
+                askSoon(sock, "web");
+            }
+        }, "lazy-ahead-prefetch").start();
+    }
+
+    private static void askSoon(File sock, String profile) {
+        try (HostSocket s = HostSocket.connect(sock)) {
+            OutputStream os = s.getOutputStream();
+            os.write(("soon " + profile + "\n").getBytes(StandardCharsets.US_ASCII));
+            os.flush();
+            byte[] reply = new byte[32];
+            int n = s.getInputStream().read(reply);
+            if (n < 2 || reply[0] != 'o') {
+                Log.w(TAG, "lazy store rejected soon " + profile);
+            }
+        } catch (IOException ignored) { }
     }
 
     private static boolean linksWebKit(File appDir) {

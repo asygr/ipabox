@@ -9,6 +9,7 @@ import android.content.pm.PackageManager;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.location.LocationRequest;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -38,12 +39,17 @@ final class LocationLink {
     private static final long MOCK_INTERVAL_MS = 1000;
     private static final String ASKED = "location-asked";
 
+    static final int DEMAND_OFF = 0;
+    static final int DEMAND_BALANCED = 1;
+    static final int DEMAND_HIGH = 2;
+
     private static Context activeApp;
     private static LocationListener listener;
     private static boolean carPlayNavActive;
+    private static boolean highAccuracyActive;
     private static long lastPreciseFixNs;
     private static boolean foregroundActive;
-    private static boolean demanded;
+    private static int demandLevel;
     private static Object demandOwner;
     private static Handler mockHandler;
     private static Runnable mockTicker;
@@ -94,21 +100,22 @@ final class LocationLink {
         if (c != null && activeApp == null) activeApp = c.getApplicationContext();
         if (demandOwner == owner) return;
         demandOwner = owner;
-        if (demanded) {
-            demanded = false;
+        if (demandLevel != DEMAND_OFF) {
+            demandLevel = DEMAND_OFF;
             reconcileLocked(true);
         }
     }
 
     /**
-     * Called when the guest reports whether any app is actively requesting location.
+     * Called when the guest reports its location demand tier (0 off, 1 balanced, 2 high).
      * Ignores both positive and negative updates from retired PanelLink readers.
      */
-    static synchronized void setDemanded(Context c, Object owner, boolean want) {
+    static synchronized void setDemand(Context c, Object owner, int level) {
         if (c != null && activeApp == null) activeApp = c.getApplicationContext();
         if (owner != demandOwner) return;
-        if (demanded == want) return;
-        demanded = want;
+        int clamped = level <= 0 ? DEMAND_OFF : (level >= DEMAND_HIGH ? DEMAND_HIGH : DEMAND_BALANCED);
+        if (demandLevel == clamped) return;
+        demandLevel = clamped;
         reconcileLocked(true);
     }
 
@@ -123,16 +130,17 @@ final class LocationLink {
         stopMockTicker();
         boolean carPlayNav = carPlayNavigationActive(app);
         boolean wantReal = foregroundActive && !MockLocationStore.isEnabled(app)
-                && (demanded || carPlayNav) && granted(app);
+                && (demandLevel != DEMAND_OFF || carPlayNav) && granted(app);
         if (!wantReal) {
             stopReal(app);
             return;
         }
+        boolean wantHigh = carPlayNav || demandLevel >= DEMAND_HIGH;
         if (listener == null) {
-            startReal(app, carPlayNav, resetFilter);
-        } else if (carPlayNav != carPlayNavActive) {
+            startReal(app, carPlayNav, wantHigh, resetFilter);
+        } else if (carPlayNav != carPlayNavActive || wantHigh != highAccuracyActive) {
             removeUpdatesLocked(app, false);
-            startReal(app, carPlayNav, false);
+            startReal(app, carPlayNav, wantHigh, false);
         }
     }
 
@@ -142,10 +150,11 @@ final class LocationLink {
         if (lm != null) lm.removeUpdates(listener);
         listener = null;
         carPlayNavActive = false;
+        highAccuracyActive = false;
         if (resetFilter) lastPreciseFixNs = 0;
     }
 
-    private static void startReal(Context app, boolean carPlayNav, boolean resetFilter) {
+    private static void startReal(Context app, boolean carPlayNav, boolean highAccuracy, boolean resetFilter) {
         if (listener != null || !granted(app)) return;
         LocationManager lm = app.getSystemService(LocationManager.class);
         if (lm == null) return;
@@ -201,7 +210,19 @@ final class LocationLink {
             for (String p : providers) {
                 if (available == null || !available.contains(p)) continue;
                 try {
-                    lm.requestLocationUpdates(p, intervalMs, minDistM, l, Looper.getMainLooper());
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        int quality = (highAccuracy && fine)
+                                ? LocationRequest.QUALITY_HIGH_ACCURACY
+                                : LocationRequest.QUALITY_BALANCED_POWER_ACCURACY;
+                        LocationRequest req = new LocationRequest.Builder(intervalMs)
+                                .setMinUpdateIntervalMillis(intervalMs)
+                                .setMinUpdateDistanceMeters(minDistM)
+                                .setQuality(quality)
+                                .build();
+                        lm.requestLocationUpdates(p, req, app.getMainExecutor(), l);
+                    } else {
+                        lm.requestLocationUpdates(p, intervalMs, minDistM, l, Looper.getMainLooper());
+                    }
                     any = true;
                     if (LocationManager.FUSED_PROVIDER.equals(p)) fusedOk = true;
                     if (resetFilter) {
@@ -219,6 +240,7 @@ final class LocationLink {
             activeApp = app;
             listener = l;
             carPlayNavActive = carPlayNav;
+            highAccuracyActive = highAccuracy;
         }
     }
 

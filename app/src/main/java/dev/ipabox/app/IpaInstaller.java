@@ -57,6 +57,26 @@ final class IpaInstaller {
     static final String ACTION = "dev.ipabox.app.INSTALL";
     private static final ExecutorService worker = Executors.newSingleThreadExecutor();
 
+    static <T> T between(Kernel.OfflineTask<T> task) throws IOException, InterruptedException {
+        java.util.concurrent.Future<T> future = worker.submit(task::run);
+        try {
+            return future.get();
+        } catch (java.util.concurrent.ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof IOException) throw (IOException) cause;
+            if (cause instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+                throw (InterruptedException) cause;
+            }
+            if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+            if (cause instanceof Error) throw (Error) cause;
+            throw new IOException(cause != null ? cause.getMessage() : "Offline maintenance failed", cause);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw e;
+        }
+    }
+
     static final class InstallResult {
         final boolean ok;
         final String error;
@@ -175,6 +195,7 @@ final class IpaInstaller {
                 InstallProgressStore.fail(effectiveId);
                 return new InstallResult(false, incomplete, null, null);
             }
+            stripEncryptedExtensions(c, part);
             String[] meta = readBundleMetadata(payloadDir);
             Bitmap icon = loadBundleIcon(payloadDir);
             String resolvedName = meta[1] != null ? meta[1] : InstallProgressStore.cleanDisplayName(name);
@@ -581,6 +602,22 @@ final class IpaInstaller {
     private static void toast(Context c, String text) {
         Log.w(TAG, text);
         new Handler(Looper.getMainLooper()).post(() -> Toast.makeText(c, text, Toast.LENGTH_LONG).show());
+    }
+
+    private static void stripEncryptedExtensions(Context c, File staging) {
+        List<File> encrypted = IpaPayload.encryptedExtensions(staging);
+        if (encrypted.isEmpty()) return;
+        StringBuilder names = new StringBuilder();
+        for (File ext : encrypted) {
+            deleteAll(ext);
+            String extName = ext.getName().replaceFirst("\\.appex$", "");
+            Log.i(TAG, "Stripped App Store-encrypted extension: " + extName);
+            if (names.length() > 0) names.append(", ");
+            names.append(extName);
+        }
+        if (names.length() > 0) {
+            toast(c, c.getString(R.string.ipa_stripped_encrypted_ext, names.toString()));
+        }
     }
 
     private static void deleteAll(File f) {

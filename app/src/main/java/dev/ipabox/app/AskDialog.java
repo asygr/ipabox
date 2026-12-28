@@ -26,12 +26,18 @@ final class AskDialog {
     private static final long POLL_MS = 300L;
 
     private final Activity activity;
+    private final Runnable onLeave;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final AlertDialog[] dialogs = new AlertDialog[SLOTS];
     private final long[] shownStamp = new long[SLOTS];
 
     AskDialog(Activity activity) {
+        this(activity, activity::finish);
+    }
+
+    AskDialog(Activity activity, Runnable onLeave) {
         this.activity = activity;
+        this.onLeave = onLeave;
     }
 
     private static File dir(Context c) {
@@ -100,8 +106,7 @@ final class AskDialog {
         final int slot = i;
         AlertDialog.Builder b = new AlertDialog.Builder(activity)
                 .setTitle(alert.get("AlertHeader"))
-                .setMessage(alert.get("AlertMessage"))
-                .setCancelable(false);
+                .setMessage(alert.get("AlertMessage"));
         String yes = alert.get("DefaultButtonTitle");
         String no = alert.get("AlternateButtonTitle");
         String other = alert.get("OtherButtonTitle");
@@ -112,8 +117,23 @@ final class AskDialog {
         if (no != null) b.setNegativeButton(no, (dlg, w) -> answer(d, slot, 1));
         if (other != null && yes != null) b.setNeutralButton(other, (dlg, w) -> answer(d, slot, 2));
         else if (other != null) b.setPositiveButton(other, (dlg, w) -> answer(d, slot, 2));
+        final int singleButton = (yes != null && no == null && other == null) ? 0
+                : (no != null && yes == null && other == null) ? 1
+                : (other != null && yes == null && no == null) ? 2 : -1;
+        b.setOnCancelListener(dlg -> {
+            if (singleButton >= 0) {
+                answer(d, slot, singleButton);
+                return;
+            }
+            dialogs[slot] = null;
+            shownStamp[slot] = 0L;
+            if (onLeave != null) onLeave.run();
+        });
         try {
-            dialogs[i] = b.show();
+            AlertDialog dialog = b.create();
+            dialog.setCanceledOnTouchOutside(false);
+            dialog.show();
+            dialogs[i] = dialog;
         } catch (RuntimeException e) {
             Log.w(TAG, "cannot show guest alert dialog", e);
         }
