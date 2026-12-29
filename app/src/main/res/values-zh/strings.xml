@@ -561,8 +561,8 @@
     <string name="app_prefs_saved">已更新 %1$s 的独立设置</string>
     <string name="settings_summary_lite_on">极速精简</string>
     <string name="settings_mic">麦克风</string>
-    <string name="settings_mic_disabled">已关闭 · 下次启动 iOS 时不会显示麦克风。</string>
-    <string name="settings_mic_enabled">已开启 · 下次启动 iOS 后，仅在容器窗口获得焦点时可用。</string>
+    <string name="settings_mic_disabled">已关闭 · 对 iOS 隐藏。相机录像收音在下次重启后生效。</string>
+    <string name="settings_mic_enabled">已开启 · 仅在容器窗口获得焦点时可用。相机录像收音在下次重启后生效。</string>
     <string name="settings_mic_denied">请在 Android 设置中允许 IpaBox 使用麦克风，然后返回这里打开麦克风开关。</string>
     <string name="settings_mic_revoked">已开启，缺少录音权限。点按关闭。</string>
     <string name="settings_summary_mic_on">麦克风开</string>
@@ -747,6 +747,8 @@
     <string name="settings_grid_columns_option">%1$d 列</string>
     <string name="settings_hide_app_labels_title">无字模式</string>
     <string name="settings_hide_app_labels_detail">主页仅显示应用图标，隐藏图标下方的应用名称</string>
+    <string name="settings_liquid_glass_tab_title">悬浮液态玻璃底栏</string>
+    <string name="settings_liquid_glass_tab_detail">开启后底栏切换为 iOS 26 悬浮液态玻璃胶囊；关闭时使用经典 iOS 18 通栏底栏</string>
     <string name="app_action_hide_short">隐藏</string>
     <string name="app_hidden_done">已隐藏「%1$s」，可在右上角或外观设置中恢复</string>
     <string name="manage_hidden_title">管理隐藏应用</string>

@@ -561,8 +561,8 @@
     <string name="app_prefs_saved">Updated settings for %1$s</string>
     <string name="settings_summary_lite_on">Fast Lite</string>
     <string name="settings_mic">Microphone</string>
-    <string name="settings_mic_disabled">Off · The microphone will be hidden the next time iOS starts.</string>
-    <string name="settings_mic_enabled">On · Available from the next iOS startup while the container has focus.</string>
+    <string name="settings_mic_disabled">Off · Hidden from iOS. Camera audio updates on next restart.</string>
+    <string name="settings_mic_enabled">On · Available while the container has focus. Camera audio updates on next restart.</string>
     <string name="settings_mic_denied">Allow microphone access for IpaBox in Android settings, then return here and turn on the microphone.</string>
     <string name="settings_mic_revoked">On, permission missing. Tap to turn off.</string>
     <string name="settings_summary_mic_on">Mic on</string>
@@ -747,6 +747,8 @@
     <string name="settings_grid_columns_option">%1$d cols</string>
     <string name="settings_hide_app_labels_title">Icon-only mode</string>
     <string name="settings_hide_app_labels_detail">Show app icons only on the home screen without labels</string>
+    <string name="settings_liquid_glass_tab_title">Floating Liquid Glass tab bar</string>
+    <string name="settings_liquid_glass_tab_detail">Use an iOS 26 floating Liquid Glass capsule bar instead of the classic iOS 18 docked tab bar</string>
     <string name="app_action_hide_short">Hide</string>
     <string name="app_hidden_done">Hidden %1$s. Restore it from the top bar or Appearance settings.</string>
     <string name="manage_hidden_title">Hidden Apps</string>

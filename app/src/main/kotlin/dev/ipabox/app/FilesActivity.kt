@@ -18,6 +18,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,26 +36,26 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.CreateNewFolder
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.FileUpload
-import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.PhotoLibrary
-import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.SaveAlt
-import androidx.compose.material.icons.outlined.SelectAll
-import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -89,6 +91,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -97,7 +101,18 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.ipabox.app.ui.theme.AppleActivityIndicator
+import dev.ipabox.app.ui.theme.AppleAlertAction
+import dev.ipabox.app.ui.theme.AppleAlertDialog
+import dev.ipabox.app.ui.theme.AppleGroupCard
+import dev.ipabox.app.ui.theme.AppleHairlineDivider
+import dev.ipabox.app.ui.theme.AppleIconBadge
+import dev.ipabox.app.ui.theme.AppleNavigationBar
+import dev.ipabox.app.ui.theme.AppleSectionHeader
+import dev.ipabox.app.ui.theme.AppleTextField
+import dev.ipabox.app.ui.theme.AppleTintedButton
 import dev.ipabox.app.ui.theme.IpaBoxTheme
+import dev.ipabox.app.ui.theme.IpaBoxThemeTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -526,65 +541,33 @@ private fun FilesScreen(
         currentDir?.let { dir -> relativePathLabel(sp, dir) }
     }
 
-    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+    val apple = IpaBoxThemeTokens.apple
 
     Scaffold(
-        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        containerColor = apple.groupedBackground,
         topBar = {
-            TopAppBar(
-                scrollBehavior = scrollBehavior,
-                navigationIcon = {
-                    if (selectionMode) {
-                        IconButton(onClick = { selectedPaths = emptySet() }) {
+            AppleNavigationBar(
+                title = if (selectionMode) {
+                    stringResource(R.string.files_selected_count, selectedEntries.size)
+                } else {
+                    topTitle
+                },
+                subtitle = if (!selectionMode) topSubtitle else null,
+                scrolled = true,
+                showTitleWhenExpanded = true,
+                backLabel = null,
+                onBack = if (!selectionMode) { { navigateUp() } } else null,
+                leading = if (selectionMode) {
+                    {
+                        IconButton(onClick = { selectedPaths = emptySet() }, modifier = Modifier.size(44.dp)) {
                             Icon(
-                                imageVector = Icons.Outlined.Close,
+                                imageVector = Icons.Rounded.Close,
                                 contentDescription = stringResource(R.string.cancel),
+                                tint = apple.accentText,
                             )
                         }
-                    } else {
-                        IconButton(onClick = { navigateUp() }) {
-                            Surface(
-                                shape = androidx.compose.foundation.shape.CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier.size(38.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                                        contentDescription = stringResource(R.string.back),
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            }
-                        }
                     }
-                },
-                title = {
-                    if (selectionMode) {
-                        Text(
-                            text = stringResource(R.string.files_selected_count, selectedEntries.size),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    } else {
-                        Column {
-                            Text(
-                                text = topTitle,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (topSubtitle != null) {
-                                Text(
-                                    text = topSubtitle,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                },
+                } else null,
                 actions = {
                     if (selectionMode) {
                         IconButton(
@@ -596,12 +579,14 @@ private fun FilesScreen(
                                 }
                             },
                             enabled = !busy,
+                            modifier = Modifier.size(44.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.SelectAll,
+                                imageVector = Icons.Rounded.SelectAll,
                                 contentDescription = stringResource(
                                     if (allSelected) R.string.files_deselect_all else R.string.files_select_all,
                                 ),
+                                tint = apple.accentText,
                             )
                         }
                         val selectedMedia = selectedEntries.filter {
@@ -640,10 +625,12 @@ private fun FilesScreen(
                                     }
                                 },
                                 enabled = !busy,
+                                modifier = Modifier.size(44.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Outlined.PhotoLibrary,
+                                    imageVector = Icons.Rounded.PhotoLibrary,
                                     contentDescription = stringResource(R.string.files_import_to_photos_action),
+                                    tint = apple.accentText,
                                 )
                             }
                         }
@@ -685,48 +672,51 @@ private fun FilesScreen(
                                     }
                                 },
                                 enabled = !busy,
+                                modifier = Modifier.size(44.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Outlined.Download,
+                                    imageVector = Icons.Rounded.Download,
                                     contentDescription = stringResource(R.string.files_export_downloads),
+                                    tint = apple.accentText,
                                 )
                             }
                         }
                         IconButton(
                             onClick = { showBatchDeleteConfirm = true },
                             enabled = !busy,
+                            modifier = Modifier.size(44.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.DeleteOutline,
+                                imageVector = Icons.Rounded.DeleteOutline,
                                 contentDescription = stringResource(R.string.files_delete),
-                                tint = MaterialTheme.colorScheme.error,
+                                tint = apple.redText,
                             )
                         }
                     } else if (currentSpace != null && currentDir != null) {
                         IconButton(
                             onClick = { showNewFolderDialog = true },
                             enabled = !busy,
+                            modifier = Modifier.size(44.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.CreateNewFolder,
+                                imageVector = Icons.Rounded.CreateNewFolder,
                                 contentDescription = stringResource(R.string.files_new_folder),
+                                tint = apple.accentText,
                             )
                         }
                         IconButton(
                             onClick = { pickImportFiles() },
                             enabled = !busy,
+                            modifier = Modifier.size(44.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.FileUpload,
+                                imageVector = Icons.Rounded.FileUpload,
                                 contentDescription = stringResource(R.string.files_import),
+                                tint = apple.accentText,
                             )
                         }
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                ),
             )
         },
     ) { innerPadding ->
@@ -757,7 +747,7 @@ private fun FilesScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.FolderOpen,
+                                imageVector = Icons.Rounded.FolderOpen,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(40.dp),
@@ -777,7 +767,7 @@ private fun FilesScreen(
                                 onFinish()
                             }) {
                                 Icon(
-                                    imageVector = Icons.Outlined.PlayArrow,
+                                    imageVector = Icons.Rounded.PlayArrow,
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp),
                                 )
@@ -790,7 +780,7 @@ private fun FilesScreen(
             } else if (currentSpace == null) {
                 if (spacesLoading) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
+                        AppleActivityIndicator(size = 24.dp, color = apple.accent)
                     }
                 } else {
                     val sharedSpaces = spaces.filter { !it.space.isApp }
@@ -821,88 +811,83 @@ private fun FilesScreen(
                         }
 
                         item(key = "import_ios_photos") {
-                            Card(
-                                onClick = {
-                                    photoImportLauncher.launch(arrayOf("image/*", "video/*"))
-                                },
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                ),
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
+                            AppleGroupCard {
                                 Row(
-                                    modifier = Modifier.padding(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 56.dp)
+                                        .clickable {
+                                            photoImportLauncher.launch(arrayOf("image/*", "video/*"))
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.PhotoLibrary,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(28.dp),
+                                    AppleIconBadge(
+                                        icon = Icons.Rounded.PhotoLibrary,
+                                        backgroundColor = apple.green,
+                                        size = 32.dp,
+                                        iconSize = 18.dp,
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = stringResource(R.string.files_import_photos_title),
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = apple.label,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
                                             text = stringResource(R.string.files_import_photos_detail),
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = apple.secondaryLabel,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                     Icon(
-                                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = apple.tertiaryLabel,
+                                        modifier = Modifier.size(20.dp),
                                     )
                                 }
                             }
                         }
 
                         item(key = "android_shared_folder") {
-                            Card(
-                                onClick = {
-                                    if (hasSharedFolder) {
-                                        showFolderOptionsDialog = true
-                                    } else {
-                                        try {
-                                            folderPickerLauncher.launch(null)
-                                        } catch (_: ActivityNotFoundException) {
-                                            Toast.makeText(context, R.string.folder_no_picker, Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-                                },
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                ),
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
+                            AppleGroupCard {
                                 Row(
-                                    modifier = Modifier.padding(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 56.dp)
+                                        .clickable {
+                                            if (hasSharedFolder) {
+                                                showFolderOptionsDialog = true
+                                            } else {
+                                                try {
+                                                    folderPickerLauncher.launch(null)
+                                                } catch (_: ActivityNotFoundException) {
+                                                    Toast.makeText(context, R.string.folder_no_picker, Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Folder,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(28.dp),
+                                    AppleIconBadge(
+                                        icon = Icons.Rounded.Folder,
+                                        backgroundColor = apple.indigo,
+                                        size = 32.dp,
+                                        iconSize = 18.dp,
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = stringResource(R.string.folder_title),
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = apple.label,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
@@ -912,15 +897,16 @@ private fun FilesScreen(
                                                 stringResource(R.string.folder_detail)
                                             },
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = apple.secondaryLabel,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                     Icon(
-                                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = apple.tertiaryLabel,
+                                        modifier = Modifier.size(20.dp),
                                     )
                                 }
                             }
@@ -971,7 +957,7 @@ private fun FilesScreen(
                                     verticalAlignment = Alignment.Top,
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.Info,
+                                        imageVector = Icons.Rounded.Info,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(20.dp),
@@ -991,7 +977,7 @@ private fun FilesScreen(
                 val dir = currentDir!!
                 if (entriesLoading) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
+                        AppleActivityIndicator(size = 24.dp, color = apple.accent)
                     }
                 } else if (entries.isEmpty()) {
                     Box(
@@ -1005,7 +991,7 @@ private fun FilesScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.FolderOpen,
+                                imageVector = Icons.Rounded.FolderOpen,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(44.dp),
@@ -1015,12 +1001,13 @@ private fun FilesScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            FilledTonalButton(
+                            AppleTintedButton(
                                 onClick = { pickImportFiles() },
                                 enabled = !busy,
+                                pill = true,
                             ) {
                                 Icon(
-                                    imageVector = Icons.Outlined.FileUpload,
+                                    imageVector = Icons.Rounded.FileUpload,
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp),
                                 )
@@ -1064,205 +1051,164 @@ private fun FilesScreen(
 
     selectedEntry?.let { entry ->
         val space = currentSpace ?: return@let
-        AlertDialog(
-            onDismissRequest = { selectedEntry = null },
-            title = {
-                Text(
-                    text = entry.name,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+        val entryActions = buildList {
+            if (!entry.directory) {
+                add(
+                    AppleAlertAction(
+                        label = stringResource(R.string.files_export_downloads),
+                        bold = true,
+                        onClick = {
+                            selectedEntry = null
+                            busy = true
+                            scope.launch {
+                                val result = withContext(Dispatchers.IO) {
+                                    try {
+                                        Result.success(ContainerFiles.exportToDownloads(appContext, entry.file))
+                                    } catch (u: UnsupportedOperationException) {
+                                        Result.failure<String>(u)
+                                    } catch (e: Exception) {
+                                        Result.failure<String>(e)
+                                    }
+                                }
+                                busy = false
+                                result.onSuccess { dest ->
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(R.string.files_exported_to, dest),
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                }.onFailure { err ->
+                                    if (err is UnsupportedOperationException) {
+                                        pendingExportFile = currentDocId(space, entry.file)
+                                        saveAsLauncher.launch(entry.name)
+                                    } else {
+                                        Toast.makeText(
+                                            context,
+                                            context.getString(
+                                                R.string.files_export_failed,
+                                                err.message ?: "error",
+                                            ),
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                    }
+                                }
+                            }
+                        },
+                    ),
                 )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!entry.directory) {
-                        Text(
-                            text = "${Setup.bytes(entry.size)} · ${formatTimestamp(entry.lastModified)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Button(
+                add(
+                    AppleAlertAction(
+                        label = stringResource(R.string.files_save_as),
+                        onClick = {
+                            selectedEntry = null
+                            pendingExportFile = currentDocId(space, entry.file)
+                            saveAsLauncher.launch(entry.name)
+                        },
+                    ),
+                )
+                add(
+                    AppleAlertAction(
+                        label = stringResource(R.string.files_share),
+                        onClick = {
+                            selectedEntry = null
+                            try {
+                                ContainerFiles.shareFile(context, entry.file)
+                            } catch (e: Exception) {
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.files_action_failed, e.message ?: "error"),
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            }
+                        },
+                    ),
+                )
+                if (ContainerFiles.isImportablePhotoMedia(entry.name, entry.mimeType)) {
+                    add(
+                        AppleAlertAction(
+                            label = stringResource(R.string.files_import_to_photos_action),
                             onClick = {
                                 selectedEntry = null
                                 busy = true
                                 scope.launch {
                                     val result = withContext(Dispatchers.IO) {
                                         try {
-                                            Result.success(ContainerFiles.exportToDownloads(appContext, entry.file))
-                                        } catch (u: UnsupportedOperationException) {
-                                            Result.failure<String>(u)
+                                            ContainerFiles.stagePhotoFromFile(appContext, entry.file)
+                                            Result.success(triggerPhotoImportFromInbox(1))
                                         } catch (e: Exception) {
-                                            Result.failure<String>(e)
+                                            Result.failure<String?>(e)
                                         }
                                     }
                                     busy = false
-                                    result.onSuccess { dest ->
+                                    refreshTick++
+                                    result.onSuccess { daemonResult ->
+                                        showPhotoImportFeedback(1, daemonResult)
+                                    }.onFailure { err ->
                                         Toast.makeText(
                                             context,
-                                            context.getString(R.string.files_exported_to, dest),
+                                            context.getString(
+                                                R.string.files_photos_import_failed,
+                                                err.message ?: "error",
+                                            ),
                                             Toast.LENGTH_LONG,
                                         ).show()
-                                    }.onFailure { err ->
-                                        if (err is UnsupportedOperationException) {
-                                            pendingExportFile = currentDocId(space, entry.file)
-                                            saveAsLauncher.launch(entry.name)
-                                        } else {
-                                            Toast.makeText(
-                                                context,
-                                                context.getString(
-                                                    R.string.files_export_failed,
-                                                    err.message ?: "error",
-                                                ),
-                                                Toast.LENGTH_LONG,
-                                            ).show()
-                                        }
                                     }
                                 }
                             },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Download,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.files_export_downloads))
-                        }
-                        FilledTonalButton(
-                            onClick = {
-                                selectedEntry = null
-                                pendingExportFile = currentDocId(space, entry.file)
-                                saveAsLauncher.launch(entry.name)
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.SaveAlt,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.files_save_as))
-                        }
-                        FilledTonalButton(
-                            onClick = {
-                                selectedEntry = null
-                                try {
-                                    ContainerFiles.shareFile(context, entry.file)
-                                } catch (e: Exception) {
-                                    Toast.makeText(
-                                        context,
-                                        context.getString(R.string.files_action_failed, e.message ?: "error"),
-                                        Toast.LENGTH_LONG,
-                                    ).show()
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Share,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(stringResource(R.string.files_share))
-                        }
-                        if (ContainerFiles.isImportablePhotoMedia(entry.name, entry.mimeType)) {
-                            FilledTonalButton(
-                                onClick = {
-                                    selectedEntry = null
-                                    busy = true
-                                    scope.launch {
-                                        val result = withContext(Dispatchers.IO) {
-                                            try {
-                                                ContainerFiles.stagePhotoFromFile(appContext, entry.file)
-                                                Result.success(triggerPhotoImportFromInbox(1))
-                                            } catch (e: Exception) {
-                                                Result.failure<String?>(e)
-                                            }
-                                        }
-                                        busy = false
-                                        refreshTick++
-                                        result.onSuccess { daemonResult ->
-                                            showPhotoImportFeedback(1, daemonResult)
-                                        }.onFailure { err ->
-                                            Toast.makeText(
-                                                context,
-                                                context.getString(
-                                                    R.string.files_photos_import_failed,
-                                                    err.message ?: "error",
-                                                ),
-                                                Toast.LENGTH_LONG,
-                                            ).show()
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.PhotoLibrary,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(stringResource(R.string.files_import_to_photos_action))
-                            }
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            selectedEntry = null
-                            renameTarget = entry
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Edit,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(stringResource(R.string.files_rename))
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            selectedEntry = null
-                            deleteTarget = entry
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.DeleteOutline,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(R.string.files_delete),
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
+                        ),
+                    )
                 }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { selectedEntry = null }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
+            }
+            add(
+                AppleAlertAction(
+                    label = stringResource(R.string.files_rename),
+                    onClick = {
+                        selectedEntry = null
+                        renameTarget = entry
+                    },
+                ),
+            )
+            add(
+                AppleAlertAction(
+                    label = stringResource(R.string.files_delete),
+                    destructive = true,
+                    onClick = {
+                        selectedEntry = null
+                        deleteTarget = entry
+                    },
+                ),
+            )
+            add(
+                AppleAlertAction(
+                    label = stringResource(R.string.cancel),
+                    onClick = { selectedEntry = null },
+                ),
+            )
+        }
+        AppleAlertDialog(
+            onDismissRequest = { selectedEntry = null },
+            title = entry.name,
+            message = if (!entry.directory) "${Setup.bytes(entry.size)} · ${formatTimestamp(entry.lastModified)}" else null,
+            wide = true,
+            actions = entryActions,
         )
     }
 
     if (showBatchDeleteConfirm && selectedEntries.isNotEmpty()) {
         val targets = selectedEntries
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { showBatchDeleteConfirm = false },
-            title = { Text(stringResource(R.string.files_delete)) },
-            text = { Text(stringResource(R.string.files_batch_delete_confirm, targets.size)) },
-            confirmButton = {
-                TextButton(
+            title = stringResource(R.string.files_delete),
+            message = stringResource(R.string.files_batch_delete_confirm, targets.size),
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(R.string.cancel),
+                    onClick = { showBatchDeleteConfirm = false },
+                ),
+                AppleAlertAction(
+                    label = stringResource(R.string.files_delete),
+                    bold = true,
+                    destructive = true,
                     onClick = {
                         val space = currentSpace
                         val dir = currentDir
@@ -1313,37 +1259,32 @@ private fun FilesScreen(
                             }
                         }
                     },
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error,
-                    ),
-                ) {
-                    Text(stringResource(R.string.files_delete))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showBatchDeleteConfirm = false }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
+                ),
+            ),
         )
     }
 
     if (showNewFolderDialog) {
         var folderName by remember { mutableStateOf("") }
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { showNewFolderDialog = false },
-            title = { Text(stringResource(R.string.files_new_folder)) },
-            text = {
-                OutlinedTextField(
+            title = stringResource(R.string.files_new_folder),
+            content = {
+                AppleTextField(
                     value = folderName,
                     onValueChange = { folderName = it },
-                    singleLine = true,
-                    label = { Text(stringResource(R.string.files_folder_name_hint)) },
-                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = stringResource(R.string.files_folder_name_hint),
                 )
             },
-            confirmButton = {
-                TextButton(
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(R.string.cancel),
+                    onClick = { showNewFolderDialog = false },
+                ),
+                AppleAlertAction(
+                    label = stringResource(R.string.confirm),
+                    bold = true,
+                    enabled = folderName.isNotBlank(),
                     onClick = {
                         val space = currentSpace
                         val dir = currentDir
@@ -1376,35 +1317,32 @@ private fun FilesScreen(
                             }
                         }
                     },
-                    enabled = folderName.isNotBlank(),
-                ) {
-                    Text(stringResource(R.string.confirm))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showNewFolderDialog = false }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
+                ),
+            ),
         )
     }
 
     renameTarget?.let { entry ->
         var nextName by remember(entry.file.absolutePath) { mutableStateOf(entry.name) }
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { renameTarget = null },
-            title = { Text(stringResource(R.string.files_rename)) },
-            text = {
-                OutlinedTextField(
+            title = stringResource(R.string.files_rename),
+            content = {
+                AppleTextField(
                     value = nextName,
                     onValueChange = { nextName = it },
-                    singleLine = true,
-                    label = { Text(stringResource(R.string.files_rename_hint)) },
-                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = stringResource(R.string.files_rename_hint),
                 )
             },
-            confirmButton = {
-                TextButton(
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(R.string.cancel),
+                    onClick = { renameTarget = null },
+                ),
+                AppleAlertAction(
+                    label = stringResource(R.string.confirm),
+                    bold = true,
+                    enabled = nextName.isNotBlank() && nextName != entry.name,
                     onClick = {
                         val space = currentSpace
                         val dir = currentDir
@@ -1436,26 +1374,25 @@ private fun FilesScreen(
                             }
                         }
                     },
-                    enabled = nextName.isNotBlank() && nextName != entry.name,
-                ) {
-                    Text(stringResource(R.string.confirm))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { renameTarget = null }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
+                ),
+            ),
         )
     }
 
     deleteTarget?.let { entry ->
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { deleteTarget = null },
-            title = { Text(stringResource(R.string.files_delete)) },
-            text = { Text(stringResource(R.string.files_delete_confirm, entry.name)) },
-            confirmButton = {
-                TextButton(
+            title = stringResource(R.string.files_delete),
+            message = stringResource(R.string.files_delete_confirm, entry.name),
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(R.string.cancel),
+                    onClick = { deleteTarget = null },
+                ),
+                AppleAlertAction(
+                    label = stringResource(R.string.confirm),
+                    bold = true,
+                    destructive = true,
                     onClick = {
                         val space = currentSpace
                         val dir = currentDir
@@ -1487,63 +1424,50 @@ private fun FilesScreen(
                             }
                         }
                     },
-                ) {
-                    Text(
-                        text = stringResource(R.string.confirm),
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
+                ),
+            ),
         )
     }
 
     if (showFolderOptionsDialog) {
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { showFolderOptionsDialog = false },
-            title = { Text(stringResource(R.string.folder_title)) },
-            text = { Text(stringResource(R.string.folder_detail)) },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(
-                        onClick = {
-                            showFolderOptionsDialog = false
-                            scope.launch(Dispatchers.IO) {
-                                AndroidFolder.setTreeUri(appContext, null)
-                                withContext(Dispatchers.Main) {
-                                    hasSharedFolder = false
-                                    sharedFolderLabel = null
-                                    Toast.makeText(context, R.string.folder_stopped, Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        },
-                        colors = ButtonDefaults.textButtonColors(
-                            contentColor = MaterialTheme.colorScheme.error,
-                        ),
-                    ) {
-                        Text(stringResource(R.string.folder_stop))
-                    }
-                    TextButton(onClick = {
+            title = stringResource(R.string.folder_title),
+            message = stringResource(R.string.folder_detail),
+            wide = true,
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(android.R.string.ok),
+                    bold = true,
+                    onClick = {
                         showFolderOptionsDialog = false
                         try {
                             folderPickerLauncher.launch(null)
                         } catch (_: ActivityNotFoundException) {
                             Toast.makeText(context, R.string.folder_no_picker, Toast.LENGTH_SHORT).show()
                         }
-                    }) {
-                        Text(stringResource(android.R.string.ok))
-                    }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showFolderOptionsDialog = false }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
+                    },
+                ),
+                AppleAlertAction(
+                    label = stringResource(R.string.folder_stop),
+                    destructive = true,
+                    onClick = {
+                        showFolderOptionsDialog = false
+                        scope.launch(Dispatchers.IO) {
+                            AndroidFolder.setTreeUri(appContext, null)
+                            withContext(Dispatchers.Main) {
+                                hasSharedFolder = false
+                                sharedFolderLabel = null
+                                Toast.makeText(context, R.string.folder_stopped, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                ),
+                AppleAlertAction(
+                    label = stringResource(android.R.string.cancel),
+                    onClick = { showFolderOptionsDialog = false },
+                ),
+            ),
         )
     }
 }
@@ -1553,50 +1477,49 @@ private fun SpaceRowCard(
     item: SpaceItemMeta,
     onClick: () -> Unit,
 ) {
-    Card(
-        onClick = onClick,
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        ),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
+    val apple = IpaBoxThemeTokens.apple
+    AppleGroupCard {
         Row(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 56.dp)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(
-                imageVector = Icons.Outlined.FolderOpen,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(28.dp),
+            AppleIconBadge(
+                icon = Icons.Rounded.FolderOpen,
+                backgroundColor = apple.accent,
+                size = 32.dp,
+                iconSize = 18.dp,
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = item.space.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = apple.label,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = item.space.subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = apple.secondaryLabel,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             Text(
                 text = item.itemCount.toString(),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                color = apple.secondaryLabel,
             )
             Icon(
-                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = apple.tertiaryLabel,
+                modifier = Modifier.size(20.dp),
             )
         }
     }
@@ -1612,35 +1535,38 @@ private fun EntryRow(
     onLongClick: () -> Unit,
     onMore: () -> Unit,
 ) {
+    val apple = IpaBoxThemeTokens.apple
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = 56.dp)
             .background(
                 if (selected) {
-                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+                    apple.accent.copy(alpha = if (apple.isDark) 0.18f else 0.10f)
                 } else {
-                    MaterialTheme.colorScheme.surface
+                    apple.cellBackground
                 },
             )
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick,
             )
-            .padding(start = 16.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
+            .padding(start = 16.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Icon(
-            imageVector = if (entry.directory) Icons.Outlined.Folder else Icons.Outlined.Description,
+            imageVector = if (entry.directory) Icons.Rounded.Folder else Icons.Rounded.Description,
             contentDescription = null,
-            tint = if (entry.directory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = if (entry.directory) apple.accent else apple.secondaryLabel,
             modifier = Modifier.size(26.dp),
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = entry.name,
                 style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
+                color = apple.label,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             val meta = if (entry.directory) {
@@ -1651,22 +1577,41 @@ private fun EntryRow(
             Text(
                 text = meta,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = apple.secondaryLabel,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
         if (selectionMode) {
-            Checkbox(
-                checked = selected,
-                onCheckedChange = { onClick() },
-            )
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .padding(end = 10.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) apple.accent else Color.Transparent)
+                    .border(
+                        width = 1.5.dp,
+                        color = if (selected) apple.accent else apple.tertiaryLabel,
+                        shape = CircleShape,
+                    )
+                    .clickable(onClick = onClick),
+            ) {
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
         } else {
-            IconButton(onClick = onMore) {
+            IconButton(onClick = onMore, modifier = Modifier.size(44.dp)) {
                 Icon(
-                    imageVector = Icons.Outlined.MoreVert,
+                    imageVector = Icons.Rounded.MoreVert,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = apple.secondaryLabel,
                 )
             }
         }

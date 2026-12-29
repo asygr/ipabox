@@ -62,8 +62,8 @@ final class MicLink {
         this.app = context.getApplicationContext();
     }
 
-    // Only cold boot can expose a new input device; reconnect checks existing pipes without creating new ones.
-    static void prepare(Context c, File home) {
+    // Create or remove the host FIFOs for both cold boot and live hot-plug/hot-unplug.
+    static synchronized void prepare(Context c, File home) {
         if (!desired(c)) {
             removePipes(home);
             return;
@@ -82,7 +82,11 @@ final class MicLink {
         if (!prepared(home)) removePipes(home);
     }
 
-    private static void removePipes(File home) {
+    private static synchronized void removePipesIfDisabled(Context c) {
+        if (!desired(c)) removePipes(Kernel.home(c));
+    }
+
+    private static synchronized void removePipes(File home) {
         for (String name : new String[]{PCM, DEMAND}) {
             String path = new File(home, name).getPath();
             try {
@@ -108,11 +112,14 @@ final class MicLink {
         }
     }
 
-    static boolean available(Context c) {
+    static synchronized boolean available(Context c) {
         File home = Kernel.home(c);
         if (!desired(c)) {
             removePipes(home);
             return false;
+        }
+        if (!prepared(home)) {
+            prepare(c, home);
         }
         return prepared(home);
     }
@@ -342,6 +349,7 @@ final class MicLink {
             close(demand);
             if (echo != null) echo.release();
             if (recorder != null) recorder.release();
+            removePipesIfDisabled(app);
         }
     }
 }

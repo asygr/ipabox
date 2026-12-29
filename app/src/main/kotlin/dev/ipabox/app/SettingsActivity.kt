@@ -26,12 +26,17 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,13 +44,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -53,21 +62,20 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.BugReport
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Extension
-import androidx.compose.material.icons.outlined.Groups
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.LocationOn
-import androidx.compose.material.icons.outlined.Memory
-import androidx.compose.material.icons.outlined.Palette
-import androidx.compose.material.icons.outlined.RestartAlt
-import androidx.compose.material.icons.outlined.ShoppingBag
-import androidx.compose.material.icons.outlined.Speed
-import androidx.compose.material.icons.outlined.Storage
-import androidx.compose.material.icons.outlined.SystemUpdate
-import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.ShoppingBag
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -120,10 +128,29 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.ipabox.app.ui.theme.AppThemeState
+import dev.ipabox.app.ui.theme.AppleActivityIndicator
+import dev.ipabox.app.ui.theme.AppleAlertAction
+import dev.ipabox.app.ui.theme.AppleAlertDialog
+import dev.ipabox.app.ui.theme.AppleCheckmarkRow
+import dev.ipabox.app.ui.theme.AppleGroupCard
+import dev.ipabox.app.ui.theme.AppleHairlineDivider
+import dev.ipabox.app.ui.theme.AppleIconBadge
+import dev.ipabox.app.ui.theme.AppleLargeTitleHeader
+import dev.ipabox.app.ui.theme.AppleNavigationBar
+import dev.ipabox.app.ui.theme.AppleRestartBanner
+import dev.ipabox.app.ui.theme.AppleScrollTopBarOverlay
+import dev.ipabox.app.ui.theme.AppleSectionHeader
+import dev.ipabox.app.ui.theme.AppleSegmentedControl
+import dev.ipabox.app.ui.theme.AppleSwitch
+import dev.ipabox.app.ui.theme.AppleTextField
+import dev.ipabox.app.ui.theme.AppleTintedButton
+import dev.ipabox.app.ui.theme.AppleTitleValueLayout
 import dev.ipabox.app.ui.theme.ExpressiveGroupItem
 import dev.ipabox.app.ui.theme.ExpressiveListGroup
 import dev.ipabox.app.ui.theme.IpaBoxTheme
 import dev.ipabox.app.ui.theme.IpaBoxThemeTokens
+import dev.ipabox.app.ui.theme.appleTabBarBannerOffset
+import dev.ipabox.app.ui.theme.appleTabBarBottomPadding
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -259,6 +286,23 @@ private fun pageDepth(page: SettingsActivity.Page): Int {
         SettingsActivity.Page.TEXT -> 3
         else -> 1
     }
+}
+
+@Composable
+private fun settingsPageTitle(page: SettingsActivity.Page, textAsset: String?): String = when (page) {
+    SettingsActivity.Page.MAIN -> stringResource(R.string.settings_title)
+    SettingsActivity.Page.APPEARANCE -> stringResource(R.string.settings_cat_appearance)
+    SettingsActivity.Page.CONTAINER -> stringResource(R.string.settings_cat_container)
+    SettingsActivity.Page.GRAPHICS -> stringResource(R.string.settings_cat_graphics)
+    SettingsActivity.Page.STORAGE -> stringResource(R.string.settings_cat_storage)
+    SettingsActivity.Page.DEVELOPER -> stringResource(R.string.settings_cat_developer)
+    SettingsActivity.Page.DIAGNOSTICS -> stringResource(R.string.settings_cat_diagnostics)
+    SettingsActivity.Page.UPDATES -> stringResource(R.string.settings_cat_updates)
+    SettingsActivity.Page.ABOUT -> stringResource(R.string.settings_cat_about)
+    SettingsActivity.Page.LICENSES -> stringResource(R.string.settings_licenses)
+    SettingsActivity.Page.TEXT -> stringResource(
+        if (textAsset == "LICENSE") R.string.licenses_gpl else R.string.licenses_notices,
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -462,7 +506,11 @@ internal fun SettingsScreen(
                 devRunning = DevBridgeService.isRunning()
                 devEndpoint = DevBridgeService.bindSummary(context)
                 devError = DevBridgeService.lastError()
-                micEnabled = MicLink.enabled(context)
+                val currentMic = MicLink.enabled(context)
+                if (micEnabled != currentMic) {
+                    MicLink.prepare(context, Kernel.home(context))
+                }
+                micEnabled = currentMic
                 cameraMode = VirtualCameraConfig.getMode(appContext)
                 virtualImageName = VirtualCameraConfig.getImageName(appContext)
                 virtualVideoName = VirtualCameraConfig.getVideoName(appContext)
@@ -594,154 +642,112 @@ internal fun SettingsScreen(
         }
     }
 
-    val title = when (page) {
-        SettingsActivity.Page.MAIN -> stringResource(R.string.settings_title)
-        SettingsActivity.Page.APPEARANCE -> stringResource(R.string.settings_cat_appearance)
-        SettingsActivity.Page.CONTAINER -> stringResource(R.string.settings_cat_container)
-        SettingsActivity.Page.GRAPHICS -> stringResource(R.string.settings_cat_graphics)
-        SettingsActivity.Page.STORAGE -> stringResource(R.string.settings_cat_storage)
-        SettingsActivity.Page.DEVELOPER -> stringResource(R.string.settings_cat_developer)
-        SettingsActivity.Page.DIAGNOSTICS -> stringResource(R.string.settings_cat_diagnostics)
-        SettingsActivity.Page.UPDATES -> stringResource(R.string.settings_cat_updates)
-        SettingsActivity.Page.ABOUT -> stringResource(R.string.settings_cat_about)
-        SettingsActivity.Page.LICENSES -> stringResource(R.string.settings_licenses)
-        SettingsActivity.Page.TEXT -> stringResource(
-            if (textAsset == "LICENSE") R.string.licenses_gpl else R.string.licenses_notices,
-        )
-    }
+    val apple = IpaBoxThemeTokens.apple
+    val liquidGlassTabBar = AppThemeState.isLiquidGlassTabBar(context)
+    val tabBarBottomPad = appleTabBarBottomPadding(liquidGlassTabBar)
+    val bannerBottomOffset = appleTabBarBannerOffset(liquidGlassTabBar)
+    val mainScroll = rememberScrollState()
+    val isEmbeddedMain = embedded && page == SettingsActivity.Page.MAIN
+    val initialDepthOffset = remember { pageDepth(page) }
+    val iosPushCurve = remember { CubicBezierEasing(0.28f, 0.85f, 0.32f, 1.0f) }
+    val bannerBottomPad by animateDpAsState(
+        targetValue = if (isEmbeddedMain) bannerBottomOffset else 0.dp,
+        animationSpec = tween(240),
+        label = "settingsRestartBannerPad",
+    )
 
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-
-    Scaffold(
-        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
-        contentWindowInsets = if (embedded && page == SettingsActivity.Page.MAIN) {
-            WindowInsets(0, 0, 0, 0)
-        } else {
-            ScaffoldDefaults.contentWindowInsets
-        },
-        topBar = {
-            LargeTopAppBar(
-                scrollBehavior = scrollBehavior,
-                title = {
-                    Text(
-                        text = title,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                navigationIcon = {
-                    if (!embedded || page != SettingsActivity.Page.MAIN) {
-                        IconButton(onClick = handleBack) {
-                            Surface(
-                                shape = androidx.compose.foundation.shape.CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier.size(38.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                                        contentDescription = stringResource(R.string.back),
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                ),
-            )
-        },
-        bottomBar = {
-            AnimatedVisibility(visible = pendingRestart || restartingContainer) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    tonalElevation = 6.dp,
-                    shadowElevation = 8.dp,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .let {
-                                if (!embedded || page != SettingsActivity.Page.MAIN) {
-                                    it.navigationBarsPadding()
-                                } else {
-                                    it
-                                }
-                            }
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.RestartAlt,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(
-                            text = stringResource(
-                                if (restartingContainer) R.string.settings_restarting
-                                else R.string.settings_restart_banner_text,
-                            ),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Button(
-                            onClick = triggerContainerRestart,
-                            enabled = !restartingContainer,
-                        ) {
-                            Text(
-                                text = stringResource(
-                                    if (restartingContainer) R.string.settings_restarting
-                                    else R.string.settings_restart_action,
-                                ),
-                                maxLines = 1,
-                            )
-                        }
-                        if (!restartingContainer) {
-                            IconButton(onClick = { pendingRestart = false }) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = stringResource(android.R.string.cancel),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        },
-    ) { innerPadding ->
-        val mainScroll = rememberScrollState()
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black),
+    ) {
         AnimatedContent(
             targetState = page to textAsset,
             transitionSpec = {
-                val forward = pageDepth(targetState.first) >= pageDepth(initialState.first)
-                val transition = if (forward) {
-                    (slideInHorizontally(animationSpec = tween(200)) { it / 5 } + fadeIn(tween(200)))
-                        .togetherWith(slideOutHorizontally(animationSpec = tween(200)) { -it / 8 } + fadeOut(tween(160)))
-                } else {
-                    (slideInHorizontally(animationSpec = tween(200)) { -it / 5 } + fadeIn(tween(200)))
-                        .togetherWith(slideOutHorizontally(animationSpec = tween(200)) { it / 8 } + fadeOut(tween(160)))
+                val targetDepth = pageDepth(targetState.first)
+                val initialDepth = pageDepth(initialState.first)
+                val zIndex = (targetDepth - initialDepthOffset).toFloat()
+                val contentTransform = when {
+                    targetDepth > initialDepth -> ContentTransform(
+                        targetContentEnter = slideInHorizontally(
+                            animationSpec = tween(300, easing = iosPushCurve),
+                        ) { it },
+                        initialContentExit = slideOutHorizontally(
+                            animationSpec = tween(300, easing = iosPushCurve),
+                        ) { -it / 4 } + fadeOut(
+                            animationSpec = tween(300, easing = LinearEasing),
+                            targetAlpha = 0.90f,
+                        ),
+                        targetContentZIndex = zIndex,
+                    )
+                    targetDepth < initialDepth -> ContentTransform(
+                        targetContentEnter = slideInHorizontally(
+                            animationSpec = tween(280, easing = iosPushCurve),
+                        ) { -it / 4 } + fadeIn(
+                            animationSpec = tween(280, easing = LinearEasing),
+                            initialAlpha = 0.90f,
+                        ),
+                        initialContentExit = slideOutHorizontally(
+                            animationSpec = tween(280, easing = iosPushCurve),
+                        ) { it },
+                        targetContentZIndex = zIndex,
+                    )
+                    else -> ContentTransform(
+                        targetContentEnter = fadeIn(tween(180)),
+                        initialContentExit = fadeOut(tween(150)),
+                        targetContentZIndex = zIndex,
+                    )
                 }
-                transition using null
+                contentTransform using null
             },
             label = "settings_page_transition",
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
+            modifier = Modifier.fillMaxSize(),
         ) { (activePage, activeAsset) ->
+            val activeTitle = settingsPageTitle(activePage, activeAsset)
+            val activeIsEmbeddedMain = embedded && activePage == SettingsActivity.Page.MAIN
             val pageScroll = if (activePage == SettingsActivity.Page.MAIN) mainScroll else rememberScrollState()
-            Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+            val restartExtraBottom = if (pendingRestart || restartingContainer) 68.dp else 0.dp
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(pageScroll)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .background(apple.groupedBackground),
             ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (!activeIsEmbeddedMain) {
+                        AppleNavigationBar(
+                            title = activeTitle,
+                            scrolled = if (activePage == SettingsActivity.Page.MAIN) mainScroll.value > 44 else true,
+                            showTitleWhenExpanded = activePage != SettingsActivity.Page.MAIN,
+                            backLabel = null,
+                            onBack = { if (page == activePage) handleBack() },
+                        )
+                    }
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(pageScroll)
+                            .then(
+                                if (activeIsEmbeddedMain) {
+                                    Modifier.statusBarsPadding()
+                                } else {
+                                    Modifier.navigationBarsPadding()
+                                },
+                            )
+                            .padding(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = if (activePage == SettingsActivity.Page.MAIN) 10.dp else 12.dp,
+                                bottom = (if (activeIsEmbeddedMain) tabBarBottomPad else 28.dp) + restartExtraBottom,
+                            ),
+                    ) {
+                        if (activePage == SettingsActivity.Page.MAIN) {
+                            AppleLargeTitleHeader(
+                                title = activeTitle,
+                                modifier = Modifier.padding(horizontal = 0.dp),
+                            )
+                        }
                 when (activePage) {
                     SettingsActivity.Page.MAIN -> {
                         val themeMode = AppThemeState.current(context)
@@ -750,80 +756,53 @@ internal fun SettingsScreen(
                             ContainerSettings.THEME_DARK -> stringResource(R.string.theme_dark)
                             else -> stringResource(R.string.theme_system)
                         }
-                        val appearanceSummary = buildList {
-                            add(themeLabel)
-                            if (floatingBar) add(stringResource(R.string.settings_summary_bar_on))
-                        }.joinToString(" · ")
-
-                        val containerSummary = buildList {
-                            add("${activeDevice.kind} (${activeDevice.system})")
-                            add(stringResource(if (keepAlive) R.string.settings_summary_keepalive_on else R.string.settings_summary_keepalive_off))
-                            add(stringResource(if (autoPrewarm) R.string.settings_summary_prewarm_on else R.string.settings_summary_prewarm_off))
-                            if (liteMode) add(stringResource(R.string.settings_summary_lite_on))
-                        }.joinToString(" · ")
-
-                        val graphicsSummary = buildList {
-                            add(stringResource(if (gpuEnabled) R.string.settings_summary_gpu_on else R.string.settings_summary_gpu_off))
-                            if (gpuEnabled) {
-                                add(
-                                    stringResource(
-                                        when (refreshMode) {
-                                            ContainerSettings.REFRESH_60 -> R.string.settings_summary_refresh_60
-                                            ContainerSettings.REFRESH_30 -> R.string.settings_summary_refresh_30
-                                            else -> R.string.settings_summary_refresh_auto
-                                        },
-                                    ),
-                                )
-                            }
-                            if (hwVideoDecode) add(stringResource(R.string.settings_summary_hwdec_on))
-                            if (!cameraEnabled) add(stringResource(R.string.settings_summary_camera_off))
-                            if (micEnabled) add(stringResource(R.string.settings_summary_mic_on))
-                        }.joinToString(" · ")
-
-                        val storageSummary = storageStats?.let { st ->
+                        val gpuValue = stringResource(
+                            if (gpuEnabled) R.string.settings_summary_gpu_on else R.string.settings_summary_gpu_off,
+                        )
+                        val storageValue = storageStats?.let { st ->
                             val total = st.runtimeBytes + st.appsBytes + st.dataBytes + st.cacheBytes
-                            stringResource(R.string.settings_summary_storage_total, Setup.bytes(total))
+                            Setup.bytes(total)
                         } ?: stringResource(R.string.settings_storage_calculating)
 
                         SettingsSectionLabel(stringResource(R.string.settings_section_core))
                         ExpressiveListGroup {
-                            ExpressiveGroupItem(index = 0, count = 4) {
+                            ExpressiveGroupItem(index = 0, count = 4, dividerStartIndent = 58.dp) {
                                 SettingsCategoryRow(
-                                    icon = Icons.Outlined.Palette,
-                                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    icon = Icons.Rounded.Palette,
+                                    iconContainerColor = apple.indigo,
+                                    iconTint = Color.White,
                                     title = stringResource(R.string.settings_cat_appearance),
-                                    detail = appearanceSummary,
+                                    trailingValue = themeLabel,
                                     onClick = { onNavigate(SettingsActivity.Page.APPEARANCE, null) },
                                 )
                             }
-                            ExpressiveGroupItem(index = 1, count = 4) {
+                            ExpressiveGroupItem(index = 1, count = 4, dividerStartIndent = 58.dp) {
                                 SettingsCategoryRow(
-                                    icon = Icons.Outlined.Memory,
-                                    iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    icon = Icons.Rounded.Memory,
+                                    iconContainerColor = apple.accent,
+                                    iconTint = Color.White,
                                     title = stringResource(R.string.settings_cat_container),
-                                    detail = containerSummary,
+                                    trailingValue = activeDevice.kind,
                                     onClick = { onNavigate(SettingsActivity.Page.CONTAINER, null) },
                                 )
                             }
-                            ExpressiveGroupItem(index = 2, count = 4) {
+                            ExpressiveGroupItem(index = 2, count = 4, dividerStartIndent = 58.dp) {
                                 SettingsCategoryRow(
-                                    icon = Icons.Outlined.Tune,
-                                    iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                    iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    icon = Icons.Rounded.Tune,
+                                    iconContainerColor = apple.purple,
+                                    iconTint = Color.White,
                                     title = stringResource(R.string.settings_cat_graphics),
-                                    detail = graphicsSummary,
+                                    trailingValue = gpuValue,
                                     onClick = { onNavigate(SettingsActivity.Page.GRAPHICS, null) },
                                 )
                             }
-                            ExpressiveGroupItem(index = 3, count = 4) {
+                            ExpressiveGroupItem(index = 3, count = 4, dividerStartIndent = 58.dp) {
                                 SettingsCategoryRow(
-                                    icon = Icons.Outlined.Storage,
-                                    iconContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    icon = Icons.Rounded.Storage,
+                                    iconContainerColor = apple.gray,
+                                    iconTint = Color.White,
                                     title = stringResource(R.string.settings_cat_storage),
-                                    detail = storageSummary,
+                                    trailingValue = storageValue,
                                     onClick = { onNavigate(SettingsActivity.Page.STORAGE, null) },
                                 )
                             }
@@ -833,46 +812,38 @@ internal fun SettingsScreen(
                             SettingsSectionLabel(stringResource(R.string.settings_section_toolbox))
                             SettingsGroupCard {
                                 SettingsCategoryRow(
-                                    icon = Icons.Outlined.ShoppingBag,
-                                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    icon = Icons.Rounded.ShoppingBag,
+                                    iconContainerColor = apple.accent,
+                                    iconTint = Color.White,
                                     title = stringResource(R.string.repo_store_title),
-                                    detail = stringResource(R.string.settings_summary_repos, repoCount),
+                                    trailingValue = repoCount.toString(),
                                     onClick = {
                                         context.startActivity(Intent(context, RepoStoreActivity::class.java))
                                     },
                                 )
-                                HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
+                                AppleHairlineDivider(startIndent = 58.dp)
                                 SettingsCategoryRow(
-                                    icon = Icons.Outlined.LocationOn,
-                                    iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    icon = Icons.Rounded.LocationOn,
+                                    iconContainerColor = apple.green,
+                                    iconTint = Color.White,
                                     title = stringResource(R.string.mock_loc_title),
-                                    detail = if (mockLocEnabled) {
-                                        stringResource(R.string.settings_summary_mock_loc_on, mockLocLabel)
-                                    } else {
-                                        stringResource(R.string.settings_summary_mock_loc_off)
-                                    },
+                                    trailingValue = if (mockLocEnabled) mockLocLabel else stringResource(R.string.toggle_off),
                                     detailColor = if (mockLocEnabled) {
                                         IpaBoxThemeTokens.status.ok
                                     } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                        apple.secondaryLabel
                                     },
                                     onClick = {
                                         context.startActivity(Intent(context, MockLocationActivity::class.java))
                                     },
                                 )
-                                HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
+                                AppleHairlineDivider(startIndent = 58.dp)
                                 SettingsCategoryRow(
-                                    icon = Icons.Outlined.Extension,
-                                    iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                    iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    icon = Icons.Rounded.Extension,
+                                    iconContainerColor = apple.orange,
+                                    iconTint = Color.White,
                                     title = stringResource(R.string.tweak_mgr_title),
-                                    detail = if (tweakCounts.second > 0) {
-                                        stringResource(R.string.settings_summary_tweaks_mgr, tweakCounts.first, tweakCounts.second)
-                                    } else {
-                                        stringResource(R.string.settings_summary_tweaks_mgr_empty)
-                                    },
+                                    trailingValue = if (tweakCounts.second > 0) "${tweakCounts.first}/${tweakCounts.second}" else "0",
                                     onClick = {
                                         context.startActivity(Intent(context, TweakManagerActivity::class.java))
                                     },
@@ -881,49 +852,46 @@ internal fun SettingsScreen(
                         }
 
                         if (!embedded) {
-                            val devSummary = if (devBridgeEnabled || devRunning) {
-                                stringResource(
-                                    R.string.settings_summary_dev_on,
-                                    if (devRunning) devEndpoint else stringResource(R.string.gpu_checking),
-                                )
+                            val devValue = if (devBridgeEnabled || devRunning) {
+                                if (devRunning) devEndpoint else stringResource(R.string.gpu_checking)
                             } else {
-                                stringResource(R.string.settings_summary_dev_off)
+                                stringResource(R.string.toggle_off)
                             }
                             val devColor = if (devBridgeEnabled || devRunning) {
                                 IpaBoxThemeTokens.status.ok
                             } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
+                                apple.secondaryLabel
                             }
 
-                            val logsDetail = when {
+                            val logsValue = when {
                                 collectingLogs -> stringResource(R.string.logs_collecting)
-                                logError != null -> stringResource(R.string.logs_failed, logError ?: "")
-                                else -> stringResource(R.string.settings_logs_detail)
+                                logError != null -> stringResource(R.string.status_failed)
+                                else -> null
                             }
                             val logsColor = if (logError != null) {
                                 IpaBoxThemeTokens.status.error
                             } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
+                                apple.secondaryLabel
                             }
 
                             SettingsSectionLabel(stringResource(R.string.settings_section_advanced))
                             SettingsGroupCard {
                                 SettingsCategoryRow(
-                                    icon = Icons.Outlined.Terminal,
-                                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    icon = Icons.Rounded.Terminal,
+                                    iconContainerColor = apple.gray,
+                                    iconTint = Color.White,
                                     title = stringResource(R.string.settings_cat_developer),
-                                    detail = devSummary,
+                                    trailingValue = devValue,
                                     detailColor = devColor,
                                     onClick = { onNavigate(SettingsActivity.Page.DEVELOPER, null) },
                                 )
-                                HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
+                                AppleHairlineDivider(startIndent = 58.dp)
                                 SettingsCategoryRow(
-                                    icon = Icons.Outlined.BugReport,
-                                    iconContainerColor = MaterialTheme.colorScheme.errorContainer,
-                                    iconTint = MaterialTheme.colorScheme.onErrorContainer,
+                                    icon = Icons.Rounded.BugReport,
+                                    iconContainerColor = apple.red,
+                                    iconTint = Color.White,
                                     title = stringResource(R.string.settings_logs),
-                                    detail = logsDetail,
+                                    trailingValue = logsValue,
                                     detailColor = logsColor,
                                     onClick = {
                                         if (collectingLogs) return@SettingsCategoryRow
@@ -945,52 +913,46 @@ internal fun SettingsScreen(
                                         }
                                     },
                                 )
-                                HorizontalDivider(modifier = Modifier.padding(start = 68.dp))
+                                AppleHairlineDivider(startIndent = 58.dp)
                                 SettingsCategoryRow(
-                                    icon = Icons.Outlined.Speed,
-                                    iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    icon = Icons.Rounded.Speed,
+                                    iconContainerColor = apple.teal,
+                                    iconTint = Color.White,
                                     title = stringResource(R.string.settings_cat_diagnostics),
-                                    detail = stringResource(R.string.settings_summary_diagnostics),
                                     onClick = { onNavigate(SettingsActivity.Page.DIAGNOSTICS, null) },
                                 )
                             }
                         }
 
-                        val updateSummary = updateDetail ?: stringResource(
-                            if (betaChannel) R.string.settings_summary_update_beta else R.string.settings_summary_update_auto,
-                            version,
-                        )
-
                         SettingsSectionLabel(stringResource(R.string.settings_section_more))
                         ExpressiveListGroup {
-                            ExpressiveGroupItem(index = 0, count = 3) {
+                            ExpressiveGroupItem(index = 0, count = 3, dividerStartIndent = 58.dp) {
                                 SettingsCategoryRow(
-                                    icon = Icons.Outlined.SystemUpdate,
-                                    iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    icon = Icons.Rounded.SystemUpdate,
+                                    iconContainerColor = apple.accent,
+                                    iconTint = Color.White,
                                     title = stringResource(R.string.settings_cat_updates),
-                                    detail = updateSummary,
+                                    trailingValue = updateDetail ?: "v$version",
                                     onClick = { onNavigate(SettingsActivity.Page.UPDATES, null) },
                                 )
                             }
-                            ExpressiveGroupItem(index = 1, count = 3) {
+                            ExpressiveGroupItem(index = 1, count = 3, dividerStartIndent = 58.dp) {
                                 SettingsCategoryRow(
-                                    icon = Icons.Outlined.Groups,
-                                    iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                    iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    icon = Icons.Rounded.Groups,
+                                    iconContainerColor = apple.indigo,
+                                    iconTint = Color.White,
                                     title = stringResource(R.string.settings_qq_group),
-                                    detail = stringResource(R.string.settings_qq_group_detail),
+                                    trailingValue = QQ_GROUP_NUMBER,
                                     onClick = { openQqGroup(context) },
                                 )
                             }
-                            ExpressiveGroupItem(index = 2, count = 3) {
+                            ExpressiveGroupItem(index = 2, count = 3, dividerStartIndent = 58.dp) {
                                 SettingsCategoryRow(
-                                    icon = Icons.Outlined.Info,
-                                    iconContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    icon = Icons.Rounded.Info,
+                                    iconContainerColor = apple.gray,
+                                    iconTint = Color.White,
                                     title = stringResource(R.string.settings_cat_about),
-                                    detail = stringResource(R.string.settings_summary_about, version),
+                                    trailingValue = "v$version",
                                     onClick = { onNavigate(SettingsActivity.Page.ABOUT, null) },
                                 )
                             }
@@ -1021,26 +983,13 @@ internal fun SettingsScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                    themeOptions.forEachIndexed { index, (mode, labelRes) ->
-                                        SegmentedButton(
-                                            selected = themeMode == mode,
-                                            onClick = { AppThemeState.setMode(appContext, mode) },
-                                            shape = SegmentedButtonDefaults.itemShape(
-                                                index = index,
-                                                count = themeOptions.size,
-                                            ),
-                                        ) {
-                                            Text(
-                                                text = stringResource(labelRes),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                }
+                                AppleSegmentedControl(
+                                    options = themeOptions.map { stringResource(it.second) },
+                                    selectedIndex = themeOptions.indexOfFirst { it.first == themeMode }.coerceAtLeast(0),
+                                    onSelect = { idx -> AppThemeState.setMode(appContext, themeOptions[idx].first) },
+                                )
                             }
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             var appLanguage by remember {
                                 mutableIntStateOf(AppLanguage.current(context))
                             }
@@ -1064,31 +1013,19 @@ internal fun SettingsScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                    languageOptions.forEachIndexed { index, (mode, labelRes) ->
-                                        SegmentedButton(
-                                            selected = appLanguage == mode,
-                                            onClick = {
-                                                if (appLanguage != mode) {
-                                                    appLanguage = mode
-                                                    AppLanguage.apply(activity, mode)
-                                                }
-                                            },
-                                            shape = SegmentedButtonDefaults.itemShape(
-                                                index = index,
-                                                count = languageOptions.size,
-                                            ),
-                                        ) {
-                                            Text(
-                                                text = stringResource(labelRes),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
+                                AppleSegmentedControl(
+                                    options = languageOptions.map { stringResource(it.second) },
+                                    selectedIndex = languageOptions.indexOfFirst { it.first == appLanguage }.coerceAtLeast(0),
+                                    onSelect = { idx ->
+                                        val mode = languageOptions[idx].first
+                                        if (appLanguage != mode) {
+                                            appLanguage = mode
+                                            AppLanguage.apply(activity, mode)
                                         }
-                                    }
-                                }
+                                    },
+                                )
                             }
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             var gridColumns by remember {
                                 mutableIntStateOf(ContainerSettings.getLauncherGridColumns(context))
                             }
@@ -1108,33 +1045,30 @@ internal fun SettingsScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                    columnOptions.forEachIndexed { index, cols ->
-                                        SegmentedButton(
-                                            selected = gridColumns == cols,
-                                            onClick = {
-                                                gridColumns = cols
-                                                ContainerSettings.setLauncherGridColumns(appContext, cols)
-                                                onSettingsChanged()
-                                            },
-                                            shape = SegmentedButtonDefaults.itemShape(
-                                                index = index,
-                                                count = columnOptions.size,
-                                            ),
-                                        ) {
-                                            Text(
-                                                text = stringResource(R.string.settings_grid_columns_option, cols),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                }
+                                AppleSegmentedControl(
+                                    options = columnOptions.map { stringResource(R.string.settings_grid_columns_option, it) },
+                                    selectedIndex = columnOptions.indexOf(gridColumns).coerceAtLeast(0),
+                                    onSelect = { idx ->
+                                        val cols = columnOptions[idx]
+                                        gridColumns = cols
+                                        ContainerSettings.setLauncherGridColumns(appContext, cols)
+                                        onSettingsChanged()
+                                    },
+                                )
                             }
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             var hideAppLabels by remember {
                                 mutableStateOf(ContainerSettings.isHideAppLabelsEnabled(context))
                             }
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.settings_liquid_glass_tab_title),
+                                detail = stringResource(R.string.settings_liquid_glass_tab_detail),
+                                checked = liquidGlassTabBar,
+                                onCheckedChange = { on ->
+                                    AppThemeState.setLiquidGlassTabBar(appContext, on)
+                                },
+                            )
+                            AppleHairlineDivider(startIndent = 16.dp)
                             SettingsSwitchRow(
                                 title = stringResource(R.string.settings_hide_app_labels_title),
                                 detail = stringResource(R.string.settings_hide_app_labels_detail),
@@ -1145,7 +1079,7 @@ internal fun SettingsScreen(
                                     onSettingsChanged()
                                 },
                             )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             SettingsClickRow(
                                 title = stringResource(R.string.settings_hidden_apps_title),
                                 detail = if (hiddenApps.isNotEmpty()) {
@@ -1181,7 +1115,7 @@ internal fun SettingsScreen(
                                     onSettingsChanged()
                                 },
                             )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             SettingsSwitchRow(
                                 title = stringResource(R.string.settings_floating_bar),
                                 detail = stringResource(R.string.settings_floating_bar_detail),
@@ -1192,7 +1126,7 @@ internal fun SettingsScreen(
                                 },
                             )
                             if (activeDevice.isPhone()) {
-                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                AppleHairlineDivider(startIndent = 16.dp)
                                 val previewDisplay = remember(displayPoints, displayScale, immersiveDisplay) {
                                     PhoneDisplay.preview(context, displayPoints, displayScale, immersiveDisplay)
                                 }
@@ -1211,7 +1145,7 @@ internal fun SettingsScreen(
                                     detail = "$pointsDetail · ${stringResource(R.string.phone_next_boot)}",
                                     onClick = { showDisplayZoomDialog = true },
                                 )
-                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                AppleHairlineDivider(startIndent = 16.dp)
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1237,32 +1171,20 @@ internal fun SettingsScreen(
                                         3 to R.string.phone_quality_3x,
                                         PhoneDisplay.AUTO to R.string.phone_quality_auto,
                                     )
-                                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                        qualityOptions.forEachIndexed { index, (scaleOpt, labelRes) ->
-                                            SegmentedButton(
-                                                selected = displayScale == scaleOpt,
-                                                onClick = {
-                                                    if (displayScale != scaleOpt) {
-                                                        displayScale = scaleOpt
-                                                        ContainerSettings.setDisplayScale(context, scaleOpt)
-                                                        markRestartNeeded()
-                                                    }
-                                                },
-                                                shape = SegmentedButtonDefaults.itemShape(
-                                                    index = index,
-                                                    count = qualityOptions.size,
-                                                ),
-                                            ) {
-                                                Text(
-                                                    text = stringResource(labelRes),
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
+                                    AppleSegmentedControl(
+                                        options = qualityOptions.map { stringResource(it.second) },
+                                        selectedIndex = qualityOptions.indexOfFirst { it.first == displayScale }.coerceAtLeast(0),
+                                        onSelect = { idx ->
+                                            val scaleOpt = qualityOptions[idx].first
+                                            if (displayScale != scaleOpt) {
+                                                displayScale = scaleOpt
+                                                ContainerSettings.setDisplayScale(context, scaleOpt)
+                                                markRestartNeeded()
                                             }
-                                        }
-                                    }
+                                        },
+                                    )
                                 }
-                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                AppleHairlineDivider(startIndent = 16.dp)
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1283,31 +1205,19 @@ internal fun SettingsScreen(
                                         ContainerSettings.CUTOUT_ISLAND to R.string.settings_cutout_island,
                                         ContainerSettings.CUTOUT_NOTCH to R.string.settings_cutout_notch,
                                     )
-                                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                        cutoutOptions.forEachIndexed { index, (styleOpt, labelRes) ->
-                                            SegmentedButton(
-                                                selected = cutoutStyle == styleOpt,
-                                                onClick = {
-                                                    if (cutoutStyle != styleOpt) {
-                                                        cutoutStyle = styleOpt
-                                                        ContainerSettings.setCutoutStyle(context, styleOpt)
-                                                    }
-                                                },
-                                                shape = SegmentedButtonDefaults.itemShape(
-                                                    index = index,
-                                                    count = cutoutOptions.size,
-                                                ),
-                                            ) {
-                                                Text(
-                                                    text = stringResource(labelRes),
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
+                                    AppleSegmentedControl(
+                                        options = cutoutOptions.map { stringResource(it.second) },
+                                        selectedIndex = cutoutOptions.indexOfFirst { it.first == cutoutStyle }.coerceAtLeast(0),
+                                        onSelect = { idx ->
+                                            val styleOpt = cutoutOptions[idx].first
+                                            if (cutoutStyle != styleOpt) {
+                                                cutoutStyle = styleOpt
+                                                ContainerSettings.setCutoutStyle(context, styleOpt)
                                             }
-                                        }
-                                    }
+                                        },
+                                    )
                                 }
-                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                AppleHairlineDivider(startIndent = 16.dp)
                                 SettingsSwitchRow(
                                     title = stringResource(R.string.phone_immersive),
                                     detail = stringResource(R.string.phone_immersive_detail),
@@ -1319,7 +1229,7 @@ internal fun SettingsScreen(
                                     },
                                 )
                             }
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             SettingsSwitchRow(
                                 title = stringResource(R.string.phone_pixel_perfect),
                                 detail = stringResource(R.string.phone_pixel_perfect_detail),
@@ -1329,7 +1239,7 @@ internal fun SettingsScreen(
                                     ContainerSettings.setPixelPerfectEnabled(context, it)
                                 },
                             )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             SettingsSwitchRow(
                                 title = stringResource(R.string.settings_performance),
                                 detail = stringResource(R.string.settings_performance_detail),
@@ -1357,7 +1267,7 @@ internal fun SettingsScreen(
                                     )
                                     hasPrevNav = true
                                 }
-                                if (hasPrevNav) HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                if (hasPrevNav) AppleHairlineDivider(startIndent = 16.dp)
                                 SettingsSwitchRow(
                                     title = stringResource(R.string.settings_pin_screen),
                                     detail = stringResource(R.string.settings_pin_screen_detail),
@@ -1367,7 +1277,7 @@ internal fun SettingsScreen(
                                         ContainerSettings.setPinScreenEnabled(context, it)
                                     },
                                 )
-                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                AppleHairlineDivider(startIndent = 16.dp)
                                 SettingsSwitchRow(
                                     title = stringResource(R.string.settings_right_edge_home),
                                     detail = stringResource(R.string.settings_right_edge_home_detail),
@@ -1378,7 +1288,7 @@ internal fun SettingsScreen(
                                     },
                                 )
                                 if (Build.VERSION.SDK_INT >= 30) {
-                                    HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                    AppleHairlineDivider(startIndent = 16.dp)
                                     SettingsSwitchRow(
                                         title = stringResource(R.string.settings_nav_bar),
                                         detail = stringResource(R.string.settings_nav_bar_detail),
@@ -1389,7 +1299,7 @@ internal fun SettingsScreen(
                                         },
                                     )
                                     if (!keepNavBar) {
-                                        HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                        AppleHairlineDivider(startIndent = 16.dp)
                                         SettingsSwitchRow(
                                             title = stringResource(R.string.settings_bottom_room),
                                             detail = stringResource(R.string.settings_bottom_room_detail),
@@ -1413,7 +1323,7 @@ internal fun SettingsScreen(
                                 detail = "${activeDevice.name} · ${activeDevice.system} ${activeDevice.version}",
                                 onClick = { showDeviceSwitchDialog = true },
                             )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             SettingsSwitchRow(
                                 title = stringResource(R.string.settings_keep_alive),
                                 detail = stringResource(R.string.settings_keep_alive_detail),
@@ -1435,7 +1345,7 @@ internal fun SettingsScreen(
                                     }
                                 },
                             )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             SettingsSwitchRow(
                                 title = stringResource(R.string.settings_auto_prewarm),
                                 detail = stringResource(R.string.settings_auto_prewarm_detail),
@@ -1445,7 +1355,7 @@ internal fun SettingsScreen(
                                     ContainerSettings.setAutoPrewarmEnabled(context, on)
                                 },
                             )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             SettingsSwitchRow(
                                 title = stringResource(R.string.settings_lite_mode),
                                 detail = stringResource(R.string.settings_lite_mode_detail),
@@ -1456,7 +1366,7 @@ internal fun SettingsScreen(
                                     markRestartNeeded()
                                 },
                             )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             SettingsSwitchRow(
                                 title = stringResource(R.string.settings_back_bridge),
                                 detail = stringResource(R.string.settings_back_bridge_detail),
@@ -1502,7 +1412,7 @@ internal fun SettingsScreen(
                                 detail = stringResource(R.string.settings_restart_container_detail),
                                 onClick = { triggerContainerRestart() },
                             )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             SettingsClickRow(
                                 title = stringResource(R.string.settings_shutdown_container),
                                 detail = stringResource(R.string.settings_shutdown_container_detail),
@@ -1520,7 +1430,7 @@ internal fun SettingsScreen(
                                     showShutdownConfirm = true
                                 },
                             )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             SettingsClickRow(
                                 title = stringResource(R.string.settings_safe_mode_start),
                                 detail = stringResource(R.string.settings_safe_mode_detail),
@@ -1572,7 +1482,7 @@ internal fun SettingsScreen(
                                     }
                                     add(ContainerSettings.GPU_DRIVER_SYSTEM to R.string.settings_gpu_driver_system)
                                 }
-                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                AppleHairlineDivider(startIndent = 16.dp)
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1588,41 +1498,29 @@ internal fun SettingsScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                        driverOptions.forEachIndexed { index, (mode, labelRes) ->
-                                            SegmentedButton(
-                                                selected = gpuDriverMode == mode,
-                                                onClick = {
-                                                    if (gpuDriverMode != mode) {
-                                                        gpuDriverMode = mode
-                                                        ContainerSettings.setGpuDriverMode(context, mode)
-                                                        markRestartNeeded()
-                                                    }
-                                                },
-                                                shape = SegmentedButtonDefaults.itemShape(
-                                                    index = index,
-                                                    count = driverOptions.size,
-                                                ),
-                                            ) {
-                                                Text(
-                                                    text = stringResource(labelRes),
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
+                                    AppleSegmentedControl(
+                                        options = driverOptions.map { stringResource(it.second) },
+                                        selectedIndex = driverOptions.indexOfFirst { it.first == gpuDriverMode }.coerceAtLeast(0),
+                                        onSelect = { idx ->
+                                            val mode = driverOptions[idx].first
+                                            if (gpuDriverMode != mode) {
+                                                gpuDriverMode = mode
+                                                ContainerSettings.setGpuDriverMode(context, mode)
+                                                markRestartNeeded()
                                             }
-                                        }
-                                    }
+                                        },
+                                    )
                                 }
                             }
                             if (GpuHost.carriesTurnip(context)) {
-                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                AppleHairlineDivider(startIndent = 16.dp)
                                 SettingsClickRow(
                                     title = stringResource(R.string.settings_turnip_mode),
                                     detail = stringResource(R.string.settings_turnip_detail, stringResource(turnipModeLabelRes(turnipMode))),
                                     onClick = { showTurnipDialog = true },
                                 )
                             }
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             val refreshOptions = listOf(
                                 ContainerSettings.REFRESH_AUTO to R.string.settings_refresh_auto,
                                 ContainerSettings.REFRESH_60 to R.string.settings_refresh_60,
@@ -1648,44 +1546,32 @@ internal fun SettingsScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                    refreshOptions.forEachIndexed { index, (mode, labelRes) ->
-                                        SegmentedButton(
-                                            selected = refreshMode == mode,
-                                            onClick = {
-                                                if (refreshMode != mode) {
-                                                    refreshMode = mode
-                                                    ContainerSettings.setRefreshMode(context, mode)
-                                                    markRestartNeeded()
-                                                }
-                                            },
-                                            shape = SegmentedButtonDefaults.itemShape(
-                                                index = index,
-                                                count = refreshOptions.size,
-                                            ),
-                                        ) {
-                                            Text(
-                                                text = stringResource(labelRes),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
+                                AppleSegmentedControl(
+                                    options = refreshOptions.map { stringResource(it.second) },
+                                    selectedIndex = refreshOptions.indexOfFirst { it.first == refreshMode }.coerceAtLeast(0),
+                                    onSelect = { idx ->
+                                        val mode = refreshOptions[idx].first
+                                        if (refreshMode != mode) {
+                                            refreshMode = mode
+                                            ContainerSettings.setRefreshMode(context, mode)
+                                            markRestartNeeded()
                                         }
-                                    }
-                                }
+                                    },
+                                )
                             }
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             SettingsClickRow(
                                 title = stringResource(R.string.settings_device_model),
                                 detail = "${ContainerSettings.deviceModelDisplayName(deviceModel)} ($deviceModel) · ${stringResource(R.string.phone_next_boot)}",
                                 onClick = { showDeviceModelDialog = true },
                             )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             SettingsClickRow(
                                 title = stringResource(R.string.settings_serial),
                                 detail = customSerial ?: stringResource(R.string.settings_serial_default, defaultSerial),
                                 onClick = { showSerialDialog = true },
                             )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             SettingsSwitchRow(
                                 title = stringResource(R.string.settings_hw_video_decode),
                                 detail = stringResource(R.string.settings_hw_video_decode_detail),
@@ -1696,7 +1582,7 @@ internal fun SettingsScreen(
                                     markRestartNeeded()
                                 },
                             )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             SettingsSwitchRow(
                                 title = stringResource(R.string.settings_camera),
                                 detail = stringResource(R.string.settings_camera_detail),
@@ -1720,7 +1606,7 @@ internal fun SettingsScreen(
                                     }
                                     else -> stringResource(R.string.settings_camera_mode_gpu)
                                 }
-                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                AppleHairlineDivider(startIndent = 16.dp)
                                 SettingsClickRow(
                                     title = stringResource(R.string.settings_camera_source),
                                     detail = stringResource(R.string.settings_camera_source_detail, modeSummary),
@@ -1730,7 +1616,7 @@ internal fun SettingsScreen(
                                     && cameraMode != VirtualCameraConfig.MODE_VIRTUAL_IMAGE
                                     && cameraMode != VirtualCameraConfig.MODE_VIRTUAL_VIDEO
                                 ) {
-                                    HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                    AppleHairlineDivider(startIndent = 16.dp)
                                     SettingsSwitchRow(
                                         title = stringResource(R.string.camera_wide),
                                         detail = stringResource(R.string.camera_wide_detail),
@@ -1742,7 +1628,7 @@ internal fun SettingsScreen(
                                     )
                                 }
                             }
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             SettingsSwitchRow(
                                 title = stringResource(R.string.settings_bg_audio),
                                 detail = stringResource(
@@ -1761,7 +1647,7 @@ internal fun SettingsScreen(
                                     }
                                 },
                             )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             SettingsSwitchRow(
                                 title = stringResource(R.string.settings_spoof_cellular_wifi),
                                 detail = stringResource(
@@ -1782,7 +1668,7 @@ internal fun SettingsScreen(
                                 && android.os.Build.VERSION.SDK_INT >= 36
                                 && BluetoothLink.supported(context)
                             ) {
-                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                AppleHairlineDivider(startIndent = 16.dp)
                                 SettingsSwitchRow(
                                     title = stringResource(R.string.settings_carplay),
                                     detail = stringResource(R.string.settings_carplay_detail),
@@ -1865,7 +1751,7 @@ internal fun SettingsScreen(
                                     }
                                 },
                             )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             SettingsClickRow(
                                 title = stringResource(R.string.settings_delete_system),
                                 detail = if (deletingSystem) {
@@ -1929,7 +1815,7 @@ internal fun SettingsScreen(
                                     }
                                 },
                             )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             SettingsSwitchRow(
                                 title = stringResource(R.string.settings_dev_lan),
                                 detail = stringResource(R.string.settings_dev_lan_detail),
@@ -2002,11 +1888,15 @@ internal fun SettingsScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.weight(1f),
                                         )
-                                        FilledTonalButton(onClick = {
-                                            context.getSystemService(ClipboardManager::class.java)
-                                                ?.setPrimaryClip(ClipData.newPlainText("ipabox-token", devToken))
-                                            Toast.makeText(context, R.string.settings_dev_token_copied, Toast.LENGTH_SHORT).show()
-                                        }) {
+                                        AppleTintedButton(
+                                            onClick = {
+                                                context.getSystemService(ClipboardManager::class.java)
+                                                    ?.setPrimaryClip(ClipData.newPlainText("ipabox-token", devToken))
+                                                Toast.makeText(context, R.string.settings_dev_token_copied, Toast.LENGTH_SHORT).show()
+                                            },
+                                            pill = true,
+                                            modifier = Modifier.heightIn(min = 38.dp),
+                                        ) {
                                             Text(stringResource(R.string.settings_dev_copy_token))
                                         }
                                     }
@@ -2018,32 +1908,44 @@ internal fun SettingsScreen(
                                         )
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        FilledTonalButton(onClick = {
-                                            context.getSystemService(ClipboardManager::class.java)
-                                                ?.setPrimaryClip(ClipData.newPlainText("ipabox-dev", cmdSnippet))
-                                            Toast.makeText(context, R.string.phantom_copied, Toast.LENGTH_SHORT).show()
-                                        }) {
+                                        AppleTintedButton(
+                                            onClick = {
+                                                context.getSystemService(ClipboardManager::class.java)
+                                                    ?.setPrimaryClip(ClipData.newPlainText("ipabox-dev", cmdSnippet))
+                                                Toast.makeText(context, R.string.phantom_copied, Toast.LENGTH_SHORT).show()
+                                            },
+                                            pill = true,
+                                            modifier = Modifier.heightIn(min = 38.dp),
+                                        ) {
                                             Text(stringResource(R.string.settings_dev_copy))
                                         }
-                                        OutlinedButton(onClick = {
-                                            devToken = ContainerSettings.regenerateDevBridgeToken(context)
-                                            DevBridgeService.restartIfRunning(context)
-                                            Toast.makeText(context, R.string.settings_dev_token_regenerated, Toast.LENGTH_SHORT).show()
-                                        }) {
+                                        AppleTintedButton(
+                                            onClick = {
+                                                devToken = ContainerSettings.regenerateDevBridgeToken(context)
+                                                DevBridgeService.restartIfRunning(context)
+                                                Toast.makeText(context, R.string.settings_dev_token_regenerated, Toast.LENGTH_SHORT).show()
+                                            },
+                                            pill = true,
+                                            modifier = Modifier.heightIn(min = 38.dp),
+                                        ) {
                                             Text(stringResource(R.string.settings_dev_regen_token))
                                         }
-                                        OutlinedButton(onClick = {
-                                            if (devRunning) DevBridgeService.restartIfRunning(context)
-                                            else if (devBridgeEnabled) DevBridgeService.start(context)
-                                            val ip = DevBridgeService.lanIp(context)
-                                            devEndpoint = if (devLanAllowed) {
-                                                "${ip ?: "0.0.0.0"}:$port"
-                                            } else {
-                                                "127.0.0.1:$port"
-                                            }
-                                            devRunning = DevBridgeService.isRunning()
-                                            devError = DevBridgeService.lastError()
-                                        }) {
+                                        AppleTintedButton(
+                                            onClick = {
+                                                if (devRunning) DevBridgeService.restartIfRunning(context)
+                                                else if (devBridgeEnabled) DevBridgeService.start(context)
+                                                val ip = DevBridgeService.lanIp(context)
+                                                devEndpoint = if (devLanAllowed) {
+                                                    "${ip ?: "0.0.0.0"}:$port"
+                                                } else {
+                                                    "127.0.0.1:$port"
+                                                }
+                                                devRunning = DevBridgeService.isRunning()
+                                                devError = DevBridgeService.lastError()
+                                            },
+                                            pill = true,
+                                            modifier = Modifier.heightIn(min = 38.dp),
+                                        ) {
                                             Text(stringResource(R.string.settings_dev_refresh_addr))
                                         }
                                     }
@@ -2063,7 +1965,7 @@ internal fun SettingsScreen(
                                     showBootDiagDialog = true
                                 },
                             )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             SettingsClickRow(
                                 title = stringResource(R.string.exit_title),
                                 detail = stringResource(R.string.exit_detail),
@@ -2072,7 +1974,7 @@ internal fun SettingsScreen(
                                     showExitReportDialog = true
                                 },
                             )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             SettingsSwitchRow(
                                 title = stringResource(R.string.rebuild_icons),
                                 detail = stringResource(R.string.rebuild_icons_detail),
@@ -2083,7 +1985,7 @@ internal fun SettingsScreen(
                                 },
                             )
                             if (Kernel.hasFirmware(appContext)) {
-                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                AppleHairlineDivider(startIndent = 16.dp)
                                 SettingsClickRow(
                                     title = stringResource(R.string.repair_perms),
                                     detail = stringResource(R.string.repair_perms_detail),
@@ -2099,7 +2001,7 @@ internal fun SettingsScreen(
                                     },
                                 )
                             }
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             SettingsClickRow(
                                 title = stringResource(R.string.crashes_title),
                                 detail = stringResource(R.string.crashes_detail),
@@ -2157,7 +2059,7 @@ internal fun SettingsScreen(
                                     updateError = null
                                 },
                             )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             val updDetail = when {
                                 checkingUpdate -> stringResource(R.string.update_checking)
                                 updateError != null -> stringResource(R.string.update_check_failed, updateError ?: "")
@@ -2262,7 +2164,7 @@ internal fun SettingsScreen(
                                 onClick = { onNavigate(SettingsActivity.Page.TEXT, "LICENSE") },
                             )
                             if (hasAsset(context, "NOTICES.txt")) {
-                                HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                                AppleHairlineDivider(startIndent = 16.dp)
                                 SettingsClickRow(
                                     title = stringResource(R.string.licenses_notices),
                                     detail = null,
@@ -2278,13 +2180,13 @@ internal fun SettingsScreen(
                                 detail = "GPL-3.0-or-later",
                                 onClick = { openUrl(context, "https://github.com/tiann/iDroid") },
                             )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             SettingsClickRow(
                                 title = "reims-vgpu",
                                 detail = "GPL-2.0-or-later OR LGPL-3.0-or-later",
                                 onClick = { openUrl(context, "https://github.com/steelbrain/reims-vgpu") },
                             )
-                            HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            AppleHairlineDivider(startIndent = 16.dp)
                             SettingsClickRow(
                                 title = "metal2vulkan",
                                 detail = "GPL-2.0-or-later OR LGPL-3.0-or-later",
@@ -2305,7 +2207,39 @@ internal fun SettingsScreen(
                         }
                     }
                 }
+                    }
+                }
+                if (activeIsEmbeddedMain) {
+                    AppleScrollTopBarOverlay(
+                        title = activeTitle,
+                        scrolled = mainScroll.value > 44,
+                        modifier = Modifier.align(Alignment.TopCenter),
+                    )
+                }
             }
+        }
+        AnimatedVisibility(
+            visible = pendingRestart || restartingContainer,
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            AppleRestartBanner(
+                text = stringResource(
+                    if (restartingContainer) R.string.settings_restarting
+                    else R.string.settings_restart_banner_text,
+                ),
+                actionLabel = stringResource(
+                    if (restartingContainer) R.string.settings_restarting
+                    else R.string.settings_restart_action,
+                ),
+                busy = restartingContainer,
+                onRestart = triggerContainerRestart,
+                onDismiss = { pendingRestart = false },
+                modifier = if (isEmbeddedMain) {
+                    Modifier.padding(bottom = bannerBottomPad)
+                } else {
+                    Modifier.navigationBarsPadding()
+                },
+            )
         }
     }
 
@@ -2328,12 +2262,19 @@ internal fun SettingsScreen(
                 append(stringResource(R.string.settings_delete_system_confirm_running))
             }
         }
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { showDeleteSystemConfirm = false },
-            title = { Text(stringResource(R.string.settings_delete_system_confirm_title, sizeLabel)) },
-            text = { Text(body) },
-            confirmButton = {
-                TextButton(
+            title = stringResource(R.string.settings_delete_system_confirm_title, sizeLabel),
+            message = body,
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(android.R.string.cancel),
+                    onClick = { showDeleteSystemConfirm = false },
+                ),
+                AppleAlertAction(
+                    label = stringResource(R.string.settings_delete_system_action),
+                    bold = true,
+                    destructive = true,
                     onClick = {
                         showDeleteSystemConfirm = false
                         deletingSystem = true
@@ -2359,18 +2300,8 @@ internal fun SettingsScreen(
                             }
                         }
                     },
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error,
-                    ),
-                ) {
-                    Text(stringResource(R.string.settings_delete_system_action))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDeleteSystemConfirm = false }) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-            },
+                ),
+            ),
         )
     }
 
@@ -2433,90 +2364,76 @@ internal fun SettingsScreen(
             ContainerSettings.TURNIP_UBWC,
             ContainerSettings.TURNIP_SYSMEM,
         )
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { showTurnipDialog = false },
-            title = { Text(stringResource(R.string.settings_turnip_mode)) },
-            text = {
+            title = stringResource(R.string.settings_turnip_mode),
+            wide = true,
+            content = {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     turnipModes.forEach { mode ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    if (turnipMode != mode) {
-                                        turnipMode = mode
-                                        ContainerSettings.setTurnipMode(context, mode)
-                                        markRestartNeeded()
-                                    }
-                                    showTurnipDialog = false
+                        AppleCheckmarkRow(
+                            title = stringResource(turnipModeLabelRes(mode)),
+                            selected = turnipMode == mode,
+                            onClick = {
+                                if (turnipMode != mode) {
+                                    turnipMode = mode
+                                    ContainerSettings.setTurnipMode(context, mode)
+                                    markRestartNeeded()
                                 }
-                                .padding(vertical = 8.dp),
-                        ) {
-                            RadioButton(selected = turnipMode == mode, onClick = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = stringResource(turnipModeLabelRes(mode)),
-                                style = MaterialTheme.typography.bodyLarge,
-                            )
-                        }
+                                showTurnipDialog = false
+                            },
+                        )
                     }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { showTurnipDialog = false }) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-            },
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(android.R.string.cancel),
+                    onClick = { showTurnipDialog = false },
+                ),
+            ),
         )
     }
 
     if (showDisplayZoomDialog) {
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { showDisplayZoomDialog = false },
-            title = { Text(stringResource(R.string.phone_zoom)) },
-            text = {
+            title = stringResource(R.string.phone_zoom),
+            wide = true,
+            content = {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     (listOf(PhoneDisplay.IPHONE_14) + PhoneDisplay.WIDTHS.toList()).forEach { pts ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    if (displayPoints != pts) {
-                                        displayPoints = pts
-                                        ContainerSettings.setDisplayPoints(context, pts)
-                                        markRestartNeeded()
-                                    }
-                                    showDisplayZoomDialog = false
-                                }
-                                .padding(vertical = 8.dp),
-                        ) {
-                            RadioButton(selected = displayPoints == pts, onClick = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            val optionLabel = if (pts == PhoneDisplay.IPHONE_14) {
-                                stringResource(R.string.phone_points_iphone14)
+                        val optionLabel = if (pts == PhoneDisplay.IPHONE_14) {
+                            stringResource(R.string.phone_points_iphone14)
+                        } else {
+                            val optionBase = stringResource(R.string.phone_points, pts)
+                            if (PhoneDisplay.preview(context, pts, 3).nativeFit()) {
+                                "$optionBase · ${stringResource(R.string.phone_points_native)}"
                             } else {
-                                val optionBase = stringResource(R.string.phone_points, pts)
-                                if (PhoneDisplay.preview(context, pts, 3).nativeFit()) {
-                                    "$optionBase · ${stringResource(R.string.phone_points_native)}"
-                                } else {
-                                    optionBase
-                                }
+                                optionBase
                             }
-                            Text(
-                                text = optionLabel,
-                                style = MaterialTheme.typography.bodyLarge,
-                            )
                         }
+                        AppleCheckmarkRow(
+                            title = optionLabel,
+                            selected = displayPoints == pts,
+                            onClick = {
+                                if (displayPoints != pts) {
+                                    displayPoints = pts
+                                    ContainerSettings.setDisplayPoints(context, pts)
+                                    markRestartNeeded()
+                                }
+                                showDisplayZoomDialog = false
+                            },
+                        )
                     }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { showDisplayZoomDialog = false }) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-            },
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(android.R.string.cancel),
+                    onClick = { showDisplayZoomDialog = false },
+                ),
+            ),
         )
     }
 
@@ -2612,12 +2529,19 @@ internal fun SettingsScreen(
     }
 
     if (showShutdownConfirm) {
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { showShutdownConfirm = false },
-            title = { Text(stringResource(R.string.settings_shutdown_confirm_title)) },
-            text = { Text(stringResource(R.string.settings_shutdown_confirm_body)) },
-            confirmButton = {
-                TextButton(
+            title = stringResource(R.string.settings_shutdown_confirm_title),
+            message = stringResource(R.string.settings_shutdown_confirm_body),
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(android.R.string.cancel),
+                    onClick = { showShutdownConfirm = false },
+                ),
+                AppleAlertAction(
+                    label = stringResource(R.string.settings_shutdown_action),
+                    bold = true,
+                    destructive = true,
                     onClick = {
                         showShutdownConfirm = false
                         shuttingDown = true
@@ -2631,28 +2555,24 @@ internal fun SettingsScreen(
                             }
                         }
                     },
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error,
-                    ),
-                ) {
-                    Text(stringResource(R.string.settings_shutdown_action))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showShutdownConfirm = false }) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-            },
+                ),
+            ),
         )
     }
 
     if (showSafeModeConfirm) {
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { showSafeModeConfirm = false },
-            title = { Text(stringResource(R.string.settings_safe_mode_confirm_title)) },
-            text = { Text(stringResource(R.string.settings_safe_mode_confirm_body)) },
-            confirmButton = {
-                TextButton(
+            title = stringResource(R.string.settings_safe_mode_confirm_title),
+            message = stringResource(R.string.settings_safe_mode_confirm_body),
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(android.R.string.cancel),
+                    onClick = { showSafeModeConfirm = false },
+                ),
+                AppleAlertAction(
+                    label = stringResource(R.string.settings_safe_mode_action),
+                    bold = true,
                     onClick = {
                         showSafeModeConfirm = false
                         startingSafeMode = true
@@ -2683,25 +2603,24 @@ internal fun SettingsScreen(
                             }
                         }
                     },
-                ) {
-                    Text(stringResource(R.string.settings_safe_mode_action))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSafeModeConfirm = false }) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-            },
+                ),
+            ),
         )
     }
 
     if (showRepairPermsConfirm) {
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { showRepairPermsConfirm = false },
-            title = { Text(stringResource(R.string.repair_perms)) },
-            text = { Text(stringResource(R.string.repair_perms_confirm_message)) },
-            confirmButton = {
-                TextButton(
+            title = stringResource(R.string.repair_perms),
+            message = stringResource(R.string.repair_perms_confirm_message),
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(android.R.string.cancel),
+                    onClick = { showRepairPermsConfirm = false },
+                ),
+                AppleAlertAction(
+                    label = stringResource(R.string.repair_perms_action),
+                    bold = true,
                     onClick = {
                         showRepairPermsConfirm = false
                         repairingPermissions = true
@@ -2790,207 +2709,216 @@ internal fun SettingsScreen(
                             }
                         }
                     },
-                ) {
-                    Text(stringResource(R.string.repair_perms_action))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRepairPermsConfirm = false }) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-            },
+                ),
+            ),
         )
     }
 
     if (repairingPermissions) {
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = {},
-            title = { Text(stringResource(R.string.repair_perms)) },
-            text = {
+            dismissOnClickOutside = false,
+            title = stringResource(R.string.repair_perms),
+            content = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
-                    Text(stringResource(R.string.repair_perms_running))
+                    AppleActivityIndicator(size = 20.dp, color = apple.accent)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = stringResource(R.string.repair_perms_running),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = apple.label,
+                    )
                 }
             },
-            confirmButton = {},
+            actions = emptyList(),
         )
     }
 
     repairPermsResult?.let { (message, canRestart) ->
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { repairPermsResult = null },
-            title = { Text(stringResource(R.string.repair_perms)) },
-            text = { Text(message) },
-            confirmButton = {
-                if (canRestart) {
-                    TextButton(
+            title = stringResource(R.string.repair_perms),
+            message = message,
+            actions = if (canRestart) {
+                listOf(
+                    AppleAlertAction(
+                        label = stringResource(R.string.repair_perms_later),
+                        onClick = { repairPermsResult = null },
+                    ),
+                    AppleAlertAction(
+                        label = stringResource(R.string.repair_perms_restart),
+                        bold = true,
                         onClick = {
                             repairPermsResult = null
                             triggerContainerRestart()
                         },
-                    ) {
-                        Text(stringResource(R.string.repair_perms_restart))
-                    }
-                } else {
-                    TextButton(onClick = { repairPermsResult = null }) {
-                        Text(stringResource(android.R.string.ok))
-                    }
-                }
-            },
-            dismissButton = if (canRestart) {
-                {
-                    TextButton(onClick = { repairPermsResult = null }) {
-                        Text(stringResource(R.string.repair_perms_later))
-                    }
-                }
+                    ),
+                )
             } else {
-                null
+                listOf(
+                    AppleAlertAction(
+                        label = stringResource(android.R.string.ok),
+                        bold = true,
+                        onClick = { repairPermsResult = null },
+                    ),
+                )
             },
         )
     }
 
     if (showFolderOptionsDialog) {
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { showFolderOptionsDialog = false },
-            title = { Text(stringResource(R.string.folder_title)) },
-            text = { Text(stringResource(R.string.folder_detail)) },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(
-                        onClick = {
-                            showFolderOptionsDialog = false
-                            scope.launch(Dispatchers.IO) {
-                                AndroidFolder.setTreeUri(appContext, null)
-                                withContext(Dispatchers.Main) {
-                                    hasSharedFolder = false
-                                    sharedFolderLabel = null
-                                    Toast.makeText(context, R.string.folder_stopped, Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        },
-                        colors = ButtonDefaults.textButtonColors(
-                            contentColor = MaterialTheme.colorScheme.error,
-                        ),
-                    ) {
-                        Text(stringResource(R.string.folder_stop))
-                    }
-                    TextButton(onClick = {
+            title = stringResource(R.string.folder_title),
+            message = stringResource(R.string.folder_detail),
+            wide = true,
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(android.R.string.ok),
+                    bold = true,
+                    onClick = {
                         showFolderOptionsDialog = false
                         try {
                             folderPickerLauncher.launch(null)
                         } catch (_: ActivityNotFoundException) {
                             Toast.makeText(context, R.string.folder_no_picker, Toast.LENGTH_SHORT).show()
                         }
-                    }) {
-                        Text(stringResource(android.R.string.ok))
-                    }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showFolderOptionsDialog = false }) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-            },
+                    },
+                ),
+                AppleAlertAction(
+                    label = stringResource(R.string.folder_stop),
+                    destructive = true,
+                    onClick = {
+                        showFolderOptionsDialog = false
+                        scope.launch(Dispatchers.IO) {
+                            AndroidFolder.setTreeUri(appContext, null)
+                            withContext(Dispatchers.Main) {
+                                hasSharedFolder = false
+                                sharedFolderLabel = null
+                                Toast.makeText(context, R.string.folder_stopped, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                ),
+                AppleAlertAction(
+                    label = stringResource(android.R.string.cancel),
+                    onClick = { showFolderOptionsDialog = false },
+                ),
+            ),
         )
     }
 
     if (showBootDiagDialog) {
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { showBootDiagDialog = false },
-            title = { Text(stringResource(R.string.diag_title)) },
-            text = {
+            title = stringResource(R.string.diag_title),
+            wide = true,
+            content = {
                 SelectionContainer {
                     Text(
                         text = bootDiagText,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = apple.label,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
                     )
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { showBootDiagDialog = false }) {
-                    Text(stringResource(android.R.string.ok))
-                }
-            },
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(android.R.string.ok),
+                    bold = true,
+                    onClick = { showBootDiagDialog = false },
+                ),
+            ),
         )
     }
 
     if (showExitReportDialog) {
         val snap = exitReportSnapshot
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { showExitReportDialog = false },
-            title = { Text(stringResource(R.string.exit_title)) },
-            text = {
-                if (snap == null) {
-                    Text(stringResource(R.string.exit_empty))
-                } else {
+            title = stringResource(R.string.exit_title),
+            message = if (snap == null) stringResource(R.string.exit_empty) else null,
+            wide = snap != null,
+            content = if (snap != null) {
+                {
                     SelectionContainer {
                         Text(
                             text = snap.text,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = apple.label,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
                         )
                     }
                 }
-            },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (snap != null) {
-                        TextButton(
-                            onClick = {
-                                ExitReport.clear(appContext, snap.id)
-                                showExitReportDialog = false
-                            },
-                            colors = ButtonDefaults.textButtonColors(
-                                contentColor = MaterialTheme.colorScheme.error,
-                            ),
-                        ) {
-                            Text(stringResource(R.string.exit_clear))
-                        }
-                        TextButton(onClick = {
+            } else null,
+            actions = if (snap != null) {
+                listOf(
+                    AppleAlertAction(
+                        label = stringResource(R.string.exit_share),
+                        bold = true,
+                        onClick = {
                             showExitReportDialog = false
                             LogShare.shareSummary(activity, snap.text)
-                        }) {
-                            Text(stringResource(R.string.exit_share))
-                        }
-                    } else {
-                        TextButton(onClick = { showExitReportDialog = false }) {
-                            Text(stringResource(android.R.string.ok))
-                        }
-                    }
-                }
-            },
-            dismissButton = {
-                if (snap != null) {
-                    TextButton(onClick = { showExitReportDialog = false }) {
-                        Text(stringResource(android.R.string.cancel))
-                    }
-                }
+                        },
+                    ),
+                    AppleAlertAction(
+                        label = stringResource(R.string.exit_clear),
+                        destructive = true,
+                        onClick = {
+                            ExitReport.clear(appContext, snap.id)
+                            showExitReportDialog = false
+                        },
+                    ),
+                    AppleAlertAction(
+                        label = stringResource(android.R.string.cancel),
+                        onClick = { showExitReportDialog = false },
+                    ),
+                )
+            } else {
+                listOf(
+                    AppleAlertAction(
+                        label = stringResource(android.R.string.ok),
+                        bold = true,
+                        onClick = { showExitReportDialog = false },
+                    ),
+                )
             },
         )
     }
 
     if (showCrashesDialog) {
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { showCrashesDialog = false },
-            title = { Text(stringResource(R.string.crashes_title)) },
-            text = {
+            title = stringResource(R.string.crashes_title),
+            wide = true,
+            content = {
                 SelectionContainer {
                     Text(
                         text = crashesText ?: stringResource(R.string.crashes_reading),
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = apple.label,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
                     )
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { showCrashesDialog = false }) {
-                    Text(stringResource(android.R.string.ok))
-                }
-            },
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(android.R.string.ok),
+                    bold = true,
+                    onClick = { showCrashesDialog = false },
+                ),
+            ),
         )
     }
 
@@ -3024,17 +2952,15 @@ internal fun ContainerDeviceSwitchDialog(
     val activeTag = stringResource(R.string.setup_device_current)
     val installedTag = stringResource(R.string.setup_device_installed)
     val notInstalledTag = stringResource(R.string.setup_device_not_installed)
-    AlertDialog(
+    val apple = IpaBoxThemeTokens.apple
+    AppleAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.settings_container_device_switch_title)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = stringResource(R.string.settings_container_device_switch_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                listOf(ContainerDevice.PHONE, ContainerDevice.PAD).forEach { dev ->
+        title = stringResource(R.string.settings_container_device_switch_title),
+        message = stringResource(R.string.settings_container_device_switch_desc),
+        wide = true,
+        content = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                listOf(ContainerDevice.PHONE, ContainerDevice.PAD).forEachIndexed { idx, dev ->
                     val isCurrent = currentDevice == dev
                     val isInstalled = remember(dev, currentDevice) { dev.isInstalled(context) }
                     val stateLabel = when {
@@ -3042,36 +2968,22 @@ internal fun ContainerDeviceSwitchDialog(
                         isInstalled -> installedTag
                         else -> notInstalledTag
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSelect(dev) }
-                            .padding(vertical = 8.dp),
-                    ) {
-                        RadioButton(selected = isCurrent, onClick = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "${dev.name} · ${dev.system} ${dev.version}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            Text(
-                                text = "${dev.model} · $stateLabel",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
+                    if (idx > 0) AppleHairlineDivider(startIndent = 16.dp)
+                    AppleCheckmarkRow(
+                        title = "${dev.name} · ${dev.system} ${dev.version}",
+                        subtitle = "${dev.model} · $stateLabel",
+                        selected = isCurrent,
+                        onClick = { onSelect(dev) },
+                    )
                 }
             }
         },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(android.R.string.cancel))
-            }
-        },
+        actions = listOf(
+            AppleAlertAction(
+                label = stringResource(android.R.string.cancel),
+                onClick = onDismiss,
+            ),
+        ),
     )
 }
 
@@ -3111,18 +3023,18 @@ internal fun DeviceModelPickerDialog(
     var customInput by remember(currentModel) { mutableStateOf(currentModel) }
     var customError by remember(currentModel) { mutableStateOf(false) }
     val defaultTag = stringResource(R.string.settings_device_model_default_tag)
-    AlertDialog(
+    AppleAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.settings_device_model)) },
-        text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                Text(
-                    text = stringResource(R.string.settings_device_model_detail),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                modelPresets.forEach { (id, chip) ->
+        title = stringResource(R.string.settings_device_model),
+        message = stringResource(R.string.settings_device_model_detail),
+        wide = true,
+        content = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                modelPresets.forEachIndexed { idx, (id, chip) ->
                     val label = buildString {
                         append(ContainerSettings.deviceModelDisplayName(id))
                         append(" (").append(id).append(" · ").append(chip)
@@ -3131,44 +3043,32 @@ internal fun DeviceModelPickerDialog(
                         }
                         append(')')
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSelect(id) }
-                            .padding(vertical = 8.dp),
-                    ) {
-                        RadioButton(selected = currentModel == id, onClick = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
+                    if (idx > 0) AppleHairlineDivider(startIndent = 16.dp)
+                    AppleCheckmarkRow(
+                        title = label,
+                        selected = currentModel == id,
+                        onClick = { onSelect(id) },
+                    )
                 }
                 Spacer(modifier = Modifier.height(8.dp))
-                HorizontalDivider()
+                AppleHairlineDivider(startIndent = 0.dp)
                 Spacer(modifier = Modifier.height(10.dp))
-                OutlinedTextField(
+                AppleTextField(
                     value = customInput,
                     onValueChange = {
                         customInput = it
                         customError = false
                     },
-                    singleLine = true,
+                    placeholder = stringResource(R.string.settings_device_model_custom_hint),
                     isError = customError,
-                    label = { Text(stringResource(R.string.settings_device_model_custom_hint)) },
-                    supportingText = if (customError) {
-                        { Text(stringResource(R.string.settings_device_model_invalid)) }
-                    } else {
-                        null
-                    },
-                    modifier = Modifier.fillMaxWidth(),
+                    supportingText = if (customError) stringResource(R.string.settings_device_model_invalid) else null,
                 )
             }
         },
-        confirmButton = {
-            TextButton(
+        actions = listOf(
+            AppleAlertAction(
+                label = stringResource(R.string.settings_device_model_apply),
+                bold = true,
                 onClick = {
                     val norm = ContainerSettings.normalizeDeviceModel(customInput)
                     if (norm == null) {
@@ -3177,15 +3077,12 @@ internal fun DeviceModelPickerDialog(
                         onSelect(norm)
                     }
                 },
-            ) {
-                Text(stringResource(R.string.settings_device_model_apply))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(android.R.string.cancel))
-            }
-        },
+            ),
+            AppleAlertAction(
+                label = stringResource(android.R.string.cancel),
+                onClick = onDismiss,
+            ),
+        ),
     )
 }
 
@@ -3199,43 +3096,37 @@ private fun SerialNumberDialog(
 ) {
     var input by remember(currentCustom) { mutableStateOf(currentCustom ?: "") }
     var invalid by remember { mutableStateOf(false) }
-    AlertDialog(
+    AppleAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.settings_serial)) },
-        text = {
+        title = stringResource(R.string.settings_serial),
+        message = stringResource(R.string.settings_serial_detail, systemName, defaultSerial),
+        wide = true,
+        content = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = stringResource(R.string.settings_serial_detail, systemName, defaultSerial),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedTextField(
+                AppleTextField(
                     value = input,
                     onValueChange = {
                         input = it
                         invalid = false
                     },
-                    singleLine = true,
+                    placeholder = defaultSerial,
                     isError = invalid,
-                    placeholder = { Text(defaultSerial) },
-                    supportingText = if (invalid) {
-                        { Text(stringResource(R.string.settings_serial_invalid)) }
-                    } else null,
-                    modifier = Modifier.fillMaxWidth(),
+                    supportingText = if (invalid) stringResource(R.string.settings_serial_invalid) else null,
                 )
-                OutlinedButton(
+                AppleCheckmarkRow(
+                    title = stringResource(R.string.settings_serial_random),
+                    selected = false,
                     onClick = {
                         input = Kernel.randomSerial()
                         invalid = false
                     },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(stringResource(R.string.settings_serial_random))
-                }
+                )
             }
         },
-        confirmButton = {
-            TextButton(
+        actions = listOf(
+            AppleAlertAction(
+                label = stringResource(R.string.settings_device_model_apply),
+                bold = true,
                 onClick = {
                     val trimmed = input.trim()
                     if (trimmed.isNotEmpty() && !Kernel.isValidSerial(trimmed)) {
@@ -3244,15 +3135,12 @@ private fun SerialNumberDialog(
                         onSave(trimmed)
                     }
                 },
-            ) {
-                Text(stringResource(R.string.settings_device_model_apply))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(android.R.string.cancel))
-            }
-        },
+            ),
+            AppleAlertAction(
+                label = stringResource(android.R.string.cancel),
+                onClick = onDismiss,
+            ),
+        ),
     )
 }
 
@@ -3311,25 +3199,12 @@ private fun buildBootDiagnosticsText(context: Context): String {
 
 @Composable
 internal fun SettingsSectionLabel(label: String) {
-    Text(
-        text = label,
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 12.dp, top = 10.dp, bottom = 2.dp),
-    )
+    AppleSectionHeader(title = label)
 }
 
 @Composable
 internal fun SettingsGroupCard(content: @Composable () -> Unit) {
-    Card(
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            content()
-        }
-    }
+    AppleGroupCard(content = content)
 }
 
 @Composable
@@ -3338,48 +3213,77 @@ internal fun SettingsCategoryRow(
     iconContainerColor: Color,
     iconTint: Color,
     title: String,
-    detail: String,
-    detailColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    detail: String = "",
+    detailColor: Color = IpaBoxThemeTokens.apple.secondaryLabel,
+    trailingValue: String? = null,
     onClick: () -> Unit,
 ) {
+    val apple = IpaBoxThemeTokens.apple
+    val singleLine = detail.isEmpty()
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = if (singleLine) 48.dp else 56.dp)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = if (singleLine) 10.dp else 11.dp),
     ) {
-        Surface(
-            color = iconContainerColor,
-            shape = androidx.compose.foundation.shape.CircleShape,
-            modifier = Modifier.size(40.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = iconTint,
-                    modifier = Modifier.size(20.dp),
+        AppleIconBadge(
+            icon = icon,
+            backgroundColor = iconContainerColor,
+            iconTint = iconTint,
+            size = 30.dp,
+            iconSize = 17.dp,
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            if (trailingValue.isNullOrEmpty()) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = apple.label,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            } else {
+                AppleTitleValueLayout(
+                    title = {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = apple.label,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    value = {
+                        Text(
+                            text = trailingValue,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = detailColor,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                )
+            }
+            if (!singleLine) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = detailColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        Spacer(modifier = Modifier.width(14.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(text = title, style = MaterialTheme.typography.bodyLarge)
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = detail,
-                style = MaterialTheme.typography.bodySmall,
-                color = detailColor,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.width(4.dp))
         Icon(
-            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = apple.tertiaryLabel,
+            modifier = Modifier.size(18.dp),
         )
     }
 }
@@ -3388,29 +3292,32 @@ internal fun SettingsCategoryRow(
 internal fun SettingsClickRow(
     title: String,
     detail: String?,
-    titleColor: Color = MaterialTheme.colorScheme.onSurface,
-    detailColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    titleColor: Color = IpaBoxThemeTokens.apple.label,
+    detailColor: Color = IpaBoxThemeTokens.apple.secondaryLabel,
     onClick: () -> Unit,
 ) {
+    val apple = IpaBoxThemeTokens.apple
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(text = title, style = MaterialTheme.typography.bodyLarge, color = titleColor)
             if (detail != null) {
-                Spacer(modifier = Modifier.height(2.dp))
+                Spacer(modifier = Modifier.height(1.dp))
                 Text(text = detail, style = MaterialTheme.typography.bodySmall, color = detailColor)
             }
         }
         Spacer(modifier = Modifier.width(8.dp))
         Icon(
-            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = apple.tertiaryLabel,
+            modifier = Modifier.size(20.dp),
         )
     }
 }
@@ -3422,24 +3329,28 @@ internal fun SettingsSwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
+    val apple = IpaBoxThemeTokens.apple
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
             .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(text = title, style = MaterialTheme.typography.bodyLarge)
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = detail,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Text(text = title, style = MaterialTheme.typography.bodyLarge, color = apple.label)
+            if (detail.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(1.dp))
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = apple.secondaryLabel,
+                )
+            }
         }
         Spacer(modifier = Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        AppleSwitch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 
@@ -3507,45 +3418,39 @@ private fun VirtualCameraConfigDialog(
         Triple(VirtualCameraConfig.MODE_VIRTUAL_IMAGE, R.string.settings_camera_mode_image, R.string.settings_camera_mode_image_desc),
         Triple(VirtualCameraConfig.MODE_VIRTUAL_VIDEO, R.string.settings_camera_mode_video, R.string.settings_camera_mode_video_desc),
     )
-    AlertDialog(
+    AppleAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.settings_camera_source)) },
-        text = {
+        title = stringResource(R.string.settings_camera_source),
+        wide = true,
+        content = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                modeItems.forEach { (itemMode, titleRes, descRes) ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onModeChange(itemMode) }
-                            .padding(vertical = 6.dp),
-                    ) {
-                        RadioButton(selected = mode == itemMode, onClick = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(text = stringResource(titleRes), style = MaterialTheme.typography.bodyLarge)
-                            Text(
-                                text = stringResource(descRes),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
+                modeItems.forEachIndexed { idx, (itemMode, titleRes, descRes) ->
+                    if (idx > 0) AppleHairlineDivider(startIndent = 16.dp)
+                    AppleCheckmarkRow(
+                        title = stringResource(titleRes),
+                        subtitle = stringResource(descRes),
+                        selected = mode == itemMode,
+                        onClick = { onModeChange(itemMode) },
+                    )
                 }
                 if (mode == VirtualCameraConfig.MODE_VIRTUAL_IMAGE || mode == VirtualCameraConfig.MODE_VIRTUAL_VIDEO) {
                     val isVideo = mode == VirtualCameraConfig.MODE_VIRTUAL_VIDEO
                     val activeName = if (isVideo) videoName else imageName
                     Spacer(modifier = Modifier.height(8.dp))
-                    HorizontalDivider()
+                    AppleHairlineDivider(startIndent = 0.dp)
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = if (activeName.isNotEmpty()) activeName else stringResource(R.string.settings_camera_media_none),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = IpaBoxThemeTokens.apple.secondaryLabel,
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton(onClick = if (isVideo) onPickVideo else onPickImage) {
+                        AppleTintedButton(
+                            onClick = if (isVideo) onPickVideo else onPickImage,
+                            pill = true,
+                            modifier = Modifier.heightIn(min = 40.dp),
+                        ) {
                             Text(
                                 stringResource(
                                     if (activeName.isNotEmpty()) R.string.settings_camera_media_replace
@@ -3554,7 +3459,11 @@ private fun VirtualCameraConfigDialog(
                             )
                         }
                         if (activeName.isNotEmpty()) {
-                            OutlinedButton(onClick = if (isVideo) onClearVideo else onClearImage) {
+                            AppleTintedButton(
+                                onClick = if (isVideo) onClearVideo else onClearImage,
+                                pill = true,
+                                modifier = Modifier.heightIn(min = 40.dp),
+                            ) {
                                 Text(stringResource(R.string.settings_camera_media_clear))
                             }
                         }
@@ -3562,29 +3471,25 @@ private fun VirtualCameraConfigDialog(
                 }
                 if (mode != VirtualCameraConfig.MODE_LEGACY_YUV) {
                     Spacer(modifier = Modifier.height(10.dp))
-                    HorizontalDivider()
+                    AppleHairlineDivider(startIndent = 0.dp)
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
                         text = stringResource(R.string.settings_camera_rotation),
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = IpaBoxThemeTokens.apple.secondaryLabel,
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     val rotOptions = listOf(0, 90, 180, 270)
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        rotOptions.forEachIndexed { idx, deg ->
-                            SegmentedButton(
-                                selected = rotation == deg,
-                                onClick = { onRotationChange(deg) },
-                                shape = SegmentedButtonDefaults.itemShape(index = idx, count = rotOptions.size),
-                            ) {
-                                Text(text = "${deg}°", maxLines = 1)
-                            }
-                        }
-                    }
+                    AppleSegmentedControl(
+                        options = rotOptions.map { "${it}°" },
+                        selectedIndex = rotOptions.indexOf(rotation).coerceAtLeast(0),
+                        onSelect = { idx -> onRotationChange(rotOptions[idx]) },
+                    )
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
                         text = stringResource(R.string.settings_camera_mirror),
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = IpaBoxThemeTokens.apple.secondaryLabel,
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     val mirrorOptions = listOf(
@@ -3592,45 +3497,36 @@ private fun VirtualCameraConfigDialog(
                         VirtualCameraConfig.MIRROR_ON to R.string.settings_camera_mirror_on,
                         VirtualCameraConfig.MIRROR_OFF to R.string.settings_camera_mirror_off,
                     )
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        mirrorOptions.forEachIndexed { idx, (m, labelRes) ->
-                            SegmentedButton(
-                                selected = mirror == m,
-                                onClick = { onMirrorChange(m) },
-                                shape = SegmentedButtonDefaults.itemShape(index = idx, count = mirrorOptions.size),
-                            ) {
-                                Text(text = stringResource(labelRes), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
+                    AppleSegmentedControl(
+                        options = mirrorOptions.map { stringResource(it.second) },
+                        selectedIndex = mirrorOptions.indexOfFirst { it.first == mirror }.coerceAtLeast(0),
+                        onSelect = { idx -> onMirrorChange(mirrorOptions[idx].first) },
+                    )
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
                         text = stringResource(R.string.settings_camera_scale),
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = IpaBoxThemeTokens.apple.secondaryLabel,
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     val scaleOptions = listOf(
                         VirtualCameraConfig.SCALE_CENTER_CROP to R.string.settings_camera_scale_crop,
                         VirtualCameraConfig.SCALE_FIT_CENTER to R.string.settings_camera_scale_fit,
                     )
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        scaleOptions.forEachIndexed { idx, (s, labelRes) ->
-                            SegmentedButton(
-                                selected = scaleMode == s,
-                                onClick = { onScaleChange(s) },
-                                shape = SegmentedButtonDefaults.itemShape(index = idx, count = scaleOptions.size),
-                            ) {
-                                Text(text = stringResource(labelRes), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
+                    AppleSegmentedControl(
+                        options = scaleOptions.map { stringResource(it.second) },
+                        selectedIndex = scaleOptions.indexOfFirst { it.first == scaleMode }.coerceAtLeast(0),
+                        onSelect = { idx -> onScaleChange(scaleOptions[idx].first) },
+                    )
                 }
             }
         },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(android.R.string.ok))
-            }
-        },
+        actions = listOf(
+            AppleAlertAction(
+                label = stringResource(android.R.string.ok),
+                bold = true,
+                onClick = onDismiss,
+            ),
+        ),
     )
 }

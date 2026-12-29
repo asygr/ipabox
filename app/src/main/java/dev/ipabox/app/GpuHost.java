@@ -529,8 +529,24 @@ final class GpuHost {
         return o;
     }
 
+    /**
+     * Physical RAM threshold (6.5 GiB) at or below which Auto refresh caps to 60 Hz, matching
+     * metal2vulkan-runtime's low-RAM pool sizing (covers 4 GB and 6 GB phones, whose usable RAM
+     * is typically 3.5-5.8 GiB, while 8 GB+ phones keep native high refresh rates).
+     */
+    static final long LOW_RAM_REFRESH_CAP_BYTES = 13L << 29;
+
+    /**
+     * Whether Auto refresh caps to 60 Hz for this boot attempt: small-floor GPUs (e.g. 2-core
+     * Mali-G57) or low-RAM devices (<= 6.5 GiB usable RAM, where 120 Hz saturates swap and can
+     * stall Android's system_server).
+     */
+    static boolean capsAutoRefreshTo60(Attempt a, long totalMemoryBytes) {
+        if (a != null && a.small) return true;
+        return totalMemoryBytes > 0 && totalMemoryBytes <= LOW_RAM_REFRESH_CAP_BYTES;
+    }
+
     private static List<String> options(Context c, File home, Attempt a, Probe probe) {
-        boolean small = a.small;
         List<String> o = new ArrayList<>();
         Collections.addAll(o, "--gpu", SOCKET);
         // cameracaptured is off the GPU when disabled or without an ISP provider; ikernel's
@@ -559,6 +575,9 @@ final class GpuHost {
         }
         // Sample at boot ignoring low_power so battery saver doesn't latch the guest at 60 Hz
         // for the entire session; PanelView caps at 60 Hz dynamically while saver is active.
+        // Keep 60 Hz on small-floor GPUs and <= 6 GB RAM phones so high-refresh panels do not
+        // saturate GPU bandwidth or swap.
+        boolean cap60 = capsAutoRefreshTo60(a, Setup.totalMemory(c));
         float allowed = 0;
         DisplayManager dm = c.getSystemService(DisplayManager.class);
         Display d = dm != null ? dm.getDisplay(Display.DEFAULT_DISPLAY) : null;
@@ -570,12 +589,12 @@ final class GpuHost {
                 if ((cur == null || (m.getPhysicalWidth() == cur.getPhysicalWidth()
                         && m.getPhysicalHeight() == cur.getPhysicalHeight()))
                         && (peak == 0 || m.getRefreshRate() <= peak + 1)
-                        && (!small || m.getRefreshRate() <= 60 + 1)) {
+                        && (!cap60 || m.getRefreshRate() <= 60 + 1)) {
                     allowed = Math.max(allowed, m.getRefreshRate());
                 }
             }
             if (allowed == 0) allowed = peak == 0 ? active : Math.min(active, peak);
-            if (small && allowed > 60) allowed = 60;
+            if (cap60 && allowed > 60) allowed = 60;
         }
         if (allowed <= 0) allowed = 60f;
         int limit = ContainerSettings.getRefreshMode(c);

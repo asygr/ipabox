@@ -18,21 +18,20 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.BugReport
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.LocationOn
-import androidx.compose.material.icons.outlined.Memory
-import androidx.compose.material.icons.outlined.PhoneIphone
-import androidx.compose.material.icons.outlined.RestartAlt
-import androidx.compose.material.icons.outlined.Speed
-import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.PhoneIphone
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -70,9 +69,22 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.ipabox.app.ui.theme.AppThemeState
+import dev.ipabox.app.ui.theme.AppleActivityIndicator
+import dev.ipabox.app.ui.theme.AppleAlertAction
+import dev.ipabox.app.ui.theme.AppleAlertDialog
+import dev.ipabox.app.ui.theme.AppleCheckmarkRow
+import dev.ipabox.app.ui.theme.AppleHairlineDivider
+import dev.ipabox.app.ui.theme.AppleLargeTitleHeader
+import dev.ipabox.app.ui.theme.AppleNavigationBar
+import dev.ipabox.app.ui.theme.AppleRestartBanner
+import dev.ipabox.app.ui.theme.AppleScrollTopBarOverlay
+import dev.ipabox.app.ui.theme.AppleStatusPill
 import dev.ipabox.app.ui.theme.ExpressiveGroupItem
 import dev.ipabox.app.ui.theme.ExpressiveListGroup
 import dev.ipabox.app.ui.theme.IpaBoxThemeTokens
+import dev.ipabox.app.ui.theme.appleTabBarBannerOffset
+import dev.ipabox.app.ui.theme.appleTabBarBottomPadding
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -246,159 +258,81 @@ internal fun ToolboxTab(
         }
     }
 
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val toolboxScroll = rememberScrollState()
+    val apple = IpaBoxThemeTokens.apple
+    val liquidGlassTabBar = AppThemeState.isLiquidGlassTabBar(context)
+    val tabBarBottomPad = appleTabBarBottomPadding(liquidGlassTabBar)
+    val bannerBottomOffset = appleTabBarBannerOffset(liquidGlassTabBar)
 
-    Scaffold(
-        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = {
-            LargeTopAppBar(
-                scrollBehavior = scrollBehavior,
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.tab_toolbox),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            shape = RoundedCornerShape(50),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .clickable {
-                                    if (setupNeeded) onOpenSetup() else onOpenContainerSheet()
-                                },
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(statusDotColor),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = statusText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                ),
-            )
-        },
-        bottomBar = {
-            AnimatedVisibility(visible = pendingRestart) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    tonalElevation = 6.dp,
-                    shadowElevation = 8.dp,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.RestartAlt,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(
-                            text = stringResource(R.string.settings_restart_banner_text),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Button(
-                            onClick = {
-                                pendingRestart = false
-                                onRestartContainer()
-                            },
-                        ) {
-                            Text(
-                                text = stringResource(R.string.settings_restart_action),
-                                maxLines = 1,
-                            )
-                        }
-                        IconButton(onClick = { pendingRestart = false }) {
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = stringResource(android.R.string.cancel),
-                            )
-                        }
-                    }
-                }
-            }
-        },
-    ) { innerPadding ->
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(apple.groupedBackground),
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .verticalScroll(toolboxScroll)
+                .statusBarsPadding()
+                .padding(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 10.dp,
+                    bottom = tabBarBottomPad,
+                ),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            AppleLargeTitleHeader(
+                title = stringResource(R.string.tab_toolbox),
+                modifier = Modifier.padding(horizontal = 0.dp),
+                trailing = {
+                    AppleStatusPill(
+                        text = statusText,
+                        dotColor = statusDotColor,
+                        modifier = Modifier.weight(1f, fill = false),
+                        onClick = {
+                            if (setupNeeded) onOpenSetup() else onOpenContainerSheet()
+                        },
+                    )
+                },
+            )
             SettingsSectionLabel(stringResource(R.string.toolbox_section_tools))
             ExpressiveListGroup {
-                ExpressiveGroupItem(index = 0, count = 3) {
+                ExpressiveGroupItem(index = 0, count = 3, dividerStartIndent = 58.dp) {
                     SettingsCategoryRow(
-                        icon = Icons.Outlined.FolderOpen,
-                        iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        icon = Icons.Rounded.FolderOpen,
+                        iconContainerColor = apple.accent,
+                        iconTint = Color.White,
                         title = stringResource(R.string.files_title),
-                        detail = stringResource(R.string.toolbox_files_detail),
                         onClick = {
                             context.startActivity(Intent(context, FilesActivity::class.java))
                         },
                     )
                 }
-                ExpressiveGroupItem(index = 1, count = 3) {
+                ExpressiveGroupItem(index = 1, count = 3, dividerStartIndent = 58.dp) {
                     SettingsCategoryRow(
-                        icon = Icons.Outlined.LocationOn,
-                        iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        icon = Icons.Rounded.LocationOn,
+                        iconContainerColor = apple.green,
+                        iconTint = Color.White,
                         title = stringResource(R.string.mock_loc_title),
-                        detail = if (mockLocEnabled) {
-                            stringResource(R.string.settings_summary_mock_loc_on, mockLocLabel)
-                        } else {
-                            stringResource(R.string.settings_summary_mock_loc_off)
-                        },
+                        trailingValue = if (mockLocEnabled) mockLocLabel else stringResource(R.string.toggle_off),
                         detailColor = if (mockLocEnabled) {
                             IpaBoxThemeTokens.status.ok
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                            apple.secondaryLabel
                         },
                         onClick = {
                             context.startActivity(Intent(context, MockLocationActivity::class.java))
                         },
                     )
                 }
-                ExpressiveGroupItem(index = 2, count = 3) {
+                ExpressiveGroupItem(index = 2, count = 3, dividerStartIndent = 58.dp) {
                     SettingsCategoryRow(
-                        icon = Icons.Outlined.PhoneIphone,
-                        iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        icon = Icons.Rounded.PhoneIphone,
+                        iconContainerColor = apple.indigo,
+                        iconTint = Color.White,
                         title = stringResource(R.string.settings_device_model),
-                        detail = "${ContainerSettings.deviceModelDisplayName(deviceModel)} ($deviceModel) · ${stringResource(R.string.phone_next_boot)}",
+                        trailingValue = ContainerSettings.deviceModelDisplayName(deviceModel),
                         onClick = { showDeviceModelDialog = true },
                     )
                 }
@@ -529,63 +463,60 @@ internal fun ToolboxTab(
 
             SettingsSectionLabel(stringResource(R.string.toolbox_section_system))
             ExpressiveListGroup {
-                ExpressiveGroupItem(index = 0, count = 4) {
+                ExpressiveGroupItem(index = 0, count = 4, dividerStartIndent = 58.dp) {
                     SettingsCategoryRow(
-                        icon = Icons.Outlined.Memory,
-                        iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        icon = Icons.Rounded.Memory,
+                        iconContainerColor = apple.accent,
+                        iconTint = Color.White,
                         title = stringResource(R.string.toolbox_runtime_title),
-                        detail = statusText,
+                        trailingValue = statusText,
                         detailColor = if (containerRunning) {
                             IpaBoxThemeTokens.status.ok
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                            apple.secondaryLabel
                         },
                         onClick = {
                             if (setupNeeded) onOpenSetup() else onOpenContainerSheet()
                         },
                     )
                 }
-                val devDetail = if (devEnabled || devRunning) {
-                    stringResource(
-                        R.string.settings_summary_dev_on,
-                        if (devRunning) devEndpoint else stringResource(R.string.gpu_checking),
-                    )
+                val devValue = if (devEnabled || devRunning) {
+                    if (devRunning) devEndpoint else stringResource(R.string.gpu_checking)
                 } else {
-                    stringResource(R.string.settings_summary_dev_off)
+                    stringResource(R.string.toggle_off)
                 }
-                ExpressiveGroupItem(index = 1, count = 4) {
+                ExpressiveGroupItem(index = 1, count = 4, dividerStartIndent = 58.dp) {
                     SettingsCategoryRow(
-                        icon = Icons.Outlined.Terminal,
-                        iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        icon = Icons.Rounded.Terminal,
+                        iconContainerColor = apple.gray,
+                        iconTint = Color.White,
                         title = stringResource(R.string.settings_cat_developer),
-                        detail = devDetail,
+                        trailingValue = devValue,
                         detailColor = if (devEnabled || devRunning) {
                             IpaBoxThemeTokens.status.ok
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                            apple.secondaryLabel
                         },
                         onClick = { onOpenSettingsPage(SettingsActivity.Page.DEVELOPER) },
                     )
                 }
-                val logsDetail = when {
+                val logsValue = when {
                     collectingLogs -> stringResource(R.string.logs_collecting)
-                    logError != null -> stringResource(R.string.logs_failed, logError ?: "")
-                    else -> stringResource(R.string.settings_logs_detail)
+                    logError != null -> stringResource(R.string.status_failed)
+                    else -> null
                 }
                 val logsColor = if (logError != null) {
                     IpaBoxThemeTokens.status.error
                 } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
+                    apple.secondaryLabel
                 }
-                ExpressiveGroupItem(index = 2, count = 4) {
+                ExpressiveGroupItem(index = 2, count = 4, dividerStartIndent = 58.dp) {
                     SettingsCategoryRow(
-                        icon = Icons.Outlined.BugReport,
-                        iconContainerColor = MaterialTheme.colorScheme.errorContainer,
-                        iconTint = MaterialTheme.colorScheme.onErrorContainer,
+                        icon = Icons.Rounded.BugReport,
+                        iconContainerColor = apple.red,
+                        iconTint = Color.White,
                         title = stringResource(R.string.settings_logs),
-                        detail = logsDetail,
+                        trailingValue = logsValue,
                         detailColor = logsColor,
                         onClick = {
                             if (collectingLogs) return@SettingsCategoryRow
@@ -608,17 +539,40 @@ internal fun ToolboxTab(
                         },
                     )
                 }
-                ExpressiveGroupItem(index = 3, count = 4) {
+                ExpressiveGroupItem(index = 3, count = 4, dividerStartIndent = 58.dp) {
                     SettingsCategoryRow(
-                        icon = Icons.Outlined.Speed,
-                        iconContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        icon = Icons.Rounded.Speed,
+                        iconContainerColor = apple.teal,
+                        iconTint = Color.White,
                         title = stringResource(R.string.settings_cat_diagnostics),
-                        detail = stringResource(R.string.settings_summary_diagnostics),
                         onClick = { onOpenSettingsPage(SettingsActivity.Page.DIAGNOSTICS) },
                     )
                 }
             }
+        }
+
+        AppleScrollTopBarOverlay(
+            title = stringResource(R.string.tab_toolbox),
+            scrolled = toolboxScroll.value > 44,
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
+
+        AnimatedVisibility(
+            visible = pendingRestart,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = bannerBottomOffset),
+        ) {
+            AppleRestartBanner(
+                text = stringResource(R.string.settings_restart_banner_text),
+                actionLabel = stringResource(R.string.settings_restart_action),
+                busy = false,
+                onRestart = {
+                    pendingRestart = false
+                    onRestartContainer()
+                },
+                onDismiss = { pendingRestart = false },
+            )
         }
     }
 
@@ -640,64 +594,53 @@ internal fun ToolboxTab(
     if (showInstallDialog) {
         var selectedLayout by remember { mutableStateOf(DaemonClient.LAYOUT_ROOTHIDE) }
         var alsoOwnGoal by remember { mutableStateOf(true) }
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { showInstallDialog = false },
-            title = { Text(stringResource(R.string.settings_bootstrap_install_title)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(stringResource(R.string.settings_bootstrap_install_message))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { selectedLayout = DaemonClient.LAYOUT_ROOTHIDE },
-                    ) {
-                        RadioButton(
-                            selected = selectedLayout == DaemonClient.LAYOUT_ROOTHIDE,
-                            onClick = { selectedLayout = DaemonClient.LAYOUT_ROOTHIDE },
-                        )
-                        Text(stringResource(R.string.settings_bootstrap_layout_roothide_recommended))
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { selectedLayout = DaemonClient.LAYOUT_ROOTLESS },
-                    ) {
-                        RadioButton(
-                            selected = selectedLayout == DaemonClient.LAYOUT_ROOTLESS,
-                            onClick = { selectedLayout = DaemonClient.LAYOUT_ROOTLESS },
-                        )
-                        Text(stringResource(R.string.settings_bootstrap_layout_rootless_deprecated))
-                    }
+            title = stringResource(R.string.settings_bootstrap_install_title),
+            message = stringResource(R.string.settings_bootstrap_install_message),
+            wide = true,
+            content = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    AppleCheckmarkRow(
+                        title = stringResource(R.string.settings_bootstrap_layout_roothide_recommended),
+                        selected = selectedLayout == DaemonClient.LAYOUT_ROOTHIDE,
+                        onClick = { selectedLayout = DaemonClient.LAYOUT_ROOTHIDE },
+                    )
+                    AppleHairlineDivider(startIndent = 16.dp)
+                    AppleCheckmarkRow(
+                        title = stringResource(R.string.settings_bootstrap_layout_rootless_deprecated),
+                        selected = selectedLayout == DaemonClient.LAYOUT_ROOTLESS,
+                        onClick = { selectedLayout = DaemonClient.LAYOUT_ROOTLESS },
+                    )
                     if (selectedLayout == DaemonClient.LAYOUT_ROOTLESS) {
                         Text(
                             text = stringResource(R.string.settings_bootstrap_rootless_warning),
                             style = MaterialTheme.typography.bodySmall,
                             color = IpaBoxThemeTokens.status.warning,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                         )
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { alsoOwnGoal = !alsoOwnGoal },
-                    ) {
-                        Checkbox(
-                            checked = alsoOwnGoal,
-                            onCheckedChange = { alsoOwnGoal = it },
-                        )
-                        Text(stringResource(R.string.settings_bootstrap_also_owngoal))
-                    }
+                    AppleHairlineDivider(startIndent = 16.dp)
+                    AppleCheckmarkRow(
+                        title = stringResource(R.string.settings_bootstrap_also_owngoal),
+                        selected = alsoOwnGoal,
+                        onClick = { alsoOwnGoal = !alsoOwnGoal },
+                    )
                 }
             },
-            confirmButton = {
-                TextButton(
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(android.R.string.cancel),
+                    onClick = { showInstallDialog = false },
+                ),
+                AppleAlertAction(
+                    label = stringResource(R.string.settings_bootstrap_install_action),
+                    bold = true,
                     onClick = {
                         val layout = selectedLayout
                         val ownGoal = alsoOwnGoal
                         showInstallDialog = false
-                        if (bootstrapBusy) return@TextButton
+                        if (bootstrapBusy) return@AppleAlertAction
                         bootstrapBusy = true
                         installPhaseText = appContext.getString(R.string.settings_bootstrap_phase_preparing)
                         installDetailText = ""
@@ -829,122 +772,133 @@ internal fun ToolboxTab(
                             }
                         }
                     },
-                ) {
-                    Text(stringResource(R.string.settings_bootstrap_install_action))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showInstallDialog = false }) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-            },
+                ),
+            ),
         )
     }
 
     if (showTweaksConfirm) {
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { showTweaksConfirm = false },
-            title = { Text(stringResource(R.string.settings_tweaks_confirm)) },
-            text = { Text(stringResource(R.string.settings_tweaks_warning)) },
-            confirmButton = {
-                TextButton(
+            title = stringResource(R.string.settings_tweaks_confirm),
+            message = stringResource(R.string.settings_tweaks_warning),
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(android.R.string.cancel),
+                    onClick = { showTweaksConfirm = false },
+                ),
+                AppleAlertAction(
+                    label = stringResource(R.string.settings_tweaks_enable),
+                    bold = true,
                     onClick = {
                         showTweaksConfirm = false
                         tweaksEnabled = true
                         ContainerSettings.setTweaksEnabled(appContext, true)
                         markRestartNeeded()
                     },
-                ) {
-                    Text(stringResource(R.string.settings_tweaks_enable))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showTweaksConfirm = false }) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-            },
+                ),
+            ),
         )
     }
 
     if (installProgressVisible) {
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = {},
-            title = { Text(stringResource(R.string.settings_bootstrap_install_title)) },
-            text = {
+            dismissOnClickOutside = false,
+            title = stringResource(R.string.settings_bootstrap_install_title),
+            content = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(installPhaseText)
+                    Text(
+                        text = installPhaseText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = apple.label,
+                    )
                     if (installProgressFraction >= 0f) {
                         LinearProgressIndicator(
                             progress = { installProgressFraction },
-                            modifier = Modifier.fillMaxWidth(),
+                            color = apple.accent,
+                            trackColor = apple.secondaryFill,
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
                         )
                     } else {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        LinearProgressIndicator(
+                            color = apple.accent,
+                            trackColor = apple.secondaryFill,
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
+                        )
                     }
                     if (installDetailText.isNotEmpty()) {
                         Text(
                             text = installDetailText,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = apple.secondaryLabel,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
             },
-            confirmButton = {},
+            actions = emptyList(),
         )
     }
 
     installSummaryMsg?.let { msg ->
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { installSummaryMsg = null },
-            title = { Text(stringResource(R.string.settings_bootstrap_installed_title)) },
-            text = { Text(msg) },
-            confirmButton = {
-                TextButton(onClick = { installSummaryMsg = null }) {
-                    Text(stringResource(android.R.string.ok))
-                }
-            },
+            title = stringResource(R.string.settings_bootstrap_installed_title),
+            message = msg,
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(android.R.string.ok),
+                    bold = true,
+                    onClick = { installSummaryMsg = null },
+                ),
+            ),
         )
     }
 
     installErrorMsg?.let { msg ->
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { installErrorMsg = null },
-            title = { Text(stringResource(R.string.settings_bootstrap_install_failed_title)) },
-            text = { Text(msg) },
-            confirmButton = {
-                TextButton(onClick = { installErrorMsg = null }) {
-                    Text(stringResource(android.R.string.ok))
-                }
-            },
+            title = stringResource(R.string.settings_bootstrap_install_failed_title),
+            message = msg,
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(android.R.string.ok),
+                    bold = true,
+                    onClick = { installErrorMsg = null },
+                ),
+            ),
         )
     }
 
     if (showAlreadyInstalledDialog) {
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { showAlreadyInstalledDialog = false },
-            title = { Text(stringResource(R.string.settings_bootstrap_install_title)) },
-            text = { Text(stringResource(R.string.settings_bootstrap_already_installed)) },
-            confirmButton = {
-                TextButton(onClick = { showAlreadyInstalledDialog = false }) {
-                    Text(stringResource(android.R.string.ok))
-                }
-            },
+            title = stringResource(R.string.settings_bootstrap_install_title),
+            message = stringResource(R.string.settings_bootstrap_already_installed),
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(android.R.string.ok),
+                    bold = true,
+                    onClick = { showAlreadyInstalledDialog = false },
+                ),
+            ),
         )
     }
 
     if (showNotRunningDialog) {
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { showNotRunningDialog = false },
-            title = { Text(stringResource(R.string.settings_bootstrap_not_running_title)) },
-            text = { Text(stringResource(R.string.settings_bootstrap_not_running_message)) },
-            confirmButton = {
-                TextButton(onClick = { showNotRunningDialog = false }) {
-                    Text(stringResource(android.R.string.ok))
-                }
-            },
+            title = stringResource(R.string.settings_bootstrap_not_running_title),
+            message = stringResource(R.string.settings_bootstrap_not_running_message),
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(android.R.string.ok),
+                    bold = true,
+                    onClick = { showNotRunningDialog = false },
+                ),
+            ),
         )
     }
 
@@ -983,73 +937,102 @@ internal fun ToolboxTab(
                 }
             }
         }
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { uninstallRoots = null },
-            title = { Text(stringResource(R.string.settings_bootstrap_uninstall_title)) },
-            text = { Text(stringResource(R.string.settings_bootstrap_uninstall_confirm, roots.joinToString("\n"))) },
-            confirmButton = {
-                TextButton(onClick = { runUninstall(true) }) {
-                    Text(stringResource(R.string.settings_bootstrap_uninstall_restart))
-                }
-            },
-            dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { uninstallRoots = null }) {
-                        Text(stringResource(android.R.string.cancel))
-                    }
-                    TextButton(onClick = { runUninstall(false) }) {
-                        Text(stringResource(R.string.settings_bootstrap_uninstall_only))
-                    }
-                }
-            },
+            title = stringResource(R.string.settings_bootstrap_uninstall_title),
+            message = stringResource(R.string.settings_bootstrap_uninstall_confirm, roots.joinToString("\n")),
+            wide = true,
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(R.string.settings_bootstrap_uninstall_restart),
+                    bold = true,
+                    destructive = true,
+                    onClick = { runUninstall(true) },
+                ),
+                AppleAlertAction(
+                    label = stringResource(R.string.settings_bootstrap_uninstall_only),
+                    destructive = true,
+                    onClick = { runUninstall(false) },
+                ),
+                AppleAlertAction(
+                    label = stringResource(android.R.string.cancel),
+                    onClick = { uninstallRoots = null },
+                ),
+            ),
         )
     }
 
     if (uninstalling) {
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = {},
-            title = { Text(stringResource(R.string.settings_bootstrap_uninstall_title)) },
-            text = { Text(stringResource(R.string.settings_bootstrap_uninstalling)) },
-            confirmButton = {},
+            dismissOnClickOutside = false,
+            title = stringResource(R.string.settings_bootstrap_uninstall_title),
+            content = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    AppleActivityIndicator(size = 20.dp, color = apple.accent)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = stringResource(R.string.settings_bootstrap_uninstalling),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = apple.label,
+                    )
+                }
+            },
+            actions = emptyList(),
         )
     }
 
     uninstallResultMsg?.let { msg ->
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { uninstallResultMsg = null },
-            title = { Text(stringResource(R.string.settings_bootstrap_uninstall_title)) },
-            text = { Text(msg) },
-            confirmButton = {
-                TextButton(onClick = { uninstallResultMsg = null }) {
-                    Text(stringResource(android.R.string.ok))
-                }
-            },
+            title = stringResource(R.string.settings_bootstrap_uninstall_title),
+            message = msg,
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(android.R.string.ok),
+                    bold = true,
+                    onClick = { uninstallResultMsg = null },
+                ),
+            ),
         )
     }
 
     uninstallError?.let { msg ->
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { uninstallError = null },
-            title = { Text(stringResource(R.string.settings_bootstrap_uninstall_title)) },
-            text = { Text(msg) },
-            confirmButton = {
-                TextButton(onClick = { uninstallError = null }) {
-                    Text(stringResource(android.R.string.ok))
-                }
-            },
+            title = stringResource(R.string.settings_bootstrap_uninstall_title),
+            message = msg,
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(android.R.string.ok),
+                    bold = true,
+                    onClick = { uninstallError = null },
+                ),
+            ),
         )
     }
 
     if (showLegacyDeleteDialog) {
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { showLegacyDeleteDialog = false },
-            title = { Text(stringResource(R.string.settings_bootstrap_legacy_title)) },
-            text = { Text(stringResource(R.string.settings_bootstrap_legacy_confirm)) },
-            confirmButton = {
-                TextButton(
+            title = stringResource(R.string.settings_bootstrap_legacy_title),
+            message = stringResource(R.string.settings_bootstrap_legacy_confirm),
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(android.R.string.cancel),
+                    onClick = { showLegacyDeleteDialog = false },
+                ),
+                AppleAlertAction(
+                    label = stringResource(R.string.settings_bootstrap_legacy_delete),
+                    bold = true,
+                    destructive = true,
                     onClick = {
                         showLegacyDeleteDialog = false
-                        if (bootstrapBusy) return@TextButton
+                        if (bootstrapBusy) return@AppleAlertAction
                         bootstrapBusy = true
                         legacyDeleting = true
                         scope.launch(Dispatchers.IO) {
@@ -1068,37 +1051,47 @@ internal fun ToolboxTab(
                             }
                         }
                     },
-                ) {
-                    Text(stringResource(R.string.settings_bootstrap_legacy_delete))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showLegacyDeleteDialog = false }) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-            },
+                ),
+            ),
         )
     }
 
     if (legacyDeleting) {
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = {},
-            title = { Text(stringResource(R.string.settings_bootstrap_legacy_title)) },
-            text = { Text(stringResource(R.string.settings_bootstrap_legacy_deleting)) },
-            confirmButton = {},
+            dismissOnClickOutside = false,
+            title = stringResource(R.string.settings_bootstrap_legacy_title),
+            content = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    AppleActivityIndicator(size = 20.dp, color = apple.accent)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = stringResource(R.string.settings_bootstrap_legacy_deleting),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = apple.label,
+                    )
+                }
+            },
+            actions = emptyList(),
         )
     }
 
     if (legacyDeleteFailed) {
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { legacyDeleteFailed = false },
-            title = { Text(stringResource(R.string.settings_bootstrap_legacy_title)) },
-            text = { Text(stringResource(R.string.settings_bootstrap_legacy_failed)) },
-            confirmButton = {
-                TextButton(onClick = { legacyDeleteFailed = false }) {
-                    Text(stringResource(android.R.string.ok))
-                }
-            },
+            title = stringResource(R.string.settings_bootstrap_legacy_title),
+            message = stringResource(R.string.settings_bootstrap_legacy_failed),
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(android.R.string.ok),
+                    bold = true,
+                    onClick = { legacyDeleteFailed = false },
+                ),
+            ),
         )
     }
 }

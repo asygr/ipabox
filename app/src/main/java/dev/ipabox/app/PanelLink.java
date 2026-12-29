@@ -175,8 +175,11 @@ final class PanelLink {
 
     void sensor(long nanos, int sensor, float x, float y, float z) {
         ByteBuffer b = packet(SENSOR).putInt(sensor).putFloat(x).putFloat(y).putFloat(z);
-        if (sensor == MotionSensors.ORIENTATION) sendInput(true, nanos, b);
-        else sendSensor(nanos, b);
+        if (sensor == MotionSensors.ORIENTATION || sensor == MotionSensors.AMBIENT_LIGHT) {
+            sendInput(true, nanos, b);
+        } else {
+            sendSensor(nanos, b);
+        }
     }
 
     void deviceMotion(long nanos, float[] m) {

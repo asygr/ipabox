@@ -190,14 +190,14 @@ final class LazyStore {
         final long doneBytes;
         final long totalBytes;
         final long fetchedBytes;
-        final long failedAtSec;
+        final long failedAtMs;
         final boolean prefetchDone;
 
-        Progress(long doneBytes, long totalBytes, long fetchedBytes, long failedAtSec, boolean prefetchDone) {
+        Progress(long doneBytes, long totalBytes, long fetchedBytes, long failedAtMs, boolean prefetchDone) {
             this.doneBytes = doneBytes;
             this.totalBytes = totalBytes;
             this.fetchedBytes = fetchedBytes;
-            this.failedAtSec = failedAtSec;
+            this.failedAtMs = failedAtMs;
             this.prefetchDone = prefetchDone;
         }
 
@@ -206,7 +206,9 @@ final class LazyStore {
         }
 
         boolean isFailing() {
-            return failedAtSec > 0 && (System.currentTimeMillis() / 1000L - failedAtSec) <= 6L;
+            if (failedAtMs <= 0L) return false;
+            long ageMs = System.currentTimeMillis() - failedAtMs;
+            return ageMs >= -5_000L && ageMs <= 6_000L;
         }
     }
 
@@ -267,8 +269,11 @@ final class LazyStore {
                 if (p == null) {
                     hide();
                 } else if (p.isFailing()) {
+                    firstBytes = lastBytes = p.fetchedBytes;
+                    grewAt = 0L;
                     show(activity.getString(R.string.lazy_fetch_offline));
                 } else if (p.isPrefetching()) {
+                    firstBytes = lastBytes = p.fetchedBytes;
                     grewAt = 0L;
                     int pct = (int) Math.min(99L, (p.doneBytes * 100L) / Math.max(1L, p.totalBytes));
                     show(activity.getString(R.string.lazy_fetch_percent, pct));

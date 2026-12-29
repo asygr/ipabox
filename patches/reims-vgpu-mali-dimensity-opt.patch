@@ -1,0 +1,182 @@
+diff --git a/crates/reims-vgpu-vulkan/src/core/platform/resource.rs b/crates/reims-vgpu-vulkan/src/core/platform/resource.rs
+index 1515ab9..37c95bd 100644
+--- a/crates/reims-vgpu-vulkan/src/core/platform/resource.rs
++++ b/crates/reims-vgpu-vulkan/src/core/platform/resource.rs
+@@ -74,6 +74,11 @@ pub trait Buffer<P: Platform>: GpuResource<P> {
+     /// the last, which brings the range alone to its GPU copy. A `didModifyRange:` may bring more
+     /// of a buffer the GPU wrote nothing of, as an AMD Mac's does.
+     fn did_modify_range_only(&self, range: NsRange);
++    /// No Metal counterpart: flushes host writes in `[start..end)` of a scratch Shared buffer
++    /// on devices whose Shared memory type is not host-coherent.
++    fn flush_host_writes(&self, start: u64, end: u64) {
++        let _ = (start, end);
++    }
+     /// No Metal counterpart: whether a command may have written the GPU's own copy of a `Managed`
+     /// buffer, from which on a `didModifyRange:` brings the range alone. A buffer made again for a
+     /// VM that comes back is a new one, which a use for writing has it be so again.
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
+index 9d7f832..b12b17e 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/buffer.rs
+@@ -1460,6 +1460,7 @@ pub fn scratch_of_length(
+     let began = clock.now_mono();
+     let shared = rt::MemoryClass::Shared;
+     let block = take(device, sel, shared, length, BlockHolds::Buffers).ok()?;
++    let _ = block.announce_host_coherence_unwritten();
+     let taken = clock.now_mono();
+     let allocations = pool_allocations_here().wrapping_sub(allocated);
+     let made = device.rt().new_buffer(block.id, 0, length, None);
+@@ -4062,6 +4063,12 @@ impl Buffer<RtPlatform> for RtObj<RtBuffer> {
+         self.modified(range, true);
+     }
+ 
++    fn flush_host_writes(&self, start: u64, end: u64) {
++        if let Some(rt) = self.rt.get() {
++            rt.flush_host_writes(start, end);
++        }
++    }
++
+     /// rt's `Buffer::device_copy_written`.
+     fn gpu_wrote(&self) -> bool {
+         self.rt.get().is_some_and(rt::Buffer::device_copy_written)
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
+index 3e34b0d..f0fce45 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/copied.rs
+@@ -862,6 +862,10 @@ fn register_copied(
+     kind: Kind,
+     release: NoCopyDeallocator,
+ ) -> Result<rt::Block, Uncopied> {
++    // Initial [0..cap] bytes are now written into `copy` by Copied::new / Copied::new_home;
++    // opt into write-time coherence flushing so non-coherent devices flush only dirty ranges
++    // instead of the whole block on every submission.
++    let _ = taken.announce_host_coherence();
+     if kind == Kind::Merges {
+         // SAFETY: both contiguous and scattered imports hold this mapped block.
+         copied.shadow_reads = unsafe { shared_reads_slow(copied.copy, taken.len.to_usize()) };
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
+index 7ad03b0..97244c5 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
+@@ -1344,6 +1344,19 @@ fn limit_beside_the_guest(guest_ram: u64, host: Option<u64>) -> u64 {
+     })
+ }
+ 
++/// Default host-memory cap on Android unified-memory GPUs when `memory_map_is_partial` leaves
++/// `guest_ram` unset (`None`): bounds `rt-host-bytes`, `recommendedMaxWorkingSetSize`, and
++/// `surface_cache` `cache_budget` so `libgpuhost.so` stays below Android's zRAM/`kswapd0` cliff
++/// while keeping ample headroom above the old 1 GiB surface-slab cap.
++#[cfg(target_os = "android")]
++fn android_uma_memory_limit(host: Option<u64>) -> u64 {
++    const MIB: u64 = 1 << 20;
++    const FALLBACK: u64 = 1536 * MIB;
++    const FLOOR: u64 = 1024 * MIB;
++    const CEILING: u64 = 1792 * MIB;
++    host.map_or(FALLBACK, |h| ((h / 10) >> 20 << 20).clamp(FLOOR, CEILING))
++}
++
+ /// `bytes` of the GPU's memory, held to `limit`, what a device whose GPU shares the host's memory
+ /// may hold of it ([`limit_beside_the_guest`]); a GPU with memory of its own has none.
+ fn within_limit(bytes: u64, limit: Option<u64>) -> u64 {
+@@ -1453,6 +1466,11 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
+             let host = crate::os::compile_helper::host_memory();
+             Some(limit_beside_the_guest(ram, host))
+         }
++        #[cfg(target_os = "android")]
++        None if shares => {
++            let host = crate::os::compile_helper::host_memory();
++            Some(android_uma_memory_limit(host))
++        }
+         limit => limit,
+     };
+     let memory_limit = options.host_memory_limit;
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+index d444ac6..b9446de 100644
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -578,7 +578,14 @@ fn deferred_budget(features: u64, own_memory: u64) -> u64 {
+ /// writes them back (job 64350).
+ fn cache_budget(own_memory: u64, unified: bool) -> u64 {
+     if unified {
+-        own_memory / 2
++        #[cfg(target_os = "android")]
++        {
++            (own_memory / 3).min(512 << 20)
++        }
++        #[cfg(not(target_os = "android"))]
++        {
++            own_memory / 2
++        }
+     } else {
+         own_memory / 3 * 2
+     }
+diff --git a/crates/reims-vgpu/src/graphics/decode/surface_cache.rs b/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
+index e690510..d4acbf1 100644
+--- a/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
++++ b/crates/reims-vgpu/src/graphics/decode/surface_cache.rs
+@@ -12282,6 +12282,7 @@ impl<P: Platform> Caches<P> {
+         // the cache's pages, which the kext holds wired while the block is named and the guest's
+         // CPU does not write while the command buffer whose encode reads them is in flight.
+         unsafe { pages.copy(&[(span, buffer.contents().as_ptr::<u8>())], false) };
++        buffer.flush_host_writes(0, length);
+         Ok(buffer)
+     }
+ 
+@@ -13590,6 +13591,25 @@ fn addresses<P: Platform>(places: &[Place], pieces: &[Piece<P>]) -> Vec<(Range<u
+         .collect()
+ }
+ 
++/// Flushes the written `[min_at..max_end)` byte span of each staging piece referenced by `places`.
++fn flush_places(places: &[Place], piece_count: usize, mut flush: impl FnMut(usize, u64, u64)) {
++    let mut bounds = vec![(u64::MAX, 0u64); piece_count];
++    for place in places {
++        let len = place.bytes.end.saturating_sub(place.bytes.start);
++        if len == 0 {
++            continue;
++        }
++        let b = &mut bounds[place.piece];
++        b.0 = b.0.min(place.at);
++        b.1 = b.1.max(place.at + len);
++    }
++    for (i, (start, end)) in bounds.into_iter().enumerate() {
++        if start < end {
++            flush(i, start, end);
++        }
++    }
++}
++
+ /// What lands the staged copies of a synchronize into the pages ([`Caches::synchronize`]): the
+ /// CPU's copy of each one's pieces into its pages, and the pieces given back, once the guest's
+ /// command buffer that holds the copies has completed, on the caches' own threads, in the block's
+@@ -13894,6 +13914,9 @@ impl<P: Platform> Drop for OwedRead<P> {
+                 }
+             }
+         }
++        flush_places(&self.places, self.pieces.len(), |i, s, e| {
++            self.pieces[i].flush_host_writes(s, e);
++        });
+         self.copied.staged(FILLS.took(&self.timed, at));
+         self.made.land();
+     }
+@@ -15002,6 +15025,9 @@ fn copy_on<P: Platform>(
+                 // SAFETY: each place's bytes of its new piece's Shared bytes, which no GPU
+                 // work uses yet; the pages are named, so wired.
+                 unsafe { copied.copy(&spans, false) };
++                flush_places(&reads, pieces.len(), |i, s, e| {
++                    pieces[i].flush_host_writes(s, e);
++                });
+             }
+             (Way::Out, _) => {}
+         }
+@@ -15126,6 +15152,11 @@ fn copy_on<P: Platform>(
+             );
+             from += bytes;
+         }
++        if !deferred {
++            flush_places(&packed.places, pieces.len(), |i, s, e| {
++                pieces[i].flush_host_writes(s, e);
++            });
++        }
+         moved = true;
+         cache.staged = true;
+         FILLS.copied(from);

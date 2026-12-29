@@ -82,6 +82,7 @@ public final class ContainerSettings {
     private static final String KEY_APP_LANGUAGE = "app_language";
     private static final String KEY_LAUNCHER_COLUMNS = "launcher_grid_columns";
     private static final String KEY_HIDE_APP_LABELS = "launcher_hide_app_labels";
+    private static final String KEY_LIQUID_GLASS_TAB_BAR = "appearance_liquid_glass_tab_bar";
     private static final String KEY_HIDDEN_APPS = "launcher_hidden_apps";
     private static final String KEY_PINNED_APPS = "launcher_pinned_apps";
     private static final String KEY_UNPINNED_USER_APPS = "launcher_unpinned_user_apps";
@@ -440,6 +441,14 @@ public final class ContainerSettings {
 
     public static void setHideAppLabelsEnabled(Context c, boolean enabled) {
         prefs(c).edit().putBoolean(KEY_HIDE_APP_LABELS, enabled).apply();
+    }
+
+    public static boolean isLiquidGlassTabBarEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_LIQUID_GLASS_TAB_BAR, false);
+    }
+
+    public static void setLiquidGlassTabBarEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean(KEY_LIQUID_GLASS_TAB_BAR, enabled).apply();
     }
 
     public static Set<String> getHiddenApps(Context c) {

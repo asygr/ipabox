@@ -22,7 +22,8 @@ import android.view.WindowManager;
  * events to ikernel over the panel link when iOS requests sensor updates ('IDSR').
  */
 final class MotionSensors implements SensorEventListener {
-    static final int ACCELEROMETER = 1, GYRO = 2, MAGNETOMETER = 3, DEVICE_MOTION = 4, ORIENTATION = 5;
+    static final int ACCELEROMETER = 1, GYRO = 2, MAGNETOMETER = 3, DEVICE_MOTION = 4,
+            ORIENTATION = 5, AMBIENT_LIGHT = 6;
     private static final int FASTEST_US = 5000;
     private static final float G = SensorManager.GRAVITY_EARTH;
 
@@ -44,6 +45,7 @@ final class MotionSensors implements SensorEventListener {
     private DeviceMotionListener motion;
 
     private final Sensor gravity;
+    private final AmbientLight light;
     private int displayOrientation = 1;
     private int flatOrientation;
     private int held;
@@ -72,6 +74,7 @@ final class MotionSensors implements SensorEventListener {
         }
         thread.start();
         handler = new Handler(thread.getLooper());
+        light = manager != null ? new AmbientLight(manager, link, handler) : null;
         displayListener = new DisplayManager.DisplayListener() {
             @Override public void onDisplayAdded(int id) { cachedPortraitRotation = readPortraitSensorRotation(); }
             @Override public void onDisplayRemoved(int id) { cachedPortraitRotation = readPortraitSensorRotation(); }
@@ -105,6 +108,10 @@ final class MotionSensors implements SensorEventListener {
     }
 
     private void rateOnHandler(int sensor, int us) {
+        if (sensor == AMBIENT_LIGHT) {
+            if (light != null) light.rate(us);
+            return;
+        }
         if (manager == null || sensor < 1 || sensor > 5 || micros[sensor] == us) return;
         if (us != 0) cachedPortraitRotation = readPortraitSensorRotation();
         if (sensor == DEVICE_MOTION) {
@@ -172,6 +179,7 @@ final class MotionSensors implements SensorEventListener {
             motion = null;
         }
         manager.unregisterListener(orientation);
+        if (light != null) light.off();
         handler.removeCallbacks(pulseFollowup);
         java.util.Arrays.fill(micros, 0);
         flatOrientation = 0;

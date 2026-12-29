@@ -81,6 +81,16 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import dev.ipabox.app.ui.theme.AppleActivityIndicator
+import dev.ipabox.app.ui.theme.AppleAlertAction
+import dev.ipabox.app.ui.theme.AppleAlertDialog
+import dev.ipabox.app.ui.theme.AppleHairlineDivider
+import dev.ipabox.app.ui.theme.AppleNavigationBar
+import dev.ipabox.app.ui.theme.AppleSegmentedControl
+import dev.ipabox.app.ui.theme.AppleStatusPill
+import dev.ipabox.app.ui.theme.AppleSwitch
+import dev.ipabox.app.ui.theme.AppleTextField
+import dev.ipabox.app.ui.theme.AppleTintedButton
 import dev.ipabox.app.ui.theme.IpaBoxTheme
 import dev.ipabox.app.ui.theme.IpaBoxThemeTokens
 import kotlinx.coroutines.Dispatchers
@@ -243,65 +253,27 @@ private fun MockLocationScreen(onBack: () -> Unit) {
         }
     }
 
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val apple = IpaBoxThemeTokens.apple
 
     Scaffold(
-        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        containerColor = apple.groupedBackground,
         topBar = {
-            LargeTopAppBar(
-                scrollBehavior = scrollBehavior,
-                title = {
-                    Text(
-                        text = stringResource(R.string.mock_loc_title),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+            AppleNavigationBar(
+                title = stringResource(R.string.mock_loc_title),
+                scrolled = true,
+                showTitleWhenExpanded = true,
+                backLabel = null,
+                onBack = onBack,
+                actions = {
+                    AppleStatusPill(
+                        text = stringResource(
+                            if (enabled) R.string.mock_loc_badge_on else R.string.mock_loc_badge_off,
+                        ),
+                        dotColor = if (enabled) apple.green else apple.gray,
+                        textColor = if (enabled) apple.greenText else apple.secondaryLabel,
+                        modifier = Modifier.padding(end = 8.dp),
                     )
                 },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Surface(
-                            shape = androidx.compose.foundation.shape.CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier.size(38.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                                    contentDescription = stringResource(R.string.back),
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                        }
-                    }
-                },
-                actions = {
-                    Surface(
-                        color = if (enabled) {
-                            IpaBoxThemeTokens.status.ok.copy(alpha = 0.16f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHighest
-                        },
-                        shape = RoundedCornerShape(50),
-                        modifier = Modifier.padding(end = 12.dp),
-                    ) {
-                        Text(
-                            text = stringResource(
-                                if (enabled) R.string.mock_loc_badge_on else R.string.mock_loc_badge_off,
-                            ),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (enabled) {
-                                IpaBoxThemeTokens.status.ok
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                ),
             )
         },
     ) { innerPadding ->
@@ -341,7 +313,7 @@ private fun MockLocationScreen(onBack: () -> Unit) {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Switch(
+                        AppleSwitch(
                             checked = enabled,
                             onCheckedChange = { on ->
                                 enabled = on
@@ -350,7 +322,7 @@ private fun MockLocationScreen(onBack: () -> Unit) {
                             },
                         )
                     }
-                    HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                    AppleHairlineDivider(startIndent = 16.dp)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
@@ -373,7 +345,7 @@ private fun MockLocationScreen(onBack: () -> Unit) {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Switch(
+                        AppleSwitch(
                             checked = jitter,
                             onCheckedChange = { on ->
                                 jitter = on
@@ -417,32 +389,28 @@ private fun MockLocationScreen(onBack: () -> Unit) {
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        SingleChoiceSegmentedButtonRow {
-                            val providers = listOf(
-                                MockLocationStore.MAP_AMAP to R.string.mock_loc_layer_amap,
-                                MockLocationStore.MAP_OSM to R.string.mock_loc_layer_osm,
-                            )
-                            providers.forEachIndexed { idx, (mode, labelRes) ->
-                                SegmentedButton(
-                                    selected = mapProvider == mode,
-                                    onClick = {
-                                        if (mapProvider != mode) {
-                                            mapProvider = mode
-                                            MockLocationStore.setMapProvider(appContext, mode)
-                                            if (mapReady) {
-                                                webViewRef?.evaluateJavascript(
-                                                    "window.setLayer($mode); window.setPin($activeLat, $activeLng);",
-                                                    null,
-                                                )
-                                            }
-                                        }
-                                    },
-                                    shape = SegmentedButtonDefaults.itemShape(index = idx, count = providers.size),
-                                ) {
-                                    Text(text = stringResource(labelRes), style = MaterialTheme.typography.labelSmall)
+                        val providers = listOf(
+                            MockLocationStore.MAP_AMAP to R.string.mock_loc_layer_amap,
+                            MockLocationStore.MAP_OSM to R.string.mock_loc_layer_osm,
+                        )
+                        AppleSegmentedControl(
+                            options = providers.map { stringResource(it.second) },
+                            selectedIndex = providers.indexOfFirst { it.first == mapProvider }.coerceAtLeast(0),
+                            onSelect = { idx ->
+                                val mode = providers[idx].first
+                                if (mapProvider != mode) {
+                                    mapProvider = mode
+                                    MockLocationStore.setMapProvider(appContext, mode)
+                                    if (mapReady) {
+                                        webViewRef?.evaluateJavascript(
+                                            "window.setLayer($mode); window.setPin($activeLat, $activeLng);",
+                                            null,
+                                        )
+                                    }
                                 }
-                            }
-                        }
+                            },
+                            modifier = Modifier.width(132.dp),
+                        )
                     }
 
                     Box(
@@ -532,7 +500,7 @@ private fun MockLocationScreen(onBack: () -> Unit) {
                                 text = activeLabel,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
@@ -571,11 +539,10 @@ private fun MockLocationScreen(onBack: () -> Unit) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        OutlinedTextField(
+                        AppleTextField(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
-                            label = { Text(stringResource(R.string.mock_loc_search_hint)) },
-                            singleLine = true,
+                            placeholder = stringResource(R.string.mock_loc_search_hint),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(onSearch = { runSearch() }),
                             modifier = Modifier.weight(1f),
@@ -585,10 +552,7 @@ private fun MockLocationScreen(onBack: () -> Unit) {
                             enabled = !searching && searchQuery.isNotBlank(),
                         ) {
                             if (searching) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                )
+                                AppleActivityIndicator(size = 18.dp, color = androidx.compose.ui.graphics.Color.White)
                             } else {
                                 Icon(
                                     imageVector = Icons.Outlined.Search,
@@ -606,7 +570,7 @@ private fun MockLocationScreen(onBack: () -> Unit) {
                         ) {
                             Column {
                                 searchResults.forEachIndexed { idx, hit ->
-                                    if (idx > 0) HorizontalDivider()
+                                    if (idx > 0) AppleHairlineDivider(startIndent = 0.dp)
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier
@@ -629,7 +593,7 @@ private fun MockLocationScreen(onBack: () -> Unit) {
                                                 text = hit.name,
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
+                                                maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                             Text(
@@ -650,19 +614,17 @@ private fun MockLocationScreen(onBack: () -> Unit) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        OutlinedTextField(
+                        AppleTextField(
                             value = latInput,
                             onValueChange = { latInput = it },
-                            label = { Text(stringResource(R.string.mock_loc_lat)) },
-                            singleLine = true,
+                            placeholder = stringResource(R.string.mock_loc_lat),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.weight(1f),
                         )
-                        OutlinedTextField(
+                        AppleTextField(
                             value = lngInput,
                             onValueChange = { lngInput = it },
-                            label = { Text(stringResource(R.string.mock_loc_lng)) },
-                            singleLine = true,
+                            placeholder = stringResource(R.string.mock_loc_lng),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.weight(1f),
                         )
@@ -709,7 +671,7 @@ private fun MockLocationScreen(onBack: () -> Unit) {
                         )
                     } else {
                         favorites.forEachIndexed { index, fav ->
-                            if (index > 0) HorizontalDivider(modifier = Modifier.padding(start = 16.dp))
+                            if (index > 0) AppleHairlineDivider(startIndent = 16.dp)
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
@@ -731,7 +693,7 @@ private fun MockLocationScreen(onBack: () -> Unit) {
                                     Text(
                                         text = fav.name,
                                         style = MaterialTheme.typography.bodyLarge,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
@@ -762,20 +724,24 @@ private fun MockLocationScreen(onBack: () -> Unit) {
     }
 
     if (showAddFavDialog) {
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { showAddFavDialog = false },
-            title = { Text(stringResource(R.string.mock_loc_save_fav)) },
-            text = {
-                OutlinedTextField(
+            title = stringResource(R.string.mock_loc_save_fav),
+            content = {
+                AppleTextField(
                     value = favNameInput,
                     onValueChange = { favNameInput = it },
-                    label = { Text(stringResource(R.string.mock_loc_fav_name_hint)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = stringResource(R.string.mock_loc_fav_name_hint),
                 )
             },
-            confirmButton = {
-                Button(
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(android.R.string.cancel),
+                    onClick = { showAddFavDialog = false },
+                ),
+                AppleAlertAction(
+                    label = stringResource(android.R.string.ok),
+                    bold = true,
                     onClick = {
                         val name = favNameInput.trim().ifEmpty {
                             String.format(Locale.US, "%.4f, %.4f", activeLat, activeLng)
@@ -789,15 +755,8 @@ private fun MockLocationScreen(onBack: () -> Unit) {
                         MockLocationStore.setLocation(appContext, activeLat, activeLng, 35f, name)
                         showAddFavDialog = false
                     },
-                ) {
-                    Text(stringResource(android.R.string.ok))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddFavDialog = false }) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-            },
+                ),
+            ),
         )
     }
 }
@@ -808,7 +767,7 @@ private fun FilledTonalIconTextButton(
     text: String,
     onClick: () -> Unit,
 ) {
-    OutlinedButton(onClick = onClick) {
+    AppleTintedButton(onClick = onClick, pill = true) {
         Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(16.dp))
         Spacer(modifier = Modifier.width(6.dp))
         Text(text = text, maxLines = 1)

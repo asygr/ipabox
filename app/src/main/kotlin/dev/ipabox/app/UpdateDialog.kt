@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth;
 import androidx.compose.foundation.layout.height;
 import androidx.compose.foundation.layout.heightIn;
 import androidx.compose.foundation.rememberScrollState;
+import androidx.compose.foundation.shape.RoundedCornerShape;
 import androidx.compose.foundation.verticalScroll;
 import androidx.compose.material3.AlertDialog;
 import androidx.compose.material3.Button;
@@ -32,9 +33,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import dev.ipabox.app.ui.theme.AppleAlertAction
+import dev.ipabox.app.ui.theme.AppleAlertDialog
 import dev.ipabox.app.ui.theme.IpaBoxThemeTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -103,75 +107,23 @@ internal fun UpdateDialog(
         }
     }
 
-    AlertDialog(
-        onDismissRequest = {
-            if (!downloading) onDismiss()
-        },
-        title = {
-            Text(stringResource(R.string.update_available_title, info.tag))
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = versionSubtitle,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
+    val apple = IpaBoxThemeTokens.apple
+    val updateActions = buildList {
+        if (info.apkUrl != null) {
+            val ready = cachedFile
+            if (ready != null) {
+                add(
+                    AppleAlertAction(
+                        label = stringResource(R.string.update_install_now),
+                        bold = true,
+                        onClick = { triggerInstall(ready) },
+                    ),
                 )
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 220.dp)
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    Text(
-                        text = info.notes.ifBlank { stringResource(R.string.update_no_notes) },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                if (downloading) {
-                    Spacer(modifier = Modifier.height(2.dp))
-                    if (totalBytes > 0L) {
-                        val fraction = (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-                        LinearProgressIndicator(
-                            progress = { fraction },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Text(
-                            text = stringResource(
-                                R.string.update_downloading,
-                                Setup.bytes(downloadedBytes),
-                                Setup.bytes(totalBytes),
-                                (fraction * 100f).toInt(),
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    }
-                }
-
-                errorText?.let { err ->
-                    Text(
-                        text = err,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = IpaBoxThemeTokens.status.error,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            if (info.apkUrl != null) {
-                val ready = cachedFile
-                if (ready != null) {
-                    Button(onClick = { triggerInstall(ready) }) {
-                        Text(stringResource(R.string.update_install_now))
-                    }
-                } else {
-                    Button(
+            } else {
+                add(
+                    AppleAlertAction(
+                        label = stringResource(R.string.update_download_install),
+                        bold = true,
                         enabled = !downloading,
                         onClick = {
                             cancelFlag.set(false)
@@ -208,49 +160,122 @@ internal fun UpdateDialog(
                                 }
                             }
                         },
-                    ) {
-                        Text(stringResource(R.string.update_download_install))
-                    }
-                }
-            } else {
-                Button(onClick = {
-                    openReleasePage()
-                    onDismiss()
-                }) {
-                    Text(stringResource(R.string.update_open_release))
-                }
+                    ),
+                )
             }
-        },
-        dismissButton = {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (info.apkUrl != null && !downloading) {
-                    TextButton(onClick = ::openReleasePage) {
-                        Text(stringResource(R.string.update_open_release))
-                    }
-                }
-                if (allowSkip && !downloading) {
-                    TextButton(onClick = {
+        } else {
+            add(
+                AppleAlertAction(
+                    label = stringResource(R.string.update_open_release),
+                    bold = true,
+                    onClick = {
+                        openReleasePage()
+                        onDismiss()
+                    },
+                ),
+            )
+        }
+        if (info.apkUrl != null && !downloading) {
+            add(
+                AppleAlertAction(
+                    label = stringResource(R.string.update_open_release),
+                    onClick = ::openReleasePage,
+                ),
+            )
+        }
+        if (allowSkip && !downloading) {
+            add(
+                AppleAlertAction(
+                    label = stringResource(R.string.update_skip),
+                    onClick = {
                         onSkipVersion?.invoke(info.tag)
                         onDismiss()
-                    }) {
-                        Text(stringResource(R.string.update_skip))
-                    }
-                }
-                TextButton(onClick = {
+                    },
+                ),
+            )
+        }
+        add(
+            AppleAlertAction(
+                label = stringResource(
+                    when {
+                        downloading -> R.string.cancel
+                        allowSkip -> R.string.update_later
+                        else -> R.string.update_close
+                    },
+                ),
+                onClick = {
                     cancelFlag.set(true)
                     onDismiss()
-                }) {
+                },
+            ),
+        )
+    }
+
+    AppleAlertDialog(
+        onDismissRequest = { if (!downloading) onDismiss() },
+        dismissOnClickOutside = !downloading,
+        title = stringResource(R.string.update_available_title, info.tag),
+        message = versionSubtitle,
+        wide = true,
+        content = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
                     Text(
-                        stringResource(
-                            when {
-                                downloading -> R.string.cancel
-                                allowSkip -> R.string.update_later
-                                else -> R.string.update_close
-                            },
-                        ),
+                        text = info.notes.ifBlank { stringResource(R.string.update_no_notes) },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = apple.secondaryLabel,
+                    )
+                }
+
+                if (downloading) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    if (totalBytes > 0L) {
+                        val fraction = (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            color = apple.accent,
+                            trackColor = apple.secondaryFill,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(50)),
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.update_downloading,
+                                Setup.bytes(downloadedBytes),
+                                Setup.bytes(totalBytes),
+                                (fraction * 100f).toInt(),
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = apple.secondaryLabel,
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            color = apple.accent,
+                            trackColor = apple.secondaryFill,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(50)),
+                        )
+                    }
+                }
+
+                errorText?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = IpaBoxThemeTokens.status.error,
                     )
                 }
             }
         },
+        actions = updateActions,
     )
 }

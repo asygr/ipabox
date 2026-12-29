@@ -1,0 +1,1160 @@
+diff --git a/crates/metal2vulkan-runtime/src/buffer.rs b/crates/metal2vulkan-runtime/src/buffer.rs
+index be8075ab..30c0117d 100644
+--- a/crates/metal2vulkan-runtime/src/buffer.rs
++++ b/crates/metal2vulkan-runtime/src/buffer.rs
+@@ -414,6 +414,21 @@ impl Device {
+                     if block.copies_on_events() {
+                         (self.core().work).private_changed(block.memory.id, (offset + from, end));
+                     }
++                    if block.is_coherence_announced() {
++                        if let Some(coherence) = &self.core().coherence {
++                            let range = crate::coherence::Range::of_block(
++                                &block.memory,
++                                offset + from,
++                                end - (offset + from),
++                                coherence.atom,
++                            );
++                            coherence.flush(
++                                self.core(),
++                                crate::coherence::Point::Reach,
++                                range.as_slice(),
++                            );
++                        }
++                    }
+                     if block.memory.len > MemoryClass::Shared.block_len() {
+                         let part = Part::LongTakeZeroWrite;
+                         (self.core().counters).timed(part, length - from, nanos, false);
+@@ -1011,6 +1026,36 @@ impl Buffer {
+         self.inner.offset
+     }
+ 
++    /// No Metal counterpart: flushes `[start..end)` of a `coherence_announced` Shared
++    /// buffer's mapped bytes so a non-coherent GPU sees the host's writes before the next
++    /// submission.
++    pub fn flush_host_writes(&self, start: u64, end: u64) {
++        if start >= end {
++            return;
++        }
++        let inner = &self.inner;
++        if inner.copy.is_some() || !inner.block.is_coherence_announced() {
++            return;
++        }
++        if let Some(coherence) = &self.device.core().coherence {
++            let start = start.min(inner.length);
++            let end = end.min(inner.length);
++            if start < end {
++                let range = crate::coherence::Range::of_block(
++                    &inner.block.memory,
++                    inner.offset + start,
++                    end - start,
++                    coherence.atom,
++                );
++                coherence.flush(
++                    self.device.core(),
++                    crate::coherence::Point::Reach,
++                    range.as_slice(),
++                );
++            }
++        }
++    }
++
+     /// The device it was made on.
+     pub(crate) fn device(&self) -> &Device {
+         &self.device
+@@ -1142,6 +1187,13 @@ pub(crate) trait BufferObject {
+         inner.copy.is_none() && inner.block.memory.class == MemoryClass::Shared
+     }
+ 
++    /// Whether this buffer's block flushes host writes at write time
++    /// (`crate::Block::announce_host_coherence`).
++    fn is_coherence_announced(&self) -> bool {
++        let inner = self.object();
++        inner.copy.is_none() && inner.block.is_coherence_announced()
++    }
++
+     /// Its textures over its device copy in images of their own, where it is a Managed buffer
+     /// with a device copy and has one (`crate::over::ManagedOvers`).
+     fn managed_overs(&self) -> Option<&ManagedOvers> {
+diff --git a/crates/metal2vulkan-runtime/src/coherence.rs b/crates/metal2vulkan-runtime/src/coherence.rs
+index a9ac8056..0b8be571 100644
+--- a/crates/metal2vulkan-runtime/src/coherence.rs
++++ b/crates/metal2vulkan-runtime/src/coherence.rs
+@@ -128,7 +128,7 @@ impl Range {
+     /// block (`shared_dmabuf_memory_type` is always `HOST_COHERENT`), a coherent import, an export,
+     /// or no bytes.
+     pub(crate) fn of_block(memory: &Memory, offset: u64, len: u64, atom: u64) -> Option<Range> {
+-        let needs_coherence = block_needs_coherence(memory.own, memory.is_exported_dmabuf());
++        let needs_coherence = block_needs_coherence(memory.own, memory.is_exported_dmabuf_coherent());
+         if memory.class != MemoryClass::Shared || !needs_coherence || memory.mapping.is_none() {
+             return None;
+         }
+@@ -205,6 +205,8 @@ pub(crate) struct Recorded {
+     pub(crate) atom: u64,
+     /// What its commands may write, as they name it.
+     pub(crate) writes: Writes,
++    /// Subset of `writes` whose blocks do not announce host coherence at write time.
++    pub(crate) unannounced_writes: Writes,
+     /// The heaps' blocks it declares with `use_heap`, each once.
+     pub(crate) heaps: Vec<crate::memory::BlockId>,
+     /// What its commands reach, as its commit found it: each submission that carries a segment of
+@@ -214,9 +216,13 @@ pub(crate) struct Recorded {
+ }
+ 
+ impl Recorded {
+-    /// A command may write `range`; nothing for `None`.
+-    pub(crate) fn wrote(&mut self, range: Option<Range>) {
++    /// A command may write `range`; nothing for `None`. `announced` is true when the
++    /// backing block flushes host writes at write time (`Block::announce_host_coherence`).
++    pub(crate) fn wrote(&mut self, range: Option<Range>, announced: bool) {
+         self.writes.add(range);
++        if !announced {
++            self.unannounced_writes.add(range);
++        }
+     }
+ 
+     /// The command buffer declares the heap whose memory is block `heap`.
+@@ -256,18 +262,25 @@ impl Ranges {
+         let atom = recorded.atom;
+         let mut written = recorded.writes.ranges.clone();
+         let mut reached: Vec<Range> = (kept.buffers.iter())
++            .filter(|buffer| !buffer.is_coherence_announced())
+             .filter_map(|buffer| buffer.shared_range(atom))
+             .collect();
+         for block in kept.blocks.iter() {
+             let declared = recorded.heaps.contains(&block.memory.id);
++            let announced = block.is_coherence_announced();
+             let range = || Range::of_block(&block.memory, 0, block.memory.len, atom);
+             if !declared || writes_unbound {
+-                written.extend(range());
+-            } else if reads_unbound {
++                let r = range();
++                written.extend(r);
++                if !announced {
++                    reached.extend(r);
++                }
++            } else if reads_unbound && !announced {
+                 reached.extend(range());
+             }
+         }
+         let read_heaps = (kept.read_blocks.iter())
++            .filter(|block| !block.is_coherence_announced())
+             .filter_map(|block| Range::of_block(&block.memory, 0, block.memory.len, atom));
+         reached.extend(read_heaps);
+         for texture in kept.textures.iter() {
+@@ -275,10 +288,12 @@ impl Ranges {
+             if writes_unbound && texture.copied_shared() {
+                 written.extend(range);
+             }
+-            reached.extend(range);
++            if !texture.is_coherence_announced() {
++                reached.extend(range);
++            }
+         }
+-        reached.extend_from_slice(&written);
+-        if reached.is_empty() {
++        reached.extend_from_slice(&recorded.unannounced_writes.ranges);
++        if reached.is_empty() && written.is_empty() {
+             return None;
+         }
+         merge(&mut reached);
+@@ -328,6 +343,7 @@ impl Coherence {
+         Box::new(Recorded {
+             atom: self.atom,
+             writes: Writes::default(),
++            unannounced_writes: Writes::default(),
+             heaps: Vec::new(),
+             reach: None,
+         })
+diff --git a/crates/metal2vulkan-runtime/src/command.rs b/crates/metal2vulkan-runtime/src/command.rs
+index 389cf226..78b1a473 100644
+--- a/crates/metal2vulkan-runtime/src/command.rs
++++ b/crates/metal2vulkan-runtime/src/command.rs
+@@ -3236,16 +3236,20 @@ impl Building {
+     /// be copied from it into the block of the consumer's bytes, which the host reads
+     /// (`crate::coherence`).
+     pub(crate) fn brings_back(&mut self, buffer: &Buffer, start: u64, length: u64) {
+-        let memory = &buffer.held().0.memory;
++        let block = buffer.held().0;
++        let memory = &block.memory;
+         self.wrote_host();
+         self.note_wrote_shared(Some(memory.id));
+         if let Some(held) = self.coherence() {
+-            held.wrote(coherence::Range::of_block(
+-                memory,
+-                buffer.offset() + start,
+-                length,
+-                held.atom,
+-            ));
++            held.wrote(
++                coherence::Range::of_block(
++                    memory,
++                    buffer.offset() + start,
++                    length,
++                    held.atom,
++                ),
++                block.is_coherence_announced(),
++            );
+         }
+     }
+ 
+@@ -4605,7 +4609,7 @@ impl Building {
+         };
+         self.gpu.kept.wrote_blocks.insert(id.0);
+         if let Some(held) = self.coherence() {
+-            held.wrote(buffer.shared_range(held.atom));
++            held.wrote(buffer.shared_range(held.atom), buffer.is_coherence_announced());
+         }
+     }
+ 
+@@ -4623,7 +4627,7 @@ impl Building {
+         };
+         self.gpu.kept.wrote_blocks.insert(id.0);
+         if let Some(held) = self.coherence() {
+-            held.wrote(texture.shared_range(held.atom));
++            held.wrote(texture.shared_range(held.atom), texture.is_coherence_announced());
+         }
+     }
+ 
+diff --git a/crates/metal2vulkan-runtime/src/driver_bugs.rs b/crates/metal2vulkan-runtime/src/driver_bugs.rs
+index b5c0898e..14b524f3 100644
+--- a/crates/metal2vulkan-runtime/src/driver_bugs.rs
++++ b/crates/metal2vulkan-runtime/src/driver_bugs.rs
+@@ -504,6 +504,7 @@ const ROWS: &[Row] = rows! {
+         driver_info_exclude: &[
+             "v1.r49p1-03bet0.4505ac1771886c7c25f13653ad4cdff7",
+             "v1.r49p1-03bet0.c0f33d10a97ee2595d667d16b43838fa",
++            "v1.r49p1-03bet0.2f07571.5584442fcb51fa40a52ea1b533fc5200",
+         ],
+         repro: "https://github.com/tiann/iDroid/pull/2258",
+         dies: "mali_optimal_color_afbc_bug_range",
+@@ -534,6 +535,7 @@ const ROWS: &[Row] = rows! {
+         driver_info_exclude: &[
+             "v1.r49p1-03bet0.4505ac1771886c7c25f13653ad4cdff7",
+             "v1.r49p1-03bet0.c0f33d10a97ee2595d667d16b43838fa",
++            "v1.r49p1-03bet0.2f07571.5584442fcb51fa40a52ea1b533fc5200",
+         ],
+         repro: "https://github.com/tiann/iDroid/pull/2258",
+         dies: "mali_declared_shared_heap_coherence_bug_range",
+diff --git a/crates/metal2vulkan-runtime/src/export.rs b/crates/metal2vulkan-runtime/src/export.rs
+index 9abf9c78..f4eacc00 100644
+--- a/crates/metal2vulkan-runtime/src/export.rs
++++ b/crates/metal2vulkan-runtime/src/export.rs
+@@ -97,15 +97,33 @@ pub struct Export {
+     pub memory_type: u32,
+ }
+ 
++/// Backing strategy for Android `MemoryClass::Shared` `DMA_BUF`-backed pool allocations.
++#[cfg(target_os = "android")]
++enum SharedDmaBufBacking {
++    /// Export path (e.g. Adreno, PanVK on coherent dma-buf heap):
++    /// `vkAllocateMemory(ExportMemoryAllocateInfo(DMA_BUF_EXT))` + `vkGetMemoryFdKHR`.
++    /// Guaranteed `HOST_COHERENT` and GPU <-> mmap coherent by `probe_shared_dmabuf`.
++    Export { memory_type: u32 },
++    /// Import path (e.g. Mali proprietary driver): allocate from `/dev/dma_heap/system` and
++    /// import via `VkImportMemoryFdInfoKHR(DMA_BUF_EXT)`.
++    ImportHeap {
++        memory_type: u32,
++        heap: std::os::fd::OwnedFd,
++        coherent: bool,
++    },
++}
++
+ /// What the device exports, read once as it is made.
+ pub(crate) struct Exports {
+     /// Whether the device exports each handle, by its place in [`ExportHandle::ALL`].
+     offered: [bool; 3],
+-    /// When Android `MemoryClass::Shared` pool allocations can export a coherent, CPU-mappable
+-    /// `DMA_BUF` fd (verified by a startup probe), holds the Vulkan memory type index (from the
+-    /// external buffer's `memoryTypeBits`, `HOST_VISIBLE | HOST_COHERENT`, preferring
+-    /// `HOST_CACHED` and `DEVICE_LOCAL`) so `gpu-host` / `ikernel` can map Shared pool blocks
+-    /// directly into guest processes without CPU copy-in / merge-back.
++    /// When Android `MemoryClass::Shared` pool allocations can be backed by a CPU-mappable
++    /// `DMA_BUF` fd (verified by a startup probe), holds the backing strategy and Vulkan memory
++    /// type index so `gpu-host` / `ikernel` can map Shared pool blocks directly into guest
++    /// processes without CPU copy-in / merge-back.
++    #[cfg(target_os = "android")]
++    shared_dmabuf: Option<SharedDmaBufBacking>,
++    #[cfg(not(target_os = "android"))]
+     shared_dmabuf_memory_type: Option<u32>,
+     /// Opt-in gate flipped on by [`Device::enable_shared_dmabuf`] when a host actively uses the
+     /// Shared pool over `dma-buf` descriptors (so hosts that disable the pool, e.g. `--no-pool`,
+@@ -176,23 +194,34 @@ impl Exports {
+         let fd = enabled(ash::khr::external_memory_fd::NAME)
+             .then(|| ash::khr::external_memory_fd::Device::new(instance, device));
+         #[cfg(target_os = "android")]
+-        let shared_dmabuf_memory_type = {
+-            let feats = if offered[1] {
++        let shared_dmabuf = {
++            let dma_buf_exts = ExportHandle::DmaBuf
++                .extensions()
++                .iter()
++                .all(|&name| enabled(name));
++            let feats = if dma_buf_exts {
+                 dmabuf_features(ExportHandle::DmaBuf)
+             } else {
+                 vk::ExternalMemoryFeatureFlags::empty()
+             };
+-            let non_dedicated = feats.contains(vk::ExternalMemoryFeatureFlags::EXPORTABLE)
++            let can_export = offered[1]
++                && feats.contains(vk::ExternalMemoryFeatureFlags::EXPORTABLE)
+                 && !feats.contains(vk::ExternalMemoryFeatureFlags::DEDICATED_ONLY);
++            let can_import = dma_buf_exts
++                && feats.contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE)
++                && !feats.contains(vk::ExternalMemoryFeatureFlags::DEDICATED_ONLY);
++            // SAFETY: live instance/physical/device; `queue` is exclusively owned at startup.
++            let mem_props = unsafe { instance.get_physical_device_memory_properties(physical) };
++            let shared_coherent = (shared_memory_type as usize) < mem_props.memory_types.len()
++                && mem_props.memory_types[shared_memory_type as usize]
++                    .property_flags
++                    .contains(vk::MemoryPropertyFlags::HOST_COHERENT);
+             // Probe even when `shared_memory_type` is cached/non-coherent (e.g. Mali/PanVK with
+             // COHERENCY_NONE): `probe_shared_dmabuf` explicitly requires a HOST_VISIBLE |
+             // HOST_COHERENT memory type and verifies bidirectional CPU mmap <-> vkMapMemory AND
+             // hardware GPU <-> mmap coherence without explicit cache maintenance.
+-            if non_dedicated {
++            let exported = if can_export {
+                 if let Some(fds) = fd.as_ref() {
+-                    // SAFETY: live instance/physical/device; `queue` is exclusively owned at startup.
+-                    let mem_props =
+-                        unsafe { instance.get_physical_device_memory_properties(physical) };
+                     unsafe {
+                         probe_shared_dmabuf(
+                             device,
+@@ -202,13 +231,28 @@ impl Exports {
+                             &mem_props,
+                             shared_memory_type,
+                         )?
++                        .map(|memory_type| SharedDmaBufBacking::Export { memory_type })
+                     }
+                 } else {
+                     None
+                 }
+             } else {
+                 None
+-            }
++            };
++            exported.or_else(|| {
++                if !can_import {
++                    return None;
++                }
++                fd.as_ref().and_then(|fds| unsafe {
++                    probe_shared_dmabuf_import(
++                        device,
++                        fds,
++                        &mem_props,
++                        shared_memory_type,
++                        shared_coherent,
++                    )
++                })
++            })
+         };
+         #[cfg(not(target_os = "android"))]
+         let shared_dmabuf_memory_type: Option<u32> = {
+@@ -217,6 +261,9 @@ impl Exports {
+         };
+         Ok(Exports {
+             offered,
++            #[cfg(target_os = "android")]
++            shared_dmabuf,
++            #[cfg(not(target_os = "android"))]
+             shared_dmabuf_memory_type,
+             shared_dmabuf_enabled: AtomicBool::new(false),
+             foreign: enabled(ash::ext::queue_family_foreign::NAME),
+@@ -238,28 +285,90 @@ impl Exports {
+         at.is_some_and(|at| self.offered[at])
+     }
+ 
+-    /// Whether `MemoryClass::Shared` pool allocations can export a coherent, CPU-mappable `DMA_BUF`.
++    /// Whether `MemoryClass::Shared` pool allocations can be backed by a CPU-mappable `DMA_BUF`.
+     pub(crate) fn shared_dmabuf(&self) -> bool {
+-        self.shared_dmabuf_memory_type.is_some()
++        #[cfg(target_os = "android")]
++        {
++            self.shared_dmabuf.is_some()
++        }
++        #[cfg(not(target_os = "android"))]
++        {
++            self.shared_dmabuf_memory_type.is_some()
++        }
++    }
++
++    /// Whether the active `MemoryClass::Shared` `DMA_BUF` backing is host-coherent without
++    /// explicit `vkFlushMappedMemoryRanges` / `vkInvalidateMappedMemoryRanges`.
++    /// Export-path allocations are guaranteed coherent by `probe_shared_dmabuf`; `/dev/dma_heap/system`
++    /// import-heap allocations on non-coherent devices (e.g. Mali-G925) report `false`.
++    pub(crate) fn shared_dmabuf_is_coherent(&self) -> bool {
++        #[cfg(target_os = "android")]
++        {
++            match self.shared_dmabuf.as_ref() {
++                Some(SharedDmaBufBacking::Export { .. }) => true,
++                Some(SharedDmaBufBacking::ImportHeap { coherent, .. }) => *coherent,
++                None => false,
++            }
++        }
++        #[cfg(not(target_os = "android"))]
++        {
++            self.shared_dmabuf_memory_type.is_some()
++        }
+     }
+ 
+-    /// Opts this device into exporting `MemoryClass::Shared` pool allocations as `DMA_BUF` fds.
+-    /// Returns `true` when the startup probe passed and exporting is now enabled.
++    /// Opts this device into backing `MemoryClass::Shared` pool allocations with `DMA_BUF` fds.
++    /// Returns `true` when the startup probe passed and `DMA_BUF` backing is now enabled.
+     pub(crate) fn enable_shared_dmabuf(&self) -> bool {
+-        if self.shared_dmabuf_memory_type.is_none() {
++        if !self.shared_dmabuf() {
+             return false;
+         }
+         self.shared_dmabuf_enabled.store(true, Ordering::Release);
+         true
+     }
+ 
+-    /// Memory type index for `MemoryClass::Shared` `DMA_BUF`-exported pool allocations when both
++    /// Memory type index for `MemoryClass::Shared` `DMA_BUF`-backed pool allocations when both
+     /// supported by the device and opted into via [`Self::enable_shared_dmabuf`].
+     pub(crate) fn shared_dmabuf_memory_type(&self) -> Option<u32> {
+-        self.shared_dmabuf_enabled
+-            .load(Ordering::Acquire)
+-            .then_some(self.shared_dmabuf_memory_type)
+-            .flatten()
++        if !self.shared_dmabuf_enabled.load(Ordering::Acquire) {
++            return None;
++        }
++        #[cfg(target_os = "android")]
++        {
++            match self.shared_dmabuf.as_ref()? {
++                SharedDmaBufBacking::Export { memory_type }
++                | SharedDmaBufBacking::ImportHeap { memory_type, .. } => Some(*memory_type),
++            }
++        }
++        #[cfg(not(target_os = "android"))]
++        {
++            self.shared_dmabuf_memory_type
++        }
++    }
++
++    /// Allocates a `len`-byte `dma-buf` fd from `/dev/dma_heap/system` when the Android import-heap
++    /// Shared pool path is active and opted in; returns `None` for the export or disabled paths.
++    #[cfg(unix)]
++    pub(crate) fn alloc_shared_dmabuf_heap(
++        &self,
++        len: u64,
++    ) -> Option<Result<std::os::fd::OwnedFd, Error>> {
++        if !self.shared_dmabuf_enabled.load(Ordering::Acquire) {
++            return None;
++        }
++        #[cfg(target_os = "android")]
++        {
++            use std::os::fd::AsRawFd;
++            let SharedDmaBufBacking::ImportHeap { heap, .. } = self.shared_dmabuf.as_ref()?
++            else {
++                return None;
++            };
++            return Some(alloc_dma_heap_fd(heap.as_raw_fd(), len));
++        }
++        #[cfg(not(target_os = "android"))]
++        {
++            let _ = len;
++            None
++        }
+     }
+ }
+ 
+@@ -539,6 +648,227 @@ unsafe fn probe_dmabuf_gpu_coherence(
+     }
+ }
+ 
++#[cfg(target_os = "android")]
++#[repr(C)]
++struct DmaHeapAllocationData {
++    len: u64,
++    fd: u32,
++    fd_flags: u32,
++    heap_flags: u64,
++}
++
++#[cfg(target_os = "android")]
++const DMA_HEAP_IOCTL_ALLOC: u32 = 0xc018_4800; // _IOWR('H', 0x0, DmaHeapAllocationData)
++#[cfg(target_os = "android")]
++const DMA_BUF_IOCTL_SYNC: u32 = 0x4008_6200; // _IOW('b', 0, u64)
++#[cfg(target_os = "android")]
++const DMA_BUF_SYNC_READ: u64 = 1 << 0;
++#[cfg(target_os = "android")]
++const DMA_BUF_SYNC_WRITE: u64 = 2 << 0;
++#[cfg(target_os = "android")]
++const DMA_BUF_SYNC_START: u64 = 0 << 2;
++#[cfg(target_os = "android")]
++const DMA_BUF_SYNC_END: u64 = 1 << 2;
++
++#[cfg(target_os = "android")]
++fn alloc_dma_heap_fd(heap_fd: libc::c_int, len: u64) -> Result<std::os::fd::OwnedFd, Error> {
++    use std::os::fd::FromRawFd;
++    let mut data = DmaHeapAllocationData {
++        len,
++        fd: 0,
++        fd_flags: (libc::O_RDWR | libc::O_CLOEXEC) as u32,
++        heap_flags: 0,
++    };
++    let rc = unsafe { libc::ioctl(heap_fd, DMA_HEAP_IOCTL_ALLOC as _, &mut data) };
++    if rc != 0 {
++        return Err(Error::out_of_device_memory());
++    }
++    Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(data.fd as libc::c_int) })
++}
++
++/// Startup probe on Android import-only GPUs (such as Mali-G925) that allocates a 64 KiB buffer
++/// from `/dev/dma_heap/system`, imports it via `VK_EXT_external_memory_dma_buf` into a
++/// `HOST_VISIBLE` memory type (preferring `shared_memory_type`), and verifies bidirectional
++/// cross-VA visibility between `vkMapMemory` and `mmap(dmabuf_fd)`.
++#[cfg(target_os = "android")]
++unsafe fn probe_shared_dmabuf_import(
++    device: &ash::Device,
++    fds: &ash::khr::external_memory_fd::Device,
++    mem_props: &vk::PhysicalDeviceMemoryProperties,
++    shared_memory_type: u32,
++    shared_coherent: bool,
++) -> Option<SharedDmaBufBacking> {
++    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
++    const PROBE_LEN: u64 = 64 << 10;
++    let raw_heap = unsafe {
++        libc::open(
++            c"/dev/dma_heap/system".as_ptr(),
++            libc::O_RDONLY | libc::O_CLOEXEC,
++        )
++    };
++    if raw_heap < 0 {
++        return None;
++    }
++    let heap = unsafe { OwnedFd::from_raw_fd(raw_heap) };
++    let Ok(probe_fd) = alloc_dma_heap_fd(heap.as_raw_fd(), PROBE_LEN) else {
++        return None;
++    };
++    let mut ext_buf = vk::ExternalMemoryBufferCreateInfo::default()
++        .handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
++    let buf_info = vk::BufferCreateInfo::default()
++        .push_next(&mut ext_buf)
++        .size(PROBE_LEN)
++        .usage(floor::BUFFER_USAGE)
++        .sharing_mode(vk::SharingMode::EXCLUSIVE);
++    let Ok(buffer) = (unsafe { device.create_buffer(&buf_info, None) }) else {
++        return None;
++    };
++    let req = unsafe { device.get_buffer_memory_requirements(buffer) };
++    let mut fd_props = vk::MemoryFdPropertiesKHR::default();
++    if unsafe {
++        fds.get_memory_fd_properties(
++            vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT,
++            probe_fd.as_raw_fd(),
++            &mut fd_props,
++        )
++    }
++    .is_err()
++    {
++        unsafe { device.destroy_buffer(buffer, None) };
++        return None;
++    }
++    let inter = req.memory_type_bits & fd_props.memory_type_bits;
++    let required = if shared_coherent {
++        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT
++    } else {
++        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_CACHED
++    };
++    let pick = |extra: vk::MemoryPropertyFlags| -> Option<u32> {
++        let want = required | extra;
++        let count = mem_props.memory_type_count.min(32);
++        for i in 0..count {
++            if (inter & (1u32 << i)) != 0
++                && mem_props.memory_types[i as usize]
++                    .property_flags
++                    .contains(want)
++            {
++                return Some(i);
++            }
++        }
++        None
++    };
++    let candidate = if shared_memory_type < mem_props.memory_type_count.min(32)
++        && (inter & (1u32 << shared_memory_type)) != 0
++        && mem_props.memory_types[shared_memory_type as usize]
++            .property_flags
++            .contains(required)
++    {
++        Some(shared_memory_type)
++    } else {
++        pick(vk::MemoryPropertyFlags::HOST_CACHED | vk::MemoryPropertyFlags::DEVICE_LOCAL)
++            .or_else(|| pick(vk::MemoryPropertyFlags::HOST_CACHED))
++            .or_else(|| pick(vk::MemoryPropertyFlags::DEVICE_LOCAL))
++            .or_else(|| pick(vk::MemoryPropertyFlags::empty()))
++    };
++    let Some(mt) = candidate else {
++        unsafe { device.destroy_buffer(buffer, None) };
++        return None;
++    };
++    let import_fd = unsafe { libc::fcntl(probe_fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
++    if import_fd < 0 {
++        unsafe { device.destroy_buffer(buffer, None) };
++        return None;
++    }
++    let mut import_info = vk::ImportMemoryFdInfoKHR::default()
++        .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT)
++        .fd(import_fd);
++    let mut flags = memory::payload_flags();
++    let alloc_info = vk::MemoryAllocateInfo::default()
++        .allocation_size(req.size.max(PROBE_LEN))
++        .memory_type_index(mt)
++        .push_next(&mut import_info)
++        .push_next(&mut flags);
++    let memory = match unsafe { device.allocate_memory(&alloc_info, None) } {
++        Ok(memory) => memory,
++        Err(_) => {
++            unsafe {
++                libc::close(import_fd);
++                device.destroy_buffer(buffer, None);
++            }
++            return None;
++        }
++    };
++    let mut ok = false;
++    if unsafe { device.bind_buffer_memory(buffer, memory, 0) }.is_ok() {
++        if let Ok(vptr) =
++            unsafe { device.map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()) }
++        {
++            let mapped = unsafe {
++                libc::mmap(
++                    std::ptr::null_mut(),
++                    PROBE_LEN as usize,
++                    libc::PROT_READ | libc::PROT_WRITE,
++                    libc::MAP_SHARED,
++                    probe_fd.as_raw_fd(),
++                    0,
++                )
++            };
++            if mapped != libc::MAP_FAILED {
++                use std::sync::atomic::{AtomicU32, Ordering};
++                let whole = [vk::MappedMemoryRange::default()
++                    .memory(memory)
++                    .offset(0)
++                    .size(vk::WHOLE_SIZE)];
++                let sync_start_read = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ;
++                let sync_end_write = DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE;
++                unsafe {
++                    let vp = AtomicU32::from_ptr(vptr.cast::<u32>());
++                    let mp = AtomicU32::from_ptr(mapped.cast::<u32>());
++                    vp.store(0x5a5a_a5a5, Ordering::SeqCst);
++                    if !shared_coherent {
++                        let _ = device.flush_mapped_memory_ranges(&whole);
++                        let _ = libc::ioctl(
++                            probe_fd.as_raw_fd(),
++                            DMA_BUF_IOCTL_SYNC as _,
++                            &sync_start_read,
++                        );
++                    }
++                    let saw1 = mp.load(Ordering::SeqCst);
++                    mp.store(0xa5a5_5a5a, Ordering::SeqCst);
++                    if !shared_coherent {
++                        let _ = libc::ioctl(
++                            probe_fd.as_raw_fd(),
++                            DMA_BUF_IOCTL_SYNC as _,
++                            &sync_end_write,
++                        );
++                        let _ = device.invalidate_mapped_memory_ranges(&whole);
++                    }
++                    let saw2 = vp.load(Ordering::SeqCst);
++                    ok = saw1 == 0x5a5a_a5a5 && saw2 == 0xa5a5_5a5a;
++                    libc::munmap(mapped, PROBE_LEN as usize);
++                }
++            }
++            unsafe { device.unmap_memory(memory) };
++        }
++    }
++    unsafe {
++        device.destroy_buffer(buffer, None);
++        device.free_memory(memory, None);
++    }
++    if ok {
++        eprintln!(
++            "metal2vulkan-runtime: shared dmabuf: using /dev/dma_heap/system import (memory_type={mt}, coherent={shared_coherent})"
++        );
++        Some(SharedDmaBufBacking::ImportHeap {
++            memory_type: mt,
++            heap,
++            coherent: shared_coherent,
++        })
++    } else {
++        None
++    }
++}
++
+ impl Device {
+     /// No Metal counterpart: a block of Private memory of `len` bytes rounded up to 64 KiB, as a
+     /// take's are ([`Device::take_block`]), for the consumer to place buffers in, whose memory it
+@@ -661,6 +991,42 @@ impl Block {
+         Ok(())
+     }
+ 
++    /// No Metal counterpart: opts this host-mapped Shared block into write-time coherence
++    /// flushing. Once called (after any initial host writes are in place), the whole block is
++    /// flushed once if the Shared memory type is not host-coherent, subsequent
++    /// [`Block::host_writes_done`] calls flush only the written range, and pre-submit
++    /// `Point::Reach` flushes skip this block. GPU-to-host invalidation is unchanged.
++    pub fn announce_host_coherence(&self) -> Result<(), Error> {
++        let (core, block) = self.held()?;
++        if block.memory.mapping.is_none() || block.memory.exported() {
++            return Err(Error::Refused(Refusal::NotHostWritable { block: self.id }));
++        }
++        if !block.coherence_announced.swap(true, Ordering::AcqRel) {
++            if let Some(coherence) = &core.coherence {
++                let range = crate::coherence::Range::of_block(
++                    &block.memory,
++                    0,
++                    block.memory.len,
++                    coherence.atom,
++                );
++                coherence.flush(&core, crate::coherence::Point::Reach, range.as_slice());
++            }
++        }
++        Ok(())
++    }
++
++    /// Like [`Block::announce_host_coherence`], for a freshly taken unzeroed Shared block
++    /// with no host writes yet (e.g., staging scratch buffers): marks the block as
++    /// coherence-announced without an initial full-block flush.
++    pub fn announce_host_coherence_unwritten(&self) -> Result<(), Error> {
++        let (_, block) = self.held()?;
++        if block.memory.mapping.is_none() || block.memory.exported() {
++            return Err(Error::Refused(Refusal::NotHostWritable { block: self.id }));
++        }
++        block.coherence_announced.store(true, Ordering::Release);
++        Ok(())
++    }
++
+     /// No Metal counterpart: the consumer wrote the bytes `start..end` of this block on the host
+     /// ([`Block::announce_host_writes`]): each texture over them in an image of its own takes them
+     /// in again before its next use by a command buffer committed after the call. It records
+@@ -670,8 +1036,21 @@ impl Block {
+     /// Err: [`Error::Quiesced`].
+     pub fn host_writes_done(&self, start: u64, end: u64) -> Result<(), Error> {
+         let (core, block) = self.held()?;
+-        if block.announced.load(std::sync::atomic::Ordering::Acquire) && start < end {
+-            core.work.private_changed(block.memory.id, (start, end));
++        if start < end {
++            if block.announced.load(Ordering::Acquire) {
++                core.work.private_changed(block.memory.id, (start, end));
++            }
++            if block.is_coherence_announced() {
++                if let Some(coherence) = &core.coherence {
++                    let range = crate::coherence::Range::of_block(
++                        &block.memory,
++                        start,
++                        end - start,
++                        coherence.atom,
++                    );
++                    coherence.flush(&core, crate::coherence::Point::Reach, range.as_slice());
++                }
++            }
+         }
+         Ok(())
+     }
+diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
+index d0c5442d..adf8becf 100644
+--- a/crates/metal2vulkan-runtime/src/memory.rs
++++ b/crates/metal2vulkan-runtime/src/memory.rs
+@@ -55,6 +55,9 @@ pub(crate) const PRIVATE_ALLOCATION_LEN: u64 = 64 << 20;
+ /// Number of wholly free `MemoryClass::Private` unit allocations kept warm ahead of need while
+ /// `Private` holds at least one live block, absorbing multi-surface 3x HDR bursts without stalling
+ /// `ring0`. An idle `Private` class with no live blocks keeps 1 reserve unit (0 once quiet).
++#[cfg(target_os = "android")]
++pub(crate) const PRIVATE_RESERVE_UNITS: usize = 1;
++#[cfg(not(target_os = "android"))]
+ pub(crate) const PRIVATE_RESERVE_UNITS: usize = 2;
+ 
+ /// Physical RAM threshold (6.5 GiB) at or below which Android devices use the compact low-RAM
+@@ -222,6 +225,9 @@ pub(crate) const IDLE_AGE_NANOS: u64 = 250_000_000;
+ /// 4,096: keeps recently freed unit allocations warm across active multi-frame bursts (such as
+ /// 120 Hz app-launch/home animations) while `QUIET_NANOS` still reclaims idle allocations once the
+ /// device becomes quiet.
++#[cfg(target_os = "android")]
++pub(crate) const IDLE_EVENTS: u64 = 1024;
++#[cfg(not(target_os = "android"))]
+ pub(crate) const IDLE_EVENTS: u64 = 4096;
+ 
+ /// The quiet time, in nanoseconds of [`host_time`](crate::host_time): 10 seconds. Once the device
+@@ -785,9 +791,12 @@ pub(crate) struct Memory {
+     device_local: bool,
+     /// The Vulkan memory type index of the underlying allocation.
+     memory_type: u32,
+-    /// True when the underlying pooled allocation was created with
+-    /// `VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT` export info.
++    /// True when the underlying pooled allocation is backed by a `DMA_BUF` fd
++    /// (exported or imported from `/dev/dma_heap/system`).
+     exported_dmabuf: bool,
++    /// True when the underlying `DMA_BUF` pooled allocation is host-coherent without explicit
++    /// `vkFlushMappedMemoryRanges` / `vkInvalidateMappedMemoryRanges`.
++    exported_dmabuf_coherent: bool,
+     /// A Private block in another memory type than the Private one, which was out of memory.
+     spilled: bool,
+     /// A texture block's: how far images of each kind ever reached into its allocation, which it
+@@ -860,11 +869,17 @@ impl Memory {
+         self.memory_type
+     }
+ 
+-    /// Whether this pooled block's allocation was exported as a `DMA_BUF` external memory object.
++    /// Whether this pooled block's allocation was exported/imported as a `DMA_BUF` external memory object.
+     pub(crate) fn is_exported_dmabuf(&self) -> bool {
+         self.exported_dmabuf
+     }
+ 
++    /// Whether this pooled block's `DMA_BUF` allocation is host-coherent without explicit
++    /// cache maintenance (`coherence.rs`).
++    pub(crate) fn is_exported_dmabuf_coherent(&self) -> bool {
++        self.exported_dmabuf_coherent
++    }
++
+     /// The `VkBuffer` that commands reach the block's byte `offset` through, and that byte's offset
+     /// in it: the allocation's buffer, which spans the allocation, at the block's base plus
+     /// `offset`.
+@@ -907,6 +922,7 @@ impl Memory {
+             device_local: core.device_local & (1 << index) != 0,
+             memory_type: index,
+             exported_dmabuf: false,
++            exported_dmabuf_coherent: false,
+             spilled: false,
+             sides: Sides::new(len),
+             own: Some(own),
+@@ -1101,6 +1117,10 @@ pub(crate) struct Block {
+     /// Of a Shared block whose host writes the consumer announces
+     /// ([`crate::Block::announce_host_writes`]): set once, from then on.
+     pub(crate) announced: AtomicBool,
++    /// Of a Shared block whose host writes are all flushed at write time via
++    /// `Block::announce_host_coherence` / `Block::host_writes_done`, so pre-submit
++    /// `Point::Reach` flushes skip it.
++    pub(crate) coherence_announced: AtomicBool,
+ }
+ 
+ /// The dma-bufs' imports a block's buffer is bound to, each a block of its own
+@@ -1179,6 +1199,7 @@ impl Block {
+             #[cfg(unix)]
+             dma_buf: None,
+             announced: AtomicBool::new(false),
++            coherence_announced: AtomicBool::new(false),
+         }
+     }
+ 
+@@ -1188,6 +1209,12 @@ impl Block {
+         self.memory.host_unwritten() || self.announced.load(Ordering::Acquire)
+     }
+ 
++    /// Whether every host write to this block is flushed at write time rather than on every
++    /// pre-submit `Point::Reach` flush (`crate::Block::announce_host_coherence`).
++    pub(crate) fn is_coherence_announced(&self) -> bool {
++        self.coherence_announced.load(Ordering::Acquire)
++    }
++
+     /// A public call handed out a device address of the block's memory, where a shader may write
+     /// through it outside every bound slot: an exported block is marked, and counted at the first
+     /// (`Metrics::exported_blocks_addressed`).
+@@ -1341,6 +1368,7 @@ struct Allocation {
+     device_local: bool,
+     memory_type: u32,
+     exported_dmabuf: bool,
++    exported_dmabuf_coherent: bool,
+     spilled: bool,
+     /// The host charge its making took ([`allocate_spilling`]), which its free gives back.
+     charged: u64,
+@@ -2145,6 +2173,7 @@ struct Carve {
+     device_local: bool,
+     memory_type: u32,
+     exported_dmabuf: bool,
++    exported_dmabuf_coherent: bool,
+     spilled: bool,
+     sides: Sides,
+ }
+@@ -2167,6 +2196,7 @@ impl Carve {
+             device_local: self.device_local,
+             memory_type: self.memory_type,
+             exported_dmabuf: self.exported_dmabuf,
++            exported_dmabuf_coherent: self.exported_dmabuf_coherent,
+             spilled: self.spilled,
+             sides: self.sides,
+             own: None,
+@@ -3158,6 +3188,7 @@ impl Pool {
+                 dmabuf: None,
+                 memory_type: 0,
+                 exported_dmabuf: false,
++                exported_dmabuf_coherent: false,
+                 device_local: !spilled,
+                 spilled,
+                 charged: 0,
+@@ -4062,6 +4093,7 @@ impl Allocation {
+             device_local: self.device_local,
+             memory_type: self.memory_type,
+             exported_dmabuf: self.exported_dmabuf,
++            exported_dmabuf_coherent: self.exported_dmabuf_coherent,
+             spilled: self.spilled,
+             sides: self.sides,
+         }
+@@ -5171,6 +5203,58 @@ pub(crate) unsafe fn allocate_spilling(
+     result
+ }
+ 
++/// Imports a `/dev/dma_heap/system` `dma-buf` fd into a `MemoryClass::Shared` Vulkan allocation
++/// without spilling to another memory type. Each retry duplicates `dmabuf_fd`, closing the duplicate
++/// only if `vkAllocateMemory` fails (Vulkan consumes the fd on `VK_SUCCESS`).
++#[cfg(unix)]
++unsafe fn allocate_imported_dmabuf(
++    core: &Core,
++    memory_type_index: u32,
++    allocation_size: u64,
++    bytes: u64,
++    site: Option<Site>,
++    dmabuf_fd: libc::c_int,
++    extra_flags: vk::MemoryAllocateFlags,
++) -> Result<(vk::DeviceMemory, Took), Error> {
++    #[cfg(not(all(test, any(m2v_gpu, m2v_cpu_icd))))]
++    let max = core.max_allocations;
++    #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
++    let max = core.spill_max_allocations();
++    allocate_retried(core, MemoryClass::Shared, || {
++        charge_host(core, bytes)?;
++        let import_fd = unsafe { libc::fcntl(dmabuf_fd, libc::F_DUPFD_CLOEXEC, 3) };
++        if import_fd < 0 {
++            core.counters.fall_by(Gauge::HostBytes, bytes);
++            return Err(Error::out_of_device_memory());
++        }
++        let mut import_mem = vk::ImportMemoryFdInfoKHR::default()
++            .handle_type(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT)
++            .fd(import_fd);
++        let mut flags = payload_flags();
++        flags.flags |= extra_flags;
++        let info = vk::MemoryAllocateInfo::default()
++            .allocation_size(allocation_size)
++            .memory_type_index(memory_type_index)
++            .push_next(&mut flags)
++            .push_next(&mut import_mem);
++        match unsafe { allocate(&core.device, &core.counters, max, &info, site) } {
++            Ok(memory) => Ok((
++                memory,
++                Took {
++                    bytes,
++                    spilled: false,
++                    charged: bytes,
++                },
++            )),
++            Err(error) => {
++                unsafe { libc::close(import_fd) };
++                core.counters.fall_by(Gauge::HostBytes, bytes);
++                Err(error)
++            }
++        }
++    })
++}
++
+ /// Ahead of an import or an export, whose call is made once as the driver may take its handle even
+ /// where it fails: where the device's `maxMemoryAllocationCount` are live, a pass that frees what was
+ /// given back ([`free_given_back_inline`]) and the wait for the frees in flight, so what was given
+@@ -5290,28 +5374,69 @@ fn make_allocation(
+     // Capture flags are empty for external allocations.
+     flags.flags |= allocate;
+     let index = export_dmabuf_mt.unwrap_or_else(|| core.store_type(store));
++    let alloc_len = requirements.size.max(len);
++    #[cfg(unix)]
++    let imported_dmabuf = if export_dmabuf {
++        match core.exports.alloc_shared_dmabuf_heap(alloc_len) {
++            Some(Ok(fd)) => Some(fd),
++            Some(Err(error)) => {
++                // SAFETY: the buffer is unused.
++                unsafe { device.destroy_buffer(buffer, None) };
++                return Err(error);
++            }
++            None => None,
++        }
++    } else {
++        None
++    };
++    #[cfg(not(unix))]
++    let imported_dmabuf: Option<()> = None;
+     let mut allocate_info = vk::MemoryAllocateInfo::default()
+-        .allocation_size(requirements.size.max(len))
++        .allocation_size(alloc_len)
+         .memory_type_index(index)
+         .push_next(&mut flags);
+     if replay.is_some() {
+         allocate_info = allocate_info.push_next(&mut memory_at);
+     }
+-    if export_dmabuf {
++    if export_dmabuf && imported_dmabuf.is_none() {
+         allocate_info = allocate_info.push_next(&mut export_mem);
+     }
+     let bits = requirements.memory_type_bits;
+     // SAFETY: the floor chose the memory type for buffers of this usage on this device, and
+     // `bufferDeviceAddress` is enabled; a spill takes a type the buffer's requirements allow.
+-    let (memory, took) =
+-        match unsafe { allocate_spilling(core, class, bits, &allocate_info, len, site) } {
+-            Ok(made) => made,
+-            Err(error) => {
+-                // SAFETY: the buffer is unused.
+-                unsafe { device.destroy_buffer(buffer, None) };
+-                return Err(error);
++    let alloc_result = {
++        #[cfg(unix)]
++        {
++            if let Some(ref heap_fd) = imported_dmabuf {
++                use std::os::fd::AsRawFd;
++                unsafe {
++                    allocate_imported_dmabuf(
++                        core,
++                        index,
++                        alloc_len,
++                        len,
++                        site,
++                        heap_fd.as_raw_fd(),
++                        allocate,
++                    )
++                }
++            } else {
++                unsafe { allocate_spilling(core, class, bits, &allocate_info, len, site) }
+             }
+-        };
++        }
++        #[cfg(not(unix))]
++        {
++            unsafe { allocate_spilling(core, class, bits, &allocate_info, len, site) }
++        }
++    };
++    let (memory, took) = match alloc_result {
++        Ok(made) => made,
++        Err(error) => {
++            // SAFETY: the buffer is unused.
++            unsafe { device.destroy_buffer(buffer, None) };
++            return Err(error);
++        }
++    };
+     let mut allocation = Allocation {
+         id,
+         store,
+@@ -5326,6 +5451,7 @@ fn make_allocation(
+         dmabuf: None,
+         memory_type: index,
+         exported_dmabuf: export_dmabuf,
++        exported_dmabuf_coherent: export_dmabuf && core.exports.shared_dmabuf_is_coherent(),
+         device_local: !took.spilled && core.device_local & (1 << index) != 0,
+         spilled: took.spilled,
+         charged: took.charged,
+@@ -5421,14 +5547,18 @@ fn make_allocation(
+         }
+         #[cfg(unix)]
+         if export_dmabuf {
+-            match core
+-                .exports
+-                .handle(allocation.memory, crate::ExportHandle::DmaBuf)
+-            {
+-                Ok(fd) => allocation.dmabuf = Some(Arc::new(fd)),
+-                Err(error) => {
+-                    free_allocation(core, allocation);
+-                    return Err(error);
++            if let Some(heap_fd) = imported_dmabuf {
++                allocation.dmabuf = Some(Arc::new(heap_fd));
++            } else {
++                match core
++                    .exports
++                    .handle(allocation.memory, crate::ExportHandle::DmaBuf)
++                {
++                    Ok(fd) => allocation.dmabuf = Some(Arc::new(fd)),
++                    Err(error) => {
++                        free_allocation(core, allocation);
++                        return Err(error);
++                    }
+                 }
+             }
+         }
+@@ -6281,6 +6411,7 @@ mod dmabuf_fit_tests {
+             device_local: true,
+             memory_type: 4,
+             exported_dmabuf,
++            exported_dmabuf_coherent: exported_dmabuf,
+             spilled: false,
+             charged: 0,
+             sides: Sides::new(ALLOCATION_LEN),
+@@ -6358,6 +6489,7 @@ mod dmabuf_fit_tests {
+                 device_local: true,
+                 memory_type: 0,
+                 exported_dmabuf: false,
++                exported_dmabuf_coherent: false,
+                 spilled: false,
+                 charged: 0,
+                 sides: Sides::new(PRIVATE_ALLOCATION_LEN),
+@@ -6514,6 +6646,7 @@ mod dmabuf_fit_tests {
+                 device_local: true,
+                 memory_type: 0,
+                 exported_dmabuf: false,
++                exported_dmabuf_coherent: false,
+                 spilled: false,
+                 charged: 0,
+                 sides: Sides::new(len),
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index f3a8431b..3b448a63 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -11382,11 +11382,39 @@ impl Texture {
+         };
+         if let Some((host, named)) = inner.named_host(&copy)? {
+             let place = named.place;
++            let mut min_to = usize::MAX;
++            let mut max_to = 0usize;
+             // SAFETY: `copy` checked that each row lies in `bytes`, and the texture's creation
+             // that each row of its place lies in the named buffer.
+             unsafe {
+                 for (from, to, len) in copy.runs_to(place.bytes_per_row, place.bytes_per_image) {
+-                    bytes.copy_to(from, host.add(to), len)
++                    bytes.copy_to(from, host.add(to), len);
++                    if len > 0 {
++                        min_to = min_to.min(to);
++                        max_to = max_to.max(to + len);
++                    }
++                }
++            }
++            if max_to > min_to {
++                let (block, _) = named.buffer.held();
++                if block.is_coherence_announced() {
++                    if let Some(coherence) = &inner.core.coherence {
++                        if let Some(buf_base) = named.buffer.contents() {
++                            let base_off = (host as usize - buf_base.as_ptr() as usize) as u64;
++                            let at = named.buffer.span().start + base_off + min_to as u64;
++                            let range = crate::coherence::Range::of_block(
++                                &block.memory,
++                                at,
++                                (max_to - min_to) as u64,
++                                coherence.atom,
++                            );
++                            coherence.flush(
++                                &inner.core,
++                                crate::coherence::Point::Reach,
++                                range.as_slice(),
++                            );
++                        }
++                    }
+                 }
+             }
+             // A tiled texture takes the whole buffer again at its next use (`crate::tiled`).
+@@ -13834,6 +13862,20 @@ pub(crate) trait TextureObject {
+         (block.memory.class == MemoryClass::Shared).then_some(block.memory.id)
+     }
+ 
++    /// Whether this texture's backing block flushes host writes at write time
++    /// (`crate::Block::announce_host_coherence`).
++    fn is_coherence_announced(&self) -> bool {
++        if let Some(named) = &self.object().named {
++            return named.buffer.is_coherence_announced();
++        }
++        if let Body::Image(image) = &self.object().body {
++            if let Some(Under::Heap { block, at: Some(_) }) = &image._under {
++                return block.is_coherence_announced();
++            }
++        }
++        false
++    }
++
+     /// Whether the host reads the GPU's writes to it with no copy: a texture in place over a
+     /// Shared buffer.
+     fn host_reads(&self) -> bool {

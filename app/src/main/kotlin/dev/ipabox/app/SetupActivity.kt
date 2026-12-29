@@ -23,8 +23,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -40,9 +42,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -71,6 +74,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -79,6 +83,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.ipabox.app.ui.theme.AppleActivityIndicator
+import dev.ipabox.app.ui.theme.AppleHairlineDivider
+import dev.ipabox.app.ui.theme.AppleProminentButton
+import dev.ipabox.app.ui.theme.AppleTintedButton
 import dev.ipabox.app.ui.theme.IpaBoxTheme
 import dev.ipabox.app.ui.theme.IpaBoxThemeTokens
 import dev.ipabox.app.ui.theme.htmlStringResource
@@ -496,77 +504,102 @@ private fun SetupScreen(
         else -> stringResource(R.string.next)
     }
 
+    val apple = IpaBoxThemeTokens.apple
     Scaffold(
+        containerColor = apple.groupedBackground,
         topBar = {
-            Column {
-                TopAppBar(
-                    title = {
-                        Column {
-                            if (stepIndex > 0) {
-                                Text(
-                                    text = stringResource(R.string.setup_step, stepIndex, totalSteps),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
+            Column(modifier = Modifier.background(apple.groupedBackground)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 14.dp)
+                        .padding(top = 24.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        if (stepIndex > 0) {
                             Text(
-                                text = stepTitle,
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.Bold,
+                                text = stringResource(R.string.setup_step, stepIndex, totalSteps),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = apple.accentText,
                             )
                         }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                    ),
-                )
+                        Text(
+                            text = stepTitle,
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = apple.label,
+                        )
+                    }
+                }
                 if (stepIndex > 0) {
-                    LinearProgressIndicator(
-                        progress = { stepIndex.toFloat() / totalSteps.toFloat() },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    val fraction = (stepIndex.toFloat() / totalSteps.toFloat()).coerceIn(0f, 1f)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp)
+                            .padding(bottom = 8.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(apple.secondaryFill),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(fraction)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(apple.accent),
+                        )
+                    }
                 }
             }
         },
         bottomBar = {
-            Surface(tonalElevation = 2.dp) {
-                Row(
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
-                ) {
-                    if (stepIndex > 0) {
-                        TextButton(
-                            enabled = !firstBootRunning,
+            Surface(color = apple.groupedBackground) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    AppleHairlineDivider(startIndent = 0.dp)
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                    ) {
+                        if (stepIndex > 0) {
+                            TextButton(
+                                enabled = !firstBootRunning,
+                                onClick = {
+                                    onGoStep(SetupActivity.Step.entries[stepIndex - 1])
+                                },
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.back),
+                                    color = apple.accentText,
+                                )
+                            }
+                        } else {
+                            Spacer(modifier = Modifier.width(1.dp))
+                        }
+
+                        AppleProminentButton(
+                            enabled = nextEnabled,
+                            pill = true,
                             onClick = {
-                                onGoStep(SetupActivity.Step.entries[stepIndex - 1])
+                                if (step == SetupActivity.Step.FIRST_BOOT) {
+                                    if (firstBootNeeded && firstBootInitState == FirstBootInitState.IDLE) {
+                                        firstBootInitState = FirstBootInitState.RUNNING
+                                        firstBootAttempt++
+                                    } else {
+                                        onFinishSetup()
+                                    }
+                                } else {
+                                    onGoStep(SetupActivity.Step.entries[stepIndex + 1])
+                                }
                             },
                         ) {
-                            Text(stringResource(R.string.back))
+                            Text(nextLabel)
                         }
-                    } else {
-                        Spacer(modifier = Modifier.width(1.dp))
-                    }
-
-                    Button(
-                        enabled = nextEnabled,
-                        onClick = {
-                            if (step == SetupActivity.Step.FIRST_BOOT) {
-                                if (firstBootNeeded && firstBootInitState == FirstBootInitState.IDLE) {
-                                    firstBootInitState = FirstBootInitState.RUNNING
-                                    firstBootAttempt++
-                                } else {
-                                    onFinishSetup()
-                                }
-                            } else {
-                                onGoStep(SetupActivity.Step.entries[stepIndex + 1])
-                            }
-                        },
-                    ) {
-                        Text(nextLabel)
                     }
                 }
             }
@@ -609,17 +642,14 @@ private fun SetupScreen(
                             R.string.setup_device_phone_desc
                         }
                         Card(
+                            shape = RoundedCornerShape(14.dp),
                             colors = CardDefaults.cardColors(
-                                containerColor = if (selected) {
-                                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerLow
-                                },
+                                containerColor = apple.cellBackground,
                             ),
                             border = if (selected) {
-                                BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                                BorderStroke(2.dp, apple.accent)
                             } else {
-                                null
+                                BorderStroke(0.5.dp, apple.separator)
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -636,8 +666,17 @@ private fun SetupScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(14.dp),
                             ) {
-                                RadioButton(selected = selected, onClick = null)
-                                Spacer(modifier = Modifier.width(8.dp))
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = apple.accent,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                } else {
+                                    Spacer(modifier = Modifier.size(20.dp))
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -837,7 +876,7 @@ private fun SetupScreen(
                                     }) {
                                         Text(stringResource(R.string.first_boot_init_retry))
                                     }
-                                    OutlinedButton(onClick = onFinishSetup) {
+                                    AppleTintedButton(onClick = onFinishSetup, pill = true) {
                                         Text(stringResource(R.string.first_boot_init_skip))
                                     }
                                 }
@@ -917,7 +956,7 @@ private fun DeviceStepContent(onRetry: () -> Unit) {
     val allOk = missing == null && kernelOk && (storageLocal || storageStreamed)
     if (!allOk) {
         if (missing == null && kernelOk) {
-            FilledTonalButton(onClick = onRetry) {
+            AppleTintedButton(onClick = onRetry, pill = true) {
                 Text(stringResource(R.string.retry))
             }
         } else {
@@ -942,7 +981,7 @@ private fun GpuStepContent(probe: GpuHost.Probe?) {
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.padding(top = 8.dp),
         ) {
-            CircularProgressIndicator(modifier = Modifier.size(28.dp))
+            AppleActivityIndicator(size = 24.dp, color = IpaBoxThemeTokens.apple.accent)
             Text(
                 text = stringResource(R.string.gpu_checking),
                 style = MaterialTheme.typography.bodyMedium,
@@ -974,12 +1013,13 @@ private fun GpuStepContent(probe: GpuHost.Probe?) {
                     )
                 }
             }
-            FilledTonalButton(
+            AppleTintedButton(
                 onClick = {
                     val cm = context.getSystemService(ClipboardManager::class.java)
                     cm?.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.gpu_title), detail))
                     copied = true
                 },
+                pill = true,
             ) {
                 Text(stringResource(if (copied) R.string.phantom_copied else R.string.gpu_copy))
             }
@@ -1018,7 +1058,7 @@ private fun BackgroundStepContent(
                     text = htmlStringResource(R.string.phantom_how_devoptions),
                     style = MaterialTheme.typography.bodyMedium,
                 )
-                FilledTonalButton(onClick = { onOpenSettings(Settings.ACTION_DEVICE_INFO_SETTINGS) }) {
+                AppleTintedButton(onClick = { onOpenSettings(Settings.ACTION_DEVICE_INFO_SETTINGS) }, pill = true) {
                     Text(stringResource(R.string.phantom_open_about))
                 }
             } else {
@@ -1026,7 +1066,7 @@ private fun BackgroundStepContent(
                     text = htmlStringResource(R.string.phantom_how_settings),
                     style = MaterialTheme.typography.bodyMedium,
                 )
-                FilledTonalButton(onClick = { onOpenSettings(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS) }) {
+                AppleTintedButton(onClick = { onOpenSettings(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS) }, pill = true) {
                     Text(stringResource(R.string.phantom_open_devoptions))
                 }
             }
@@ -1067,11 +1107,11 @@ private fun BackgroundStepContent(
 
         val computerOnly = Setup.phantomComputerOnly(Build.VERSION.SDK_INT)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(onClick = onCopyAdb) {
+            AppleTintedButton(onClick = onCopyAdb, pill = true) {
                 Text(stringResource(if (copiedAdb) R.string.phantom_copied else R.string.phantom_copy))
             }
             if (computerOnly) {
-                FilledTonalButton(onClick = onConfirmedAdb) {
+                AppleTintedButton(onClick = onConfirmedAdb, pill = true) {
                     Text(stringResource(R.string.phantom_did_adb))
                 }
             }
@@ -1092,7 +1132,7 @@ private fun BackgroundStepContent(
         tone = if (batteryOk) CheckTone.OK else CheckTone.WARNING,
     )
     if (!batteryOk) {
-        FilledTonalButton(onClick = onRequestBatteryUnrestricted) {
+        AppleTintedButton(onClick = onRequestBatteryUnrestricted, pill = true) {
             Text(stringResource(R.string.battery_allow))
         }
     }
@@ -1105,18 +1145,21 @@ private fun BackgroundStepContent(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        FilledTonalButton(onClick = {
-            try {
-                context.startActivity(
-                    Intent(
-                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        Uri.fromParts("package", context.packageName, null),
-                    ),
-                )
-            } catch (_: RuntimeException) {
-                onOpenSettings(Settings.ACTION_SETTINGS)
-            }
-        }) {
+        AppleTintedButton(
+            onClick = {
+                try {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", context.packageName, null),
+                        ),
+                    )
+                } catch (_: RuntimeException) {
+                    onOpenSettings(Settings.ACTION_SETTINGS)
+                }
+            },
+            pill = true,
+        ) {
             Text(stringResource(R.string.settings_open_app_info))
         }
     }
@@ -1158,7 +1201,7 @@ private fun FirmwareStepContent(
     if (ui.localRunning) {
         Text(text = stringResource(R.string.local_install), style = MaterialTheme.typography.bodyMedium)
         InstallProgressBlock(ui)
-        OutlinedButton(onClick = onPause) {
+        AppleTintedButton(onClick = onPause, pill = true) {
             Text(stringResource(R.string.local_cancel))
         }
         return
@@ -1202,7 +1245,7 @@ private fun FirmwareStepContent(
                         text = ui.streamedLine,
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    OutlinedButton(onClick = { StreamedFirmwareService.pause(context) }) {
+                    AppleTintedButton(onClick = { StreamedFirmwareService.pause(context) }, pill = true) {
                         Text(stringResource(R.string.firmware_pause))
                     }
                 } else {
@@ -1214,7 +1257,7 @@ private fun FirmwareStepContent(
                         )
                     }
                     if (ui.storageOkStreamed) {
-                        FilledTonalButton(onClick = { StreamedFirmwareService.start(context) }) {
+                        AppleTintedButton(onClick = { StreamedFirmwareService.start(context) }, pill = true) {
                             Text(
                                 stringResource(
                                     if (ui.streamedPartial) R.string.streamed_fw_resume
@@ -1240,7 +1283,7 @@ private fun FirmwareStepContent(
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
-        FilledTonalButton(onClick = onPickLocalIpsw) {
+        AppleTintedButton(onClick = onPickLocalIpsw, pill = true) {
             Text(stringResource(R.string.local_open))
         }
         Text(
@@ -1274,7 +1317,7 @@ private fun FirmwareStepContent(
                 Button(onClick = onStartDownloadOrInstall) {
                     Text(stringResource(R.string.install_start))
                 }
-                OutlinedButton(onClick = onDeleteDownload) {
+                AppleTintedButton(onClick = onDeleteDownload, pill = true) {
                     Text(stringResource(R.string.firmware_delete))
                 }
             }
@@ -1338,7 +1381,7 @@ private fun FirmwareStepContent(
 
     Spacer(modifier = Modifier.height(4.dp))
     if (running) {
-        OutlinedButton(onClick = onPause) {
+        AppleTintedButton(onClick = onPause, pill = true) {
             Text(stringResource(R.string.firmware_pause))
         }
     } else if (!ui.storageOk) {
@@ -1351,7 +1394,7 @@ private fun FirmwareStepContent(
             color = IpaBoxThemeTokens.status.error,
             style = MaterialTheme.typography.bodyMedium,
         )
-        FilledTonalButton(onClick = onRetry) {
+        AppleTintedButton(onClick = onRetry, pill = true) {
             Text(stringResource(R.string.retry))
         }
     } else {
@@ -1396,9 +1439,9 @@ private fun InstallProgressBlock(ui: FirmwareUiState) {
 private fun StatusCheckRow(label: String, detail: String, tone: CheckTone) {
     val statusColors = IpaBoxThemeTokens.status
     val (icon, tint) = when (tone) {
-        CheckTone.OK -> Icons.Outlined.CheckCircle to statusColors.ok
-        CheckTone.WARNING -> Icons.Outlined.WarningAmber to statusColors.warning
-        CheckTone.ERROR -> Icons.Outlined.ErrorOutline to statusColors.error
+        CheckTone.OK -> Icons.Rounded.CheckCircle to statusColors.ok
+        CheckTone.WARNING -> Icons.Rounded.WarningAmber to statusColors.warning
+        CheckTone.ERROR -> Icons.Rounded.ErrorOutline to statusColors.error
     }
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),

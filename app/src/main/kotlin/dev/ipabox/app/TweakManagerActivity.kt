@@ -36,15 +36,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Extension
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.RestartAlt
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -86,7 +85,19 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.ipabox.app.ui.theme.AppleActivityIndicator
+import dev.ipabox.app.ui.theme.AppleAlertAction
+import dev.ipabox.app.ui.theme.AppleAlertDialog
+import dev.ipabox.app.ui.theme.AppleHairlineDivider
+import dev.ipabox.app.ui.theme.AppleNavIconAction
+import dev.ipabox.app.ui.theme.AppleNavigationBar
+import dev.ipabox.app.ui.theme.AppleRestartBanner
+import dev.ipabox.app.ui.theme.AppleSwitch
+import dev.ipabox.app.ui.theme.AppleTextField
+import dev.ipabox.app.ui.theme.AppleTintedButton
+import dev.ipabox.app.ui.theme.AppleToolbarAddButton
 import dev.ipabox.app.ui.theme.IpaBoxTheme
+import dev.ipabox.app.ui.theme.IpaBoxThemeTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -231,115 +242,47 @@ private fun TweakManagerScreen(onBack: () -> Unit) {
         }
     }
 
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val apple = IpaBoxThemeTokens.apple
 
     Scaffold(
-        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        containerColor = apple.groupedBackground,
         topBar = {
-            LargeTopAppBar(
-                scrollBehavior = scrollBehavior,
-                title = {
-                    Text(
-                        text = stringResource(R.string.tweak_mgr_title),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Surface(
-                            shape = androidx.compose.foundation.shape.CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier.size(38.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                                    contentDescription = stringResource(R.string.back),
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                        }
-                    }
-                },
+            AppleNavigationBar(
+                title = stringResource(R.string.tweak_mgr_title),
+                scrolled = true,
+                showTitleWhenExpanded = true,
+                backLabel = null,
+                onBack = onBack,
                 actions = {
-                    IconButton(onClick = { reloadTick++ }) {
-                        Icon(
-                            imageVector = Icons.Outlined.Refresh,
-                            contentDescription = stringResource(R.string.refresh),
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                ),
-            )
-        },
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = { pickFileLauncher.launch(arrayOf("*/*")) },
-                shape = RoundedCornerShape(20.dp),
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            ) {
-                if (importing) {
-                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
-                } else {
-                    Icon(
-                        imageVector = Icons.Outlined.Add,
-                        contentDescription = stringResource(R.string.tweak_mgr_import),
+                    AppleNavIconAction(
+                        icon = Icons.Rounded.Refresh,
+                        contentDescription = stringResource(R.string.refresh),
+                        onClick = { reloadTick++ },
                     )
-                }
-            }
+                    AppleToolbarAddButton(
+                        onClick = { pickFileLauncher.launch(arrayOf("*/*")) },
+                        contentDescription = stringResource(R.string.tweak_mgr_import),
+                        busy = importing,
+                    )
+                },
+            )
         },
         bottomBar = {
             AnimatedVisibility(visible = pendingRestart || restartingContainer) {
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    tonalElevation = 6.dp,
-                    shadowElevation = 8.dp,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.RestartAlt,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(
-                            text = stringResource(
-                                if (restartingContainer) R.string.settings_restarting
-                                else R.string.settings_restart_banner_text,
-                            ),
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Button(onClick = triggerRestart, enabled = !restartingContainer) {
-                            Text(
-                                text = stringResource(
-                                    if (restartingContainer) R.string.settings_restarting
-                                    else R.string.settings_restart_action,
-                                ),
-                            )
-                        }
-                        if (!restartingContainer) {
-                            IconButton(onClick = { pendingRestart = false }) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = stringResource(android.R.string.cancel),
-                                )
-                            }
-                        }
-                    }
-                }
+                AppleRestartBanner(
+                    text = stringResource(
+                        if (restartingContainer) R.string.settings_restarting
+                        else R.string.settings_restart_banner_text,
+                    ),
+                    actionLabel = stringResource(
+                        if (restartingContainer) R.string.settings_restarting
+                        else R.string.settings_restart_action,
+                    ),
+                    busy = restartingContainer,
+                    onRestart = triggerRestart,
+                    onDismiss = { pendingRestart = false },
+                    modifier = Modifier.navigationBarsPadding(),
+                )
             }
         },
     ) { innerPadding ->
@@ -371,7 +314,7 @@ private fun TweakManagerScreen(onBack: () -> Unit) {
                                 .padding(14.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.WarningAmber,
+                                imageVector = Icons.Rounded.WarningAmber,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onErrorContainer,
                             )
@@ -393,7 +336,7 @@ private fun TweakManagerScreen(onBack: () -> Unit) {
                                 },
                             ) {
                                 Icon(
-                                    imageVector = Icons.Outlined.Settings,
+                                    imageVector = Icons.Rounded.Settings,
                                     contentDescription = null,
                                     modifier = Modifier.size(16.dp),
                                 )
@@ -413,7 +356,7 @@ private fun TweakManagerScreen(onBack: () -> Unit) {
                             .fillMaxWidth()
                             .padding(vertical = 48.dp),
                     ) {
-                        CircularProgressIndicator()
+                        AppleActivityIndicator(size = 24.dp, color = apple.accent)
                     }
                 }
             } else if (tweaks.isEmpty()) {
@@ -430,7 +373,7 @@ private fun TweakManagerScreen(onBack: () -> Unit) {
                                 .padding(28.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Extension,
+                                imageVector = Icons.Rounded.Extension,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(40.dp),
@@ -447,7 +390,7 @@ private fun TweakManagerScreen(onBack: () -> Unit) {
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Button(onClick = { pickFileLauncher.launch(arrayOf("*/*")) }) {
-                                Icon(imageVector = Icons.Outlined.Add, contentDescription = null)
+                                Icon(imageVector = Icons.Rounded.Add, contentDescription = null)
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(stringResource(R.string.tweak_mgr_import))
                             }
@@ -483,7 +426,7 @@ private fun TweakManagerScreen(onBack: () -> Unit) {
                                         text = displayTitle,
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     val sizeLabel = Formatter.formatShortFileSize(context, item.sizeBytes)
@@ -508,7 +451,7 @@ private fun TweakManagerScreen(onBack: () -> Unit) {
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                Switch(
+                                AppleSwitch(
                                     checked = item.enabled,
                                     onCheckedChange = { on ->
                                         scope.launch {
@@ -583,12 +526,13 @@ private fun TweakManagerScreen(onBack: () -> Unit) {
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                OutlinedButton(
+                                AppleTintedButton(
                                     onClick = { scopeEditTarget = item },
-                                    modifier = Modifier.weight(1f),
+                                    pill = true,
+                                    modifier = Modifier.weight(1f).heightIn(min = 40.dp),
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.Tune,
+                                        imageVector = Icons.Rounded.Tune,
                                         contentDescription = null,
                                         modifier = Modifier.size(16.dp),
                                     )
@@ -597,7 +541,7 @@ private fun TweakManagerScreen(onBack: () -> Unit) {
                                 }
                                 IconButton(onClick = { deleteConfirmTarget = item }) {
                                     Icon(
-                                        imageVector = Icons.Outlined.DeleteOutline,
+                                        imageVector = Icons.Rounded.DeleteOutline,
                                         contentDescription = stringResource(R.string.delete),
                                         tint = MaterialTheme.colorScheme.error,
                                     )
@@ -651,12 +595,19 @@ private fun TweakManagerScreen(onBack: () -> Unit) {
 
     val delTarget = deleteConfirmTarget
     if (delTarget != null) {
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { deleteConfirmTarget = null },
-            title = { Text(stringResource(R.string.tweak_mgr_delete_title)) },
-            text = { Text(stringResource(R.string.tweak_mgr_delete_body, delTarget.id)) },
-            confirmButton = {
-                Button(
+            title = stringResource(R.string.tweak_mgr_delete_title),
+            message = stringResource(R.string.tweak_mgr_delete_body, delTarget.id),
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(android.R.string.cancel),
+                    onClick = { deleteConfirmTarget = null },
+                ),
+                AppleAlertAction(
+                    label = stringResource(R.string.delete),
+                    bold = true,
+                    destructive = true,
                     onClick = {
                         deleteConfirmTarget = null
                         scope.launch {
@@ -669,15 +620,8 @@ private fun TweakManagerScreen(onBack: () -> Unit) {
                             }
                         }
                     },
-                ) {
-                    Text(stringResource(R.string.delete))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteConfirmTarget = null }) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-            },
+                ),
+            ),
         )
     }
 }
@@ -719,39 +663,32 @@ private fun TweakScopePickerDialog(
         selected = if (bundleId in selected) selected - bundleId else selected + bundleId
     }
 
-    AlertDialog(
+    val apple = IpaBoxThemeTokens.apple
+    AppleAlertDialog(
         onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = title,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        },
-        text = {
+        title = title,
+        wide = true,
+        content = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 420.dp),
+                    .heightIn(max = 380.dp),
             ) {
-                OutlinedTextField(
+                AppleTextField(
                     value = search,
                     onValueChange = { search = it },
-                    label = { Text(stringResource(R.string.tweak_mgr_scope_search)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = stringResource(R.string.tweak_mgr_scope_search),
                 )
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    OutlinedTextField(
+                    AppleTextField(
                         value = customBundle,
                         onValueChange = { customBundle = it },
-                        label = { Text(stringResource(R.string.tweak_mgr_scope_custom_hint)) },
-                        singleLine = true,
+                        placeholder = stringResource(R.string.tweak_mgr_scope_custom_hint),
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(
@@ -764,7 +701,10 @@ private fun TweakScopePickerDialog(
                             }
                         },
                     ) {
-                        Text(stringResource(R.string.tweak_mgr_add_btn))
+                        Text(
+                            text = stringResource(R.string.tweak_mgr_add_btn),
+                            color = apple.accentText,
+                        )
                     }
                 }
                 LazyColumn(
@@ -791,7 +731,7 @@ private fun TweakScopePickerDialog(
                                 )
                             }
                         }
-                        item(key = "div_special") { HorizontalDivider() }
+                        item(key = "div_special") { AppleHairlineDivider(startIndent = 0.dp) }
                     }
                     items(filteredApps, key = { "app_${it.bundleId}" }) { app ->
                         ScopeCheckRow(
@@ -804,16 +744,17 @@ private fun TweakScopePickerDialog(
                 }
             }
         },
-        confirmButton = {
-            Button(onClick = { onConfirm(selected.toList()) }) {
-                Text(stringResource(android.R.string.ok))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(android.R.string.cancel))
-            }
-        },
+        actions = listOf(
+            AppleAlertAction(
+                label = stringResource(android.R.string.cancel),
+                onClick = onDismiss,
+            ),
+            AppleAlertAction(
+                label = stringResource(android.R.string.ok),
+                bold = true,
+                onClick = { onConfirm(selected.toList()) },
+            ),
+        ),
     )
 }
 
@@ -824,27 +765,37 @@ private fun ScopeCheckRow(
     checked: Boolean,
     onToggle: () -> Unit,
 ) {
+    val apple = IpaBoxThemeTokens.apple
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onToggle)
-            .padding(vertical = 4.dp),
+            .padding(horizontal = 4.dp, vertical = 8.dp),
     ) {
-        Checkbox(checked = checked, onCheckedChange = { onToggle() })
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.bodyMedium,
+                color = apple.label,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = sublabel,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = apple.secondaryLabel,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (checked) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = null,
+                tint = apple.accent,
+                modifier = Modifier.size(20.dp),
             )
         }
     }

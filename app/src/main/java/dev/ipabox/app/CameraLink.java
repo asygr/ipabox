@@ -14,6 +14,9 @@ import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
 import android.util.Log;
 import android.util.Size;
 import android.util.SizeF;
@@ -24,6 +27,7 @@ import org.json.JSONObject;
 import java.io.Closeable;
 import java.io.DataInputStream;
 import java.io.File;
+import java.io.FileDescriptor;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -62,9 +66,7 @@ final class CameraLink implements Closeable {
         }
     }
 
-    private final File path;
     private LocalSocket bound;
-    private LocalServerSocket listener;
     private volatile Client current;
     private volatile boolean closed;
     private volatile boolean paused;
@@ -94,18 +96,38 @@ final class CameraLink implements Closeable {
     CameraLink(Activity activity) throws IOException {
         this.appContext = activity.getApplicationContext();
         this.activity = activity;
-        path = new File(Kernel.home(appContext), "camera.sock");
-        path.delete();
-        bound = new LocalSocket(LocalSocket.SOCKET_STREAM);
-        bound.bind(new LocalSocketAddress(path.toString(), LocalSocketAddress.Namespace.FILESYSTEM));
-        listener = new LocalServerSocket(bound.getFileDescriptor());
-        thread.start();
-        handler = new Handler(thread.getLooper());
-        CameraManager manager = appContext.getSystemService(CameraManager.class);
-        if (manager != null) manager.registerAvailabilityCallback(availability, handler);
-        socketThread.start();
-        sender = new Handler(socketThread.getLooper());
-        new Thread(this::serve, "camera-link").start();
+        File path = new File(Kernel.home(appContext), "camera.sock");
+        path.delete();  // only here: as this link closes, the next one's may be there
+        LocalSocket socket = new LocalSocket(LocalSocket.SOCKET_STREAM);
+        LocalServerSocket server = null;
+        CameraManager manager = null;
+        boolean availabilityRegistered = false;
+        try {
+            socket.bind(new LocalSocketAddress(path.toString(), LocalSocketAddress.Namespace.FILESYSTEM));
+            server = new LocalServerSocket(socket.getFileDescriptor());
+            bound = socket;
+            thread.start();
+            handler = new Handler(thread.getLooper());
+            manager = appContext.getSystemService(CameraManager.class);
+            if (manager != null) {
+                manager.registerAvailabilityCallback(availability, handler);
+                availabilityRegistered = true;
+            }
+            socketThread.start();
+            sender = new Handler(socketThread.getLooper());
+            final LocalServerSocket listener = server;
+            new Thread(() -> serve(socket, listener), "camera-link").start();
+        } catch (IOException | RuntimeException e) {
+            bound = null;
+            if (availabilityRegistered && manager != null) {
+                try { manager.unregisterAvailabilityCallback(availability); } catch (RuntimeException ignored) { }
+            }
+            if (thread.isAlive()) thread.quitSafely();
+            if (socketThread.isAlive()) socketThread.quitSafely();
+            if (server != null) try { server.close(); } catch (IOException ignored) { }
+            try { socket.close(); } catch (IOException ignored) { }
+            throw e;
+        }
     }
 
     void attach(Activity activity) {
@@ -116,18 +138,46 @@ final class CameraLink implements Closeable {
         if (this.activity == activity) this.activity = null;
     }
 
-    private void serve() {
-        while (!closed) {
-            try {
-                LocalSocket peer = listener.accept();
+    private static final int ACCEPT_RETRIES = 3;
+    private static final long ACCEPT_RETRY_MS = 100;
+
+    private void serve(LocalSocket socket, LocalServerSocket server) {
+        int failures = 0;
+        try {
+            while (!closed) {
+                LocalSocket peer;
+                try {
+                    peer = server.accept();
+                    failures = 0;
+                } catch (IOException e) {
+                    if (closed) break;
+                    if (++failures > ACCEPT_RETRIES) {
+                        Log.w(TAG, "Capture listener closed", e);
+                        break;
+                    }
+                    Log.w(TAG, "Capture accept failed, retrying", e);
+                    synchronized (this) {
+                        if (closed) break;
+                        try { wait(ACCEPT_RETRY_MS); }
+                        catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
+                    continue;
+                }
                 if (closed) {
                     try { peer.close(); } catch (IOException ignored) { }
                     break;
                 }
                 new Thread(() -> handleClient(peer), "camera-peer").start();
-            } catch (IOException e) {
-                if (!closed) Log.w(TAG, "Capture listener closed", e);
             }
+        } finally {
+            synchronized (this) {
+                if (bound == socket) bound = null;
+            }
+            try { server.close(); } catch (IOException ignored) { }
+            try { socket.close(); } catch (IOException ignored) { }
         }
     }
 
@@ -561,6 +611,14 @@ final class CameraLink implements Closeable {
         try { peer.shutdownOutput(); } catch (IOException ignored) { }
     }
 
+    private static void shutdown(LocalSocket socket) {
+        if (socket == null) return;
+        FileDescriptor fd = socket.getFileDescriptor();
+        if (fd != null) {
+            try { Os.shutdown(fd, OsConstants.SHUT_RDWR); } catch (ErrnoException ignored) { }
+        }
+    }
+
     /** The activity is out of sight: let Android's camera go, but keep the guest's connection.
      *  iOS does not reconnect a stream that is cut, and its preview stayed frozen. */
     void pause() {
@@ -598,14 +656,15 @@ final class CameraLink implements Closeable {
     @Override public void close() {
         Client peer;
         synchronized (this) {
+            if (closed) return;
             closed = true;
             peer = current;
             current = null;
+            shutdown(bound);  // wake accept(); the listener thread owns the descriptors
+            bound = null;
+            notifyAll();
         }
         if (peer != null) disconnect(peer.socket);
-        try { listener.close(); } catch (IOException ignored) { }
-        try { bound.close(); } catch (IOException ignored) { }
-        path.delete();
         CameraManager manager = appContext.getSystemService(CameraManager.class);
         if (manager != null) manager.unregisterAvailabilityCallback(availability);
         releaseNow();

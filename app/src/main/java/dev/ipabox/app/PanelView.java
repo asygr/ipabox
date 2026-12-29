@@ -75,6 +75,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private int layoutWidth, layoutHeight;
     private boolean surfaceCleared;
     private int settleFrames;
+    private boolean settleRetried;
     private static final int SETTLE_FRAMES = Build.VERSION.SDK_INT < 34 ? 2 : 1;
     private static final int[] REDRAWS_MS = {50, 200, 600};
     private final Runnable settle = this::settleSurface;
@@ -490,6 +491,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             surfaceWidth = width;
             surfaceHeight = height;
             settleFrames = SETTLE_FRAMES;
+            settleRetried = false;
         }
         if (getWidth() > 0 && getHeight() > 0) layoutScreen(getWidth(), getHeight());
         else layoutScreen(width, height);
@@ -514,6 +516,18 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             more = --settleFrames > 0;
         }
         draw();
+        // An idle GPU panel has no more canvas draws coming. If the last lock
+        // or post failed, or the canvas still had the old size, give the new
+        // surface one more frame. Never spin on an unavailable surface.
+        if (!more) {
+            synchronized (lock) {
+                if (!settleRetried && surfaceReady && !surfaceCleared && frame == null && splashStart == 0) {
+                    settleRetried = true;
+                    settleFrames = 1;
+                    more = true;
+                }
+            }
+        }
         if (more) postOnAnimation(settle);
     }
 
@@ -1157,7 +1171,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             }
         }
         int modeId = oneSize ? 0 : best.getModeId();
-        float rate = oneSize ? best.getRefreshRate() : 0f;
+        float rate = best.getRefreshRate();
         if (Build.VERSION.SDK_INT >= 30 && DisplayLink.LOADED && hz > 60) {
             activeDisplayModeId = modeId;
             activeRefreshRate = rate;
@@ -1182,6 +1196,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private void setPreferredDisplay(int modeId, float rate) {
         if (!(getContext() instanceof Activity)) return;
         modeIdle = (modeId == 0 && rate == 0f && hasActiveDisplayTarget());
+        if (Build.VERSION.SDK_INT >= 35) {
+            setRequestedFrameRate(rate > 0f ? rate : REQUESTED_FRAME_RATE_CATEGORY_DEFAULT);
+        }
         Window window = ((Activity) getContext()).getWindow();
         WindowManager.LayoutParams attrs = window.getAttributes();
         if (attrs.preferredDisplayModeId == modeId && attrs.preferredRefreshRate == rate) return;
@@ -1190,7 +1207,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         window.setAttributes(attrs);
     }
 
-    private void boostDisplayMode() {
+    void boostDisplayMode() {
         if (!hasActiveDisplayTarget() || !panelOn) return;
         modeIdle = false;
         setPreferredDisplay(activeDisplayModeId, activeRefreshRate);

@@ -34,6 +34,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -51,6 +53,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -58,6 +61,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items as listItems
@@ -74,6 +78,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.AddToHomeScreen
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Apps
@@ -131,6 +136,26 @@ import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Watch
+import androidx.compose.material.icons.automirrored.rounded.AddToHomeScreen
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.HomeRepairService
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.ShoppingBag
+import androidx.compose.material.icons.rounded.Storefront
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.ui.unit.Dp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -166,6 +191,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -208,8 +234,31 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.ipabox.app.ui.theme.AppThemeState
+import dev.ipabox.app.ui.theme.AppleActivityIndicator
+import dev.ipabox.app.ui.theme.AppleAlertAction
+import dev.ipabox.app.ui.theme.AppleAlertDialog
+import dev.ipabox.app.ui.theme.AppleDestructiveButton
+import dev.ipabox.app.ui.theme.AppleGroupCard
+import dev.ipabox.app.ui.theme.AppleHairlineDivider
+import dev.ipabox.app.ui.theme.AppleIconBadge
+import dev.ipabox.app.ui.theme.AppleInlineSearchField
+import dev.ipabox.app.ui.theme.AppleLargeTitleHeader
+import dev.ipabox.app.ui.theme.AppleNavIconAction
+import dev.ipabox.app.ui.theme.AppleNavigationBar
+import dev.ipabox.app.ui.theme.AppleProminentButton
+import dev.ipabox.app.ui.theme.AppleSegmentedControl
+import dev.ipabox.app.ui.theme.AppleSheetDragHandle
+import dev.ipabox.app.ui.theme.AppleSheetHeader
+import dev.ipabox.app.ui.theme.AppleStatusPill
+import dev.ipabox.app.ui.theme.AppleTabBar
+import dev.ipabox.app.ui.theme.AppleTabItem
+import dev.ipabox.app.ui.theme.AppleTextField
+import dev.ipabox.app.ui.theme.AppleTintedButton
+import dev.ipabox.app.ui.theme.AppleToolbarAddButton
 import dev.ipabox.app.ui.theme.IpaBoxTheme
 import dev.ipabox.app.ui.theme.IpaBoxThemeTokens
+import dev.ipabox.app.ui.theme.appleTabBarBottomPadding
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -861,6 +910,14 @@ private fun LauncherScreen(
         containerRunning -> stringResource(R.string.container_running, modeLabel)
         else -> stringResource(R.string.container_stopped, modeLabel)
     }
+    val compactModeLabel = if (effectiveGpu) "GPU" else "CPU"
+    val compactStatusText = when {
+        !state.loaded -> stringResource(R.string.gpu_checking)
+        state.setupNeeded -> stringResource(R.string.container_need_setup)
+        containerRunning && containerInitializing -> stringResource(R.string.container_initializing, compactModeLabel)
+        containerRunning -> stringResource(R.string.container_running, compactModeLabel)
+        else -> stringResource(R.string.container_stopped, compactModeLabel)
+    }
 
     val restartContainerAction: () -> Unit = {
         if (!containerActionBusy) {
@@ -924,368 +981,212 @@ private fun LauncherScreen(
         selectedTab = MainTab.APPS
     }
 
-    Scaffold(
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        bottomBar = {
-            if (showBottomBar) {
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                ) {
-                    val navItems = listOf(
-                        Triple(MainTab.APPS, Icons.Outlined.Apps, R.string.tab_apps),
-                        Triple(MainTab.STORE, Icons.Outlined.ShoppingBag, R.string.tab_store),
-                        Triple(MainTab.TOOLBOX, Icons.Outlined.Build, R.string.tab_toolbox),
-                        Triple(MainTab.SETTINGS, Icons.Outlined.Settings, R.string.tab_settings),
-                    )
-                    navItems.forEach { (tab, icon, labelRes) ->
-                        NavigationBarItem(
-                            selected = selectedTab == tab,
-                            onClick = {
-                                val wasFromReturnTab = settingsReturnTab != null
-                                settingsReturnTab = null
-                                if (tab == MainTab.SETTINGS && (selectedTab == MainTab.SETTINGS || wasFromReturnTab)) {
-                                    settingsPage = SettingsActivity.Page.MAIN
-                                    settingsTextAsset = null
-                                }
-                                selectedTab = tab
-                            },
-                            icon = {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = stringResource(labelRes),
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = stringResource(labelRes),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
+    val apple = IpaBoxThemeTokens.apple
+    val liquidGlassTabBar = AppThemeState.isLiquidGlassTabBar(context)
+    val tabBarBottomPad = appleTabBarBottomPadding(liquidGlassTabBar)
+    val tabItems = listOf(
+        AppleTabItem(
+            label = stringResource(R.string.tab_apps),
+            icon = Icons.Rounded.Apps,
+            selectedIcon = Icons.Rounded.Apps,
+        ),
+        AppleTabItem(
+            label = stringResource(R.string.tab_store),
+            icon = Icons.Rounded.ShoppingBag,
+            selectedIcon = Icons.Rounded.ShoppingBag,
+        ),
+        AppleTabItem(
+            label = stringResource(R.string.tab_toolbox),
+            icon = Icons.Rounded.HomeRepairService,
+            selectedIcon = Icons.Rounded.HomeRepairService,
+        ),
+        AppleTabItem(
+            label = stringResource(R.string.tab_settings),
+            icon = Icons.Rounded.Settings,
+            selectedIcon = Icons.Rounded.Settings,
+        ),
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(apple.groupedBackground),
+    ) {
+        HorizontalPager(
+            state = pagerState,
+            userScrollEnabled = false,
+            beyondViewportPageCount = MainTab.entries.size - 1,
+            modifier = Modifier.fillMaxSize(),
+        ) { pageIndex ->
+            val pageTab = MainTab.entries[pageIndex]
+            if (pageTab !in visitedTabs) return@HorizontalPager
+            when (pageTab) {
+                MainTab.APPS -> {
+                    val gridState = rememberLazyGridState()
+                    val haptics = LocalHapticFeedback.current
+                    val density = LocalDensity.current
+                    var activeIndexLetter by remember { mutableStateOf<Char?>(null) }
+                    var indexBubbleFractionY by remember { mutableStateOf(0.5f) }
+                    var barTopPx by remember { mutableStateOf(0f) }
+                    var barHeightPx by remember { mutableIntStateOf(0) }
+                    var boxHeightPx by remember { mutableIntStateOf(0) }
+
+                    LaunchedEffect(searchActive) {
+                        if (searchActive) activeIndexLetter = null
+                    }
+
+                    val appSortComparator = remember {
+                        compareBy<AppRegistry.AppInfo>(
+                            { appIndexLetter(it.displayName) == '#' },
+                            { appIndexLetter(it.displayName) },
+                            { it.displayName.lowercase(Locale.ROOT) },
                         )
                     }
-                }
-            }
-        },
-    ) { outerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(bottom = outerPadding.calculateBottomPadding()),
-        ) {
-            HorizontalPager(
-                state = pagerState,
-                userScrollEnabled = false,
-                beyondViewportPageCount = MainTab.entries.size - 1,
-                modifier = Modifier.fillMaxSize(),
-            ) { pageIndex ->
-                val pageTab = MainTab.entries[pageIndex]
-                if (pageTab !in visitedTabs) return@HorizontalPager
-                when (pageTab) {
-                MainTab.APPS -> {
-                    val appsScrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-                    Scaffold(
-                        modifier = if (searchActive) {
-                            Modifier
+                    val trimmedQuery = searchQuery.trim()
+                    val visibleApps = remember(
+                        state.userApps,
+                        state.systemApps,
+                        state.hiddenApps,
+                        state.showSystemTools,
+                    ) {
+                        val allVisible = if (state.showSystemTools) {
+                            state.userApps + state.systemApps
                         } else {
-                            Modifier.nestedScroll(appsScrollBehavior.nestedScrollConnection)
-                        },
-                        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                        topBar = {
-            if (searchActive) {
-                val focusRequester = remember { FocusRequester() }
-                LaunchedEffect(Unit) {
-                    focusRequester.requestFocus()
-                }
-                TopAppBar(
-                    navigationIcon = {
-                        IconButton(onClick = {
-                            searchActive = false
-                            searchQuery = ""
-                        }) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                                contentDescription = stringResource(R.string.back),
-                            )
+                            state.userApps
                         }
-                    },
-                    title = {
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                color = MaterialTheme.colorScheme.onSurface,
-                            ),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRequester(focusRequester),
-                            decorationBox = { innerTextField ->
-                                Box(contentAlignment = Alignment.CenterStart) {
-                                    if (searchQuery.isEmpty()) {
-                                        Text(
-                                            text = stringResource(R.string.search_apps_hint),
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                    innerTextField()
-                                }
-                            },
-                        )
-                    },
-                    actions = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = stringResource(R.string.cancel),
-                                )
+                        allVisible
+                            .filter { it.bundleId !in state.hiddenApps }
+                            .sortedWith(appSortComparator)
+                    }
+                    val filteredApps = remember(visibleApps, trimmedQuery) {
+                        if (trimmedQuery.isEmpty()) visibleApps
+                        else visibleApps.filter {
+                            it.displayName.contains(trimmedQuery, ignoreCase = true) ||
+                                it.bundleId.contains(trimmedQuery, ignoreCase = true)
+                        }
+                    }
+                    val activeInstallsByBundle = remember(activeInstalls) {
+                        buildMap {
+                            for (inst in activeInstalls) {
+                                val bid = inst.bundleId
+                                if (!bid.isNullOrEmpty()) put(bid, inst)
                             }
                         }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                    ),
-                )
-            } else {
-                MediumTopAppBar(
-                    scrollBehavior = appsScrollBehavior,
-                    title = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.app_name),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                shape = RoundedCornerShape(50),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .clickable(enabled = state.loaded) {
+                    }
+                    val visibleBundleIds = remember(filteredApps) {
+                        filteredApps.map { it.bundleId }.toSet()
+                    }
+                    val standalonePendingInstalls = remember(activeInstalls, visibleBundleIds, trimmedQuery) {
+                        activeInstalls.filter { inst ->
+                            val notAlreadyInGrid = inst.bundleId.isNullOrEmpty() || inst.bundleId !in visibleBundleIds
+                            val matchesSearch = trimmedQuery.isEmpty() ||
+                                inst.displayName.contains(trimmedQuery, ignoreCase = true) ||
+                                (inst.bundleId?.contains(trimmedQuery, ignoreCase = true) == true)
+                            notAlreadyInGrid && matchesSearch
+                        }
+                    }
+                    val appLetters = remember(filteredApps) {
+                        buildMap {
+                            for (app in filteredApps) {
+                                put(app.bundleId, appIndexLetter(app.displayName))
+                            }
+                        }
+                    }
+                    val availableLetters = remember(appLetters) { appLetters.values.toSet() }
+                    val letterFirstGridIndex = remember(filteredApps, appLetters, standalonePendingInstalls.size) {
+                        val offset = standalonePendingInstalls.size
+                        buildMap {
+                            filteredApps.forEachIndexed { idx, app ->
+                                val ch = appLetters[app.bundleId] ?: '#'
+                                putIfAbsent(ch, idx + offset)
+                            }
+                        }
+                    }
+
+                    LaunchedEffect(activeIndexLetter) {
+                        val ch = activeIndexLetter ?: return@LaunchedEffect
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val targetIdx = letterFirstGridIndex[ch]
+                        if (targetIdx != null) {
+                            gridState.animateScrollToItem(targetIdx)
+                        }
+                    }
+
+                    val showIndexBar = state.loaded && !state.setupNeeded && trimmedQuery.isEmpty() && filteredApps.isNotEmpty()
+                    val shimmerBrush = if (!state.loaded) rememberSkeletonShimmerBrush() else null
+                    val gridCols = state.gridColumns.coerceIn(ContainerSettings.GRID_COLUMNS_MIN, ContainerSettings.GRID_COLUMNS_MAX)
+                    val gridHSpacing = when (gridCols) {
+                        3 -> 12.dp
+                        5 -> 4.dp
+                        else -> 8.dp
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(apple.groupedBackground)
+                            .statusBarsPadding(),
+                    ) {
+                        AppleLargeTitleHeader(
+                            title = stringResource(R.string.app_name),
+                            modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
+                            trailing = {
+                                AppleStatusPill(
+                                    text = compactStatusText,
+                                    dotColor = statusDotColor,
+                                    enabled = state.loaded,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                    onClick = {
                                         if (state.setupNeeded) {
                                             context.startActivity(Intent(context, SetupActivity::class.java))
                                         } else {
                                             showContainerSheet = true
                                         }
                                     },
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(7.dp)
-                                            .clip(CircleShape)
-                                            .background(statusDotColor),
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = statusText,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                    },
-                    actions = {
-                        if (state.loaded && !state.setupNeeded) {
-                            if (state.hiddenApps.isNotEmpty()) {
-                                IconButton(onClick = { showManageHiddenDialog = true }) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.VisibilityOff,
-                                        contentDescription = stringResource(R.string.manage_hidden_title),
-                                    )
-                                }
-                            }
-                            IconButton(onClick = { searchActive = true }) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Search,
-                                    contentDescription = stringResource(R.string.search_apps_hint),
                                 )
-                            }
+                                if (state.loaded && !state.setupNeeded) {
+                                    if (state.hiddenApps.isNotEmpty()) {
+                                        AppleNavIconAction(
+                                            icon = Icons.Rounded.VisibilityOff,
+                                            contentDescription = stringResource(R.string.manage_hidden_title),
+                                            onClick = { showManageHiddenDialog = true },
+                                        )
+                                    }
+                                    AppleToolbarAddButton(
+                                        onClick = { showInstallSheet = true },
+                                        contentDescription = stringResource(R.string.install_sheet_title),
+                                    )
+                                }
+                            },
+                        )
+                        if (state.loaded && !state.setupNeeded) {
+                            AppleInlineSearchField(
+                                query = searchQuery,
+                                onQueryChange = { searchQuery = it },
+                                placeholder = stringResource(R.string.search_apps_hint),
+                            )
                         }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    ),
-                )
-            }
-        },
-        floatingActionButton = {
-            if (state.loaded && !state.setupNeeded) {
-                FloatingActionButton(
-                    onClick = { showInstallSheet = true },
-                    shape = RoundedCornerShape(20.dp),
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Add,
-                        contentDescription = stringResource(R.string.install_sheet_title),
-                    )
-                }
-            }
-        },
-    ) { innerPadding ->
-        val gridState = rememberLazyGridState()
-        val haptics = LocalHapticFeedback.current
-        val density = LocalDensity.current
-        var activeIndexLetter by remember { mutableStateOf<Char?>(null) }
-        var indexBubbleFractionY by remember { mutableStateOf(0.5f) }
-        var barTopPx by remember { mutableStateOf(0f) }
-        var barHeightPx by remember { mutableIntStateOf(0) }
-        var boxHeightPx by remember { mutableIntStateOf(0) }
 
-        LaunchedEffect(searchActive) {
-            if (searchActive) activeIndexLetter = null
-        }
-
-        val appSortComparator = remember {
-            compareBy<AppRegistry.AppInfo>(
-                { appIndexLetter(it.displayName) == '#' },
-                { appIndexLetter(it.displayName) },
-                { it.displayName.lowercase(Locale.ROOT) },
-            )
-        }
-        val trimmedQuery = searchQuery.trim()
-        val visibleApps = remember(
-            state.userApps,
-            state.systemApps,
-            state.hiddenApps,
-            state.showSystemTools,
-        ) {
-            val allVisible = if (state.showSystemTools) {
-                state.userApps + state.systemApps
-            } else {
-                state.userApps
-            }
-            allVisible
-                .filter { it.bundleId !in state.hiddenApps }
-                .sortedWith(appSortComparator)
-        }
-        val filteredApps = remember(visibleApps, trimmedQuery) {
-            if (trimmedQuery.isEmpty()) visibleApps
-            else visibleApps.filter {
-                it.displayName.contains(trimmedQuery, ignoreCase = true) ||
-                    it.bundleId.contains(trimmedQuery, ignoreCase = true)
-            }
-        }
-        val activeInstallsByBundle = remember(activeInstalls) {
-            buildMap {
-                for (inst in activeInstalls) {
-                    val bid = inst.bundleId
-                    if (!bid.isNullOrEmpty()) put(bid, inst)
-                }
-            }
-        }
-        val visibleBundleIds = remember(filteredApps) {
-            filteredApps.map { it.bundleId }.toSet()
-        }
-        val standalonePendingInstalls = remember(activeInstalls, visibleBundleIds, trimmedQuery) {
-            activeInstalls.filter { inst ->
-                val notAlreadyInGrid = inst.bundleId.isNullOrEmpty() || inst.bundleId !in visibleBundleIds
-                val matchesSearch = trimmedQuery.isEmpty() ||
-                    inst.displayName.contains(trimmedQuery, ignoreCase = true) ||
-                    (inst.bundleId?.contains(trimmedQuery, ignoreCase = true) == true)
-                notAlreadyInGrid && matchesSearch
-            }
-        }
-        val appLetters = remember(filteredApps) {
-            buildMap {
-                for (app in filteredApps) {
-                    put(app.bundleId, appIndexLetter(app.displayName))
-                }
-            }
-        }
-        val availableLetters = remember(appLetters) { appLetters.values.toSet() }
-        val letterFirstGridIndex = remember(filteredApps, appLetters, standalonePendingInstalls.size) {
-            val offset = standalonePendingInstalls.size
-            buildMap {
-                filteredApps.forEachIndexed { idx, app ->
-                    val ch = appLetters[app.bundleId] ?: '#'
-                    putIfAbsent(ch, idx + offset)
-                }
-            }
-        }
-
-        var topBarCollapseTarget by remember { mutableStateOf<Boolean?>(null) }
-
-        LaunchedEffect(topBarCollapseTarget) {
-            val collapse = topBarCollapseTarget ?: return@LaunchedEffect
-            val barState = appsScrollBehavior.state
-            val limit = barState.heightOffsetLimit
-            if (collapse && limit < 0f && limit > -10000f && barState.heightOffset > limit) {
-                barState.contentOffset = -100f
-                animate(
-                    initialValue = barState.heightOffset,
-                    targetValue = limit,
-                    animationSpec = tween(180),
-                ) { value, _ ->
-                    barState.heightOffset = value
-                }
-            } else if (!collapse && barState.heightOffset < 0f) {
-                barState.contentOffset = 0f
-                animate(
-                    initialValue = barState.heightOffset,
-                    targetValue = 0f,
-                    animationSpec = tween(180),
-                ) { value, _ ->
-                    barState.heightOffset = value
-                }
-            }
-            topBarCollapseTarget = null
-        }
-
-        LaunchedEffect(activeIndexLetter) {
-            val ch = activeIndexLetter ?: return@LaunchedEffect
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            val targetIdx = letterFirstGridIndex[ch]
-            if (targetIdx != null) {
-                topBarCollapseTarget = targetIdx > 0
-                gridState.animateScrollToItem(targetIdx)
-            }
-        }
-
-        val showIndexBar = state.loaded && !state.setupNeeded && !searchActive && filteredApps.isNotEmpty()
-        val shimmerBrush = if (!state.loaded) rememberSkeletonShimmerBrush() else null
-        val gridCols = state.gridColumns.coerceIn(ContainerSettings.GRID_COLUMNS_MIN, ContainerSettings.GRID_COLUMNS_MAX)
-        val gridHSpacing = when (gridCols) {
-            3 -> 12.dp
-            5 -> 4.dp
-            else -> 8.dp
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .onGloballyPositioned { boxHeightPx = it.size.height },
-        ) {
-            LazyVerticalGrid(
-                state = gridState,
-                columns = GridCells.Fixed(gridCols),
-                userScrollEnabled = state.loaded,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = if (showIndexBar || !state.loaded) 32.dp else 16.dp,
-                    top = 8.dp,
-                    bottom = 96.dp,
-                ),
-                horizontalArrangement = Arrangement.spacedBy(gridHSpacing),
-                verticalArrangement = Arrangement.spacedBy(if (state.hideAppLabels) 12.dp else 16.dp),
-            ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .onGloballyPositioned { boxHeightPx = it.size.height },
+                        ) {
+                            LazyVerticalGrid(
+                                state = gridState,
+                                columns = GridCells.Fixed(gridCols),
+                                userScrollEnabled = state.loaded,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(
+                                    start = 16.dp,
+                                    end = if (showIndexBar || !state.loaded) 28.dp else 16.dp,
+                                    top = 8.dp,
+                                    bottom = tabBarBottomPad,
+                                ),
+                                horizontalArrangement = Arrangement.spacedBy(gridHSpacing),
+                                verticalArrangement = Arrangement.spacedBy(if (state.hideAppLabels) 12.dp else 16.dp),
+                            ) {
                 if (!state.loaded && shimmerBrush != null) {
                     items(gridCols * 5, key = { "skel_$it" }) {
                         SkeletonAppTile(
@@ -1400,7 +1301,7 @@ private fun LauncherScreen(
                 val targetBubbleY = (barTopPx + indexBubbleFractionY * barHeightPx - bubbleSizePx / 2f)
                     .coerceIn(minBubbleY, maxBubbleY)
 
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = bubbleLetter != null,
                     enter = fadeIn(tween(100)) + scaleIn(tween(120), initialScale = 0.75f),
                     exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.75f),
@@ -1423,14 +1324,14 @@ private fun LauncherScreen(
                             bottomEnd = 6.dp,
                         ),
                         color = if (hasMatches) {
-                            MaterialTheme.colorScheme.primary
+                            apple.accentFill
                         } else {
-                            MaterialTheme.colorScheme.surfaceContainerHighest
+                            apple.secondaryGroupedFill
                         },
                         contentColor = if (hasMatches) {
-                            MaterialTheme.colorScheme.onPrimary
+                            Color.White
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                            apple.secondaryLabel
                         },
                         shadowElevation = 6.dp,
                         modifier = Modifier.size(56.dp),
@@ -1460,7 +1361,7 @@ private fun LauncherScreen(
                         version = version,
                         setupNeeded = state.setupNeeded,
                         containerRunning = containerRunning,
-                        statusText = statusText,
+                        statusText = compactStatusText,
                         statusDotColor = statusDotColor,
                         onOpenContainerSheet = { showContainerSheet = true },
                         onOpenSetup = {
@@ -1506,7 +1407,29 @@ private fun LauncherScreen(
                     )
                 }
             }
-            }
+        }
+
+        AnimatedVisibility(
+            visible = showBottomBar,
+            enter = slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(180)),
+            exit = slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(140)),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            AppleTabBar(
+                items = tabItems,
+                selectedIndex = selectedTab.ordinal,
+                liquidGlass = liquidGlassTabBar,
+                onSelect = { idx ->
+                    val tab = MainTab.entries[idx]
+                    val wasFromReturnTab = settingsReturnTab != null
+                    settingsReturnTab = null
+                    if (tab == MainTab.SETTINGS && (selectedTab == MainTab.SETTINGS || wasFromReturnTab)) {
+                        settingsPage = SettingsActivity.Page.MAIN
+                        settingsTextAsset = null
+                    }
+                    selectedTab = tab
+                },
+            )
         }
     }
 
@@ -1544,27 +1467,26 @@ private fun LauncherScreen(
     }
 
     if (showIosStoreDialog) {
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { showIosStoreDialog = false },
-            title = { Text(stringResource(R.string.ios_store_dialog_title)) },
-            text = { Text(stringResource(R.string.ios_store_dialog_body)) },
-            confirmButton = {
-                Button(
+            title = stringResource(R.string.ios_store_dialog_title),
+            message = stringResource(R.string.ios_store_dialog_body),
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(R.string.cancel),
+                    onClick = { showIosStoreDialog = false },
+                ),
+                AppleAlertAction(
+                    label = stringResource(R.string.ios_store_dialog_download),
+                    bold = true,
                     onClick = {
                         showIosStoreDialog = false
                         if (!IosStoreCompanion.openReleases(context)) {
                             Toast.makeText(context, R.string.ios_store_open_failed, Toast.LENGTH_SHORT).show()
                         }
                     },
-                ) {
-                    Text(stringResource(R.string.ios_store_dialog_download))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showIosStoreDialog = false }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
+                ),
+            ),
         )
     }
 
@@ -1630,25 +1552,26 @@ private fun LauncherScreen(
         ModalBottomSheet(
             onDismissRequest = { selectedAppMenu = null },
             sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            containerColor = apple.groupedBackground,
+            dragHandle = { AppleSheetDragHandle() },
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                 ) {
                     AppIconGraphic(
                         app = app,
-                        size = 52.dp,
-                        cornerRadius = 13.dp,
-                        vectorSize = 24.dp,
+                        size = 54.dp,
+                        cornerRadius = 12.2.dp,
+                        vectorSize = 25.dp,
                     )
                     Column(
                         modifier = Modifier.weight(1f),
@@ -1656,8 +1579,8 @@ private fun LauncherScreen(
                     ) {
                         Text(
                             text = app.displayName,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = apple.label,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -1673,36 +1596,37 @@ private fun LauncherScreen(
                             Text(
                                 text = metaLine,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = apple.secondaryLabel,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
                         Text(
                             text = app.bundleId,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = apple.secondaryLabel,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Button(
+                    AppleProminentButton(
                         onClick = {
                             selectedAppMenu = null
                             launchIosApp(context, app.bundleId, app.displayName)
                         },
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                        modifier = Modifier.height(36.dp),
+                        pill = true,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        modifier = Modifier.heightIn(min = 36.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.PlayArrow,
+                            imageVector = Icons.Rounded.PlayArrow,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = stringResource(R.string.app_launch),
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         )
                     }
                 }
@@ -1712,7 +1636,7 @@ private fun LauncherScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     AppSheetQuickAction(
-                        icon = Icons.Outlined.VisibilityOff,
+                        icon = Icons.Rounded.VisibilityOff,
                         label = stringResource(R.string.app_action_hide_short),
                         highlighted = false,
                         modifier = Modifier.weight(1f),
@@ -1727,7 +1651,7 @@ private fun LauncherScreen(
                         },
                     )
                     AppSheetQuickAction(
-                        icon = Icons.AutoMirrored.Outlined.AddToHomeScreen,
+                        icon = Icons.AutoMirrored.Rounded.AddToHomeScreen,
                         label = stringResource(R.string.app_action_home_short),
                         highlighted = false,
                         modifier = Modifier.weight(1f),
@@ -1738,7 +1662,7 @@ private fun LauncherScreen(
                     )
                     if (supportsPrefsAndFiles) {
                         AppSheetQuickAction(
-                            icon = Icons.Outlined.Tune,
+                            icon = Icons.Rounded.Tune,
                             label = stringResource(R.string.app_action_prefs_short),
                             highlighted = customized,
                             modifier = Modifier.weight(1f),
@@ -1748,7 +1672,7 @@ private fun LauncherScreen(
                             },
                         )
                         AppSheetQuickAction(
-                            icon = Icons.Outlined.FolderOpen,
+                            icon = Icons.Rounded.FolderOpen,
                             label = stringResource(R.string.app_action_files_short),
                             highlighted = false,
                             modifier = Modifier.weight(1f),
@@ -1765,32 +1689,33 @@ private fun LauncherScreen(
                     }
                 }
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                AppleGroupCard {
                     if (!app.system) {
                         AppSheetListAction(
-                            icon = Icons.Outlined.Share,
+                            icon = Icons.Rounded.Share,
                             label = stringResource(R.string.app_export_ipa),
                             onClick = {
                                 selectedAppMenu = null
                                 exportChoiceTarget = app
                             },
                         )
+                        AppleHairlineDivider(startIndent = 48.dp)
                     }
                     AppSheetListAction(
-                        icon = Icons.Outlined.CleaningServices,
+                        icon = Icons.Rounded.CleaningServices,
                         label = stringResource(R.string.app_clear_data),
                         onClick = {
                             selectedAppMenu = null
                             pendingConfirm = app to AppConfirmAction.CLEAR_DATA
                         },
                     )
-                    if (app.removable) {
+                }
+                if (app.removable) {
+                    AppleGroupCard {
                         AppSheetListAction(
-                            icon = Icons.Outlined.DeleteOutline,
+                            icon = Icons.Rounded.DeleteOutline,
                             label = stringResource(R.string.app_uninstall),
-                            tint = MaterialTheme.colorScheme.error,
+                            tint = apple.redText,
                             onClick = {
                                 selectedAppMenu = null
                                 pendingConfirm = app to AppConfirmAction.UNINSTALL
@@ -1817,101 +1742,114 @@ private fun LauncherScreen(
             AppPrefs.TOGGLE_OFF to R.string.app_prefs_hide,
         )
 
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { appPrefsTarget = null },
-            title = {
-                Text(
-                    text = "${app.displayName} · ${stringResource(R.string.app_prefs_title)}",
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            },
-            text = {
+            title = "${app.displayName} · ${stringResource(R.string.app_prefs_title)}",
+            wide = true,
+            content = {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = stringResource(R.string.app_prefs_orient),
-                            style = MaterialTheme.typography.labelLarge,
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = apple.secondaryLabel,
                         )
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            orientOptions.forEachIndexed { idx, (mode, labelRes) ->
-                                SegmentedButton(
-                                    selected = orient == mode,
-                                    onClick = {
-                                        orient = mode
-                                        AppPrefs.setOrientation(appContext, app.bundleId, mode)
-                                    },
-                                    shape = SegmentedButtonDefaults.itemShape(idx, orientOptions.size),
-                                ) {
-                                    Text(stringResource(labelRes), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                        }
+                        val orientIdx = orientOptions.indexOfFirst { it.first == orient }.coerceAtLeast(0)
+                        AppleSegmentedControl(
+                            options = orientOptions.map { stringResource(it.second) },
+                            selectedIndex = orientIdx,
+                            onSelect = { idx ->
+                                val mode = orientOptions[idx].first
+                                orient = mode
+                                AppPrefs.setOrientation(appContext, app.bundleId, mode)
+                            },
+                        )
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = stringResource(R.string.app_prefs_floating_bar),
-                            style = MaterialTheme.typography.labelLarge,
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = apple.secondaryLabel,
                         )
-                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                            floatOptions.forEachIndexed { idx, (mode, labelRes) ->
-                                SegmentedButton(
-                                    selected = floating == mode,
-                                    onClick = {
-                                        floating = mode
-                                        AppPrefs.setFloatingBar(appContext, app.bundleId, mode)
-                                    },
-                                    shape = SegmentedButtonDefaults.itemShape(idx, floatOptions.size),
-                                ) {
-                                    Text(stringResource(labelRes), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                        }
+                        val floatIdx = floatOptions.indexOfFirst { it.first == floating }.coerceAtLeast(0)
+                        AppleSegmentedControl(
+                            options = floatOptions.map { stringResource(it.second) },
+                            selectedIndex = floatIdx,
+                            onSelect = { idx ->
+                                val mode = floatOptions[idx].first
+                                floating = mode
+                                AppPrefs.setFloatingBar(appContext, app.bundleId, mode)
+                            },
+                        )
                     }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { appPrefsTarget = null }) {
-                    Text(stringResource(R.string.update_close))
-                }
-            },
-            dismissButton = {
+            actions = buildList {
                 if (orient != AppPrefs.FOLLOW || floating != AppPrefs.FOLLOW) {
-                    TextButton(
-                        onClick = {
-                            AppPrefs.clear(appContext, app.bundleId)
-                            orient = AppPrefs.FOLLOW
-                            floating = AppPrefs.FOLLOW
-                        },
-                    ) {
-                        Text(stringResource(R.string.app_prefs_reset))
-                    }
+                    add(
+                        AppleAlertAction(
+                            label = stringResource(R.string.app_prefs_reset),
+                            destructive = true,
+                            onClick = {
+                                AppPrefs.clear(appContext, app.bundleId)
+                                orient = AppPrefs.FOLLOW
+                                floating = AppPrefs.FOLLOW
+                            },
+                        ),
+                    )
                 }
+                add(
+                    AppleAlertAction(
+                        label = stringResource(R.string.update_close),
+                        bold = true,
+                        onClick = { appPrefsTarget = null },
+                    ),
+                )
             },
         )
     }
 
     pendingConfirm?.let { (target, action) ->
         val isUninstall = action == AppConfirmAction.UNINSTALL
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { if (!confirmActionBusy) pendingConfirm = null },
-            title = {
-                Text(stringResource(if (isUninstall) R.string.app_uninstall else R.string.app_clear_data))
-            },
-            text = {
-                Text(
-                    stringResource(
-                        when {
-                            isUninstall && target.system -> R.string.app_uninstall_system_confirm
-                            isUninstall -> R.string.app_uninstall_confirm
-                            else -> R.string.app_clear_data_confirm
-                        },
-                        target.displayName,
-                    ),
-                )
-            },
-            confirmButton = {
-                Button(
+            dismissOnClickOutside = !confirmActionBusy,
+            title = stringResource(if (isUninstall) R.string.app_uninstall else R.string.app_clear_data),
+            message = stringResource(
+                when {
+                    isUninstall && target.system -> R.string.app_uninstall_system_confirm
+                    isUninstall -> R.string.app_uninstall_confirm
+                    else -> R.string.app_clear_data_confirm
+                },
+                target.displayName,
+            ),
+            content = if (confirmActionBusy) {
+                {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        AppleActivityIndicator(size = 18.dp, color = apple.accent)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(if (isUninstall) R.string.app_uninstalling else R.string.app_clearing_data),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = apple.secondaryLabel,
+                        )
+                    }
+                }
+            } else null,
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(R.string.cancel),
+                    enabled = !confirmActionBusy,
+                    onClick = { pendingConfirm = null },
+                ),
+                AppleAlertAction(
+                    label = stringResource(R.string.confirm),
+                    bold = true,
+                    destructive = true,
                     enabled = !confirmActionBusy,
                     onClick = {
                         confirmActionBusy = true
@@ -1937,97 +1875,44 @@ private fun LauncherScreen(
                             }
                         }
                     },
-                ) {
-                    if (confirmActionBusy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(stringResource(if (isUninstall) R.string.app_uninstalling else R.string.app_clearing_data))
-                    } else {
-                        Text(stringResource(R.string.confirm))
-                    }
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    enabled = !confirmActionBusy,
-                    onClick = { pendingConfirm = null },
-                ) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
+                ),
+            ),
         )
     }
 
     exportChoiceTarget?.let { app ->
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { exportChoiceTarget = null },
-            title = { Text(stringResource(R.string.app_export_dialog_title, app.displayName)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = stringResource(R.string.app_export_dialog_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Button(
-                        onClick = {
-                            exportChoiceTarget = null
-                            runIpaExport(app) { listener, cancelFlag ->
-                                val file = IpaExporter.exportForShare(appContext, app, listener, cancelFlag)
-                                file to file.length()
-                            }
-                        },
-                        enabled = exportProgress == null,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Share,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(stringResource(R.string.app_export_share))
-                            Text(
-                                text = stringResource(R.string.app_export_share_detail),
-                                style = MaterialTheme.typography.labelSmall,
-                            )
+            title = stringResource(R.string.app_export_dialog_title, app.displayName),
+            message = stringResource(R.string.app_export_dialog_desc),
+            wide = true,
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(R.string.app_export_share),
+                    bold = true,
+                    enabled = exportProgress == null,
+                    onClick = {
+                        exportChoiceTarget = null
+                        runIpaExport(app) { listener, cancelFlag ->
+                            val file = IpaExporter.exportForShare(appContext, app, listener, cancelFlag)
+                            file to file.length()
                         }
-                    }
-                    FilledTonalButton(
-                        onClick = {
-                            exportChoiceTarget = null
-                            pendingSaveTarget = app
-                            saveIpaLauncher.launch(IpaExporter.suggestedFileName(app))
-                        },
-                        enabled = exportProgress == null,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.SaveAlt,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(stringResource(R.string.app_export_save))
-                            Text(
-                                text = stringResource(R.string.app_export_save_detail),
-                                style = MaterialTheme.typography.labelSmall,
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { exportChoiceTarget = null }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
+                    },
+                ),
+                AppleAlertAction(
+                    label = stringResource(R.string.app_export_save),
+                    enabled = exportProgress == null,
+                    onClick = {
+                        exportChoiceTarget = null
+                        pendingSaveTarget = app
+                        saveIpaLauncher.launch(IpaExporter.suggestedFileName(app))
+                    },
+                ),
+                AppleAlertAction(
+                    label = stringResource(R.string.cancel),
+                    onClick = { exportChoiceTarget = null },
+                ),
+            ),
         )
     }
 
@@ -2035,46 +1920,54 @@ private fun LauncherScreen(
         val total = prog.totalBytes
         val done = prog.doneBytes.coerceIn(0L, total.coerceAtLeast(0L))
         val fraction = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
-        AlertDialog(
+        AppleAlertDialog(
             onDismissRequest = { prog.cancelFlag.set(true) },
-            title = { Text(stringResource(R.string.app_exporting_title, prog.appName)) },
-            text = {
+            title = stringResource(R.string.app_exporting_title, prog.appName),
+            content = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (total > 0L) {
                         LinearProgressIndicator(
                             progress = { fraction },
-                            modifier = Modifier.fillMaxWidth(),
+                            color = apple.accent,
+                            trackColor = apple.secondaryFill,
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
                         )
                         val doneText = Formatter.formatShortFileSize(context, done)
                         val totalText = Formatter.formatShortFileSize(context, total)
                         Text(
                             text = "$doneText / $totalText (${(fraction * 100).toInt()}%)",
                             style = MaterialTheme.typography.bodySmall,
+                            color = apple.secondaryLabel,
                         )
                     } else {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        LinearProgressIndicator(
+                            color = apple.accent,
+                            trackColor = apple.secondaryFill,
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
+                        )
                         Text(
                             text = stringResource(R.string.app_exporting_scanning),
                             style = MaterialTheme.typography.bodySmall,
+                            color = apple.secondaryLabel,
                         )
                     }
                     if (prog.currentEntry.isNotEmpty()) {
                         Text(
                             text = prog.currentEntry,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = apple.secondaryLabel,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
             },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { prog.cancelFlag.set(true) }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(R.string.cancel),
+                    onClick = { prog.cancelFlag.set(true) },
+                ),
+            ),
         )
     }
 
@@ -2181,12 +2074,15 @@ private fun OtaInstallDialog(
         }
     }
 
-    AlertDialog(
+    val apple = IpaBoxThemeTokens.apple
+    AppleAlertDialog(
         onDismissRequest = { if (!running) onDismiss() },
-        title = { Text(stringResource(R.string.ota_dialog_title)) },
-        text = {
+        dismissOnClickOutside = !running,
+        title = stringResource(R.string.ota_dialog_title),
+        wide = true,
+        content = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
+                AppleTextField(
                     value = urlText,
                     onValueChange = { next ->
                         urlText = next
@@ -2196,11 +2092,8 @@ private fun OtaInstallDialog(
                             allowSelfSigned = OtaInstaller.isPrivateLanUrl(OtaInstaller.extractDownloadUrl(next))
                         }
                     },
-                    enabled = !running,
-                    placeholder = { Text(stringResource(R.string.ota_url_placeholder)) },
+                    placeholder = stringResource(R.string.ota_url_placeholder),
                     singleLine = false,
-                    maxLines = 4,
-                    modifier = Modifier.fillMaxWidth(),
                 )
 
                 Row(
@@ -2208,55 +2101,77 @@ private fun OtaInstallDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    TextButton(
-                        enabled = !running,
-                        onClick = {
-                            val clip = context.getSystemService(ClipboardManager::class.java)
-                                ?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
-                            if (!clip.isNullOrBlank()) {
-                                urlText = clip.trim()
-                                errorText = null
-                                tlsUntrusted = false
-                                if (!manualTlsToggle) {
-                                    allowSelfSigned = OtaInstaller.isPrivateLanUrl(OtaInstaller.extractDownloadUrl(urlText))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = !running) {
+                                val clip = context.getSystemService(ClipboardManager::class.java)
+                                    ?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                                if (!clip.isNullOrBlank()) {
+                                    urlText = clip.trim()
+                                    errorText = null
+                                    tlsUntrusted = false
+                                    if (!manualTlsToggle) {
+                                        allowSelfSigned = OtaInstaller.isPrivateLanUrl(OtaInstaller.extractDownloadUrl(urlText))
+                                    }
                                 }
                             }
-                        },
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
                     ) {
-                        Text(stringResource(R.string.ota_paste))
+                        Text(
+                            text = stringResource(R.string.ota_paste),
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = apple.accentText,
+                        )
                     }
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Checkbox(
-                        checked = allowSelfSigned,
-                        enabled = !running,
-                        onCheckedChange = { checked ->
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(enabled = !running) {
                             manualTlsToggle = true
-                            allowSelfSigned = checked
-                        },
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
+                            allowSelfSigned = !allowSelfSigned
+                        }
+                        .padding(vertical = 6.dp, horizontal = 4.dp),
+                ) {
                     Text(
                         text = stringResource(R.string.ota_trust_self_signed),
                         style = MaterialTheme.typography.bodySmall,
+                        color = apple.label,
                         modifier = Modifier.weight(1f),
                     )
+                    if (allowSelfSigned) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = apple.accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
 
                 if (running) {
                     if (indeterminate) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        LinearProgressIndicator(
+                            color = apple.accent,
+                            trackColor = apple.secondaryFill,
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
+                        )
                     } else {
-                        LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            color = apple.accent,
+                            trackColor = apple.secondaryFill,
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
+                        )
                     }
                     Text(
                         text = phaseText,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = apple.secondaryLabel,
                     )
                 }
 
@@ -2269,30 +2184,29 @@ private fun OtaInstallDialog(
                 }
             }
         },
-        confirmButton = {
-            Button(
-                enabled = !running && OtaInstaller.extractDownloadUrl(urlText) != null,
-                onClick = {
-                    val trustNow = if (tlsUntrusted) true else allowSelfSigned
-                    if (tlsUntrusted) {
-                        allowSelfSigned = true
-                        manualTlsToggle = true
-                    }
-                    startOta(trustNow)
-                },
-            ) {
-                Text(
-                    stringResource(
-                        if (tlsUntrusted) R.string.ota_trust_and_retry else R.string.ota_start_install,
+        actions = buildList {
+            add(
+                AppleAlertAction(
+                    label = stringResource(if (tlsUntrusted) R.string.ota_trust_and_retry else R.string.ota_start_install),
+                    bold = true,
+                    enabled = !running && OtaInstaller.extractDownloadUrl(urlText) != null,
+                    onClick = {
+                        val trustNow = if (tlsUntrusted) true else allowSelfSigned
+                        if (tlsUntrusted) {
+                            allowSelfSigned = true
+                            manualTlsToggle = true
+                        }
+                        startOta(trustNow)
+                    },
+                ),
+            )
+            if (!running) {
+                add(
+                    AppleAlertAction(
+                        label = stringResource(R.string.cancel),
+                        onClick = onDismiss,
                     ),
                 )
-            }
-        },
-        dismissButton = {
-            if (!running) {
-                TextButton(onClick = onDismiss) {
-                    Text(stringResource(R.string.cancel))
-                }
             }
         },
     )
@@ -2330,62 +2244,68 @@ private fun InstallAppBottomSheet(
     onInstallUrl: () -> Unit,
     onOpenIosStore: () -> Unit,
 ) {
+    val apple = IpaBoxThemeTokens.apple
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        containerColor = apple.groupedBackground,
+        dragHandle = { AppleSheetDragHandle() },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 16.dp)
                 .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = stringResource(R.string.install_sheet_title),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(bottom = 4.dp),
+            AppleSheetHeader(
+                title = stringResource(R.string.install_sheet_title),
+                onClose = onDismiss,
+                modifier = Modifier.padding(horizontal = 4.dp),
             )
-            InstallMethodRow(
-                icon = Icons.Outlined.ShoppingBag,
-                iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
-                title = stringResource(R.string.btn_open_repo_store),
-                subtitle = stringResource(R.string.install_repo_desc),
-                onClick = onOpenRepoStore,
-            )
-            InstallMethodRow(
-                icon = Icons.Outlined.FileOpen,
-                iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
-                title = stringResource(R.string.btn_import_ipa),
-                subtitle = stringResource(R.string.install_ipa_desc),
-                onClick = onImportIpa,
-            )
-            InstallMethodRow(
-                icon = Icons.Outlined.Link,
-                iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                title = stringResource(R.string.btn_install_url_short),
-                subtitle = stringResource(R.string.install_url_desc),
-                onClick = onInstallUrl,
-            )
-            InstallMethodRow(
-                icon = Icons.Outlined.Storefront,
-                iconContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                iconTint = MaterialTheme.colorScheme.primary,
-                title = stringResource(R.string.install_ios_store_title),
-                subtitle = stringResource(
-                    if (iosStoreInstalled) {
-                        R.string.install_ios_store_desc_installed
-                    } else {
-                        R.string.install_ios_store_desc_install
-                    },
-                ),
-                onClick = onOpenIosStore,
-            )
+            AppleGroupCard {
+                InstallMethodRow(
+                    icon = Icons.Rounded.ShoppingBag,
+                    iconContainerColor = apple.accent,
+                    iconTint = Color.White,
+                    title = stringResource(R.string.btn_open_repo_store),
+                    subtitle = stringResource(R.string.install_repo_desc),
+                    onClick = onOpenRepoStore,
+                )
+                AppleHairlineDivider(startIndent = 60.dp)
+                InstallMethodRow(
+                    icon = Icons.Rounded.FileOpen,
+                    iconContainerColor = apple.indigo,
+                    iconTint = Color.White,
+                    title = stringResource(R.string.btn_import_ipa),
+                    subtitle = stringResource(R.string.install_ipa_desc),
+                    onClick = onImportIpa,
+                )
+                AppleHairlineDivider(startIndent = 60.dp)
+                InstallMethodRow(
+                    icon = Icons.Rounded.Link,
+                    iconContainerColor = apple.teal,
+                    iconTint = Color.White,
+                    title = stringResource(R.string.btn_install_url_short),
+                    subtitle = stringResource(R.string.install_url_desc),
+                    onClick = onInstallUrl,
+                )
+                AppleHairlineDivider(startIndent = 60.dp)
+                InstallMethodRow(
+                    icon = Icons.Rounded.Storefront,
+                    iconContainerColor = apple.orange,
+                    iconTint = Color.White,
+                    title = stringResource(R.string.install_ios_store_title),
+                    subtitle = stringResource(
+                        if (iosStoreInstalled) {
+                            R.string.install_ios_store_desc_installed
+                        } else {
+                            R.string.install_ios_store_desc_install
+                        },
+                    ),
+                    onClick = onOpenIosStore,
+                )
+            }
         }
     }
 }
@@ -2399,49 +2319,44 @@ private fun InstallMethodRow(
     subtitle: String,
     onClick: () -> Unit,
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shape = RoundedCornerShape(16.dp),
+    val apple = IpaBoxThemeTokens.apple
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick),
+            .defaultMinSize(minHeight = 56.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+        AppleIconBadge(
+            icon = icon,
+            backgroundColor = iconContainerColor,
+            iconTint = iconTint,
+            size = 30.dp,
+            iconSize = 18.dp,
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(iconContainerColor),
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = iconTint,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = apple.label,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = apple.secondaryLabel,
+            )
         }
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = apple.tertiaryLabel,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
 
@@ -2458,46 +2373,28 @@ private fun ContainerControlBottomSheet(
     onRestart: () -> Unit,
     onStop: () -> Unit,
 ) {
+    val apple = IpaBoxThemeTokens.apple
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        containerColor = apple.groupedBackground,
+        dragHandle = { AppleSheetDragHandle() },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 16.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = stringResource(R.string.container_sheet_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(8.dp),
-                ) {
-                    Text(
-                        text = "v$version",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                }
-            }
+            AppleSheetHeader(
+                title = stringResource(R.string.container_sheet_title),
+                trailingBadge = "v$version",
+                onClose = onDismiss,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
 
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
+            AppleGroupCard {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -2511,15 +2408,19 @@ private fun ContainerControlBottomSheet(
                     Spacer(modifier = Modifier.width(12.dp))
                     Text(
                         text = statusText,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = apple.label,
                         modifier = Modifier.weight(1f),
                     )
                 }
             }
 
             if (busy) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                LinearProgressIndicator(
+                    color = apple.accent,
+                    trackColor = apple.secondaryFill,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
+                )
             }
 
             if (running) {
@@ -2527,13 +2428,13 @@ private fun ContainerControlBottomSheet(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    FilledTonalButton(
+                    AppleTintedButton(
                         onClick = onRestart,
                         enabled = !busy,
                         modifier = Modifier.weight(1f),
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.Refresh,
+                            imageVector = Icons.Rounded.Refresh,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp),
                         )
@@ -2544,29 +2445,26 @@ private fun ContainerControlBottomSheet(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    OutlinedButton(
+                    AppleDestructiveButton(
                         onClick = onStop,
                         enabled = !busy,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
                         modifier = Modifier.weight(1f),
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.PowerSettingsNew,
+                            imageVector = Icons.Rounded.PowerSettingsNew,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = stringResource(R.string.btn_stop_container),
-                            color = MaterialTheme.colorScheme.error,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
             } else {
-                Button(
+                AppleProminentButton(
                     onClick = onStart,
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),
@@ -2592,20 +2490,22 @@ private fun AppSheetQuickAction(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val apple = IpaBoxThemeTokens.apple
     val containerColor = if (highlighted) {
-        MaterialTheme.colorScheme.secondaryContainer
+        apple.accent.copy(alpha = if (apple.isDark) 0.22f else 0.14f)
     } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
+        apple.cellBackground
     }
     val contentColor = if (highlighted) {
-        MaterialTheme.colorScheme.onSecondaryContainer
+        apple.accentText
     } else {
-        MaterialTheme.colorScheme.onSurface
+        apple.label
     }
     Surface(
         color = containerColor,
         shape = RoundedCornerShape(14.dp),
         modifier = modifier
+            .defaultMinSize(minHeight = 56.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick),
     ) {
@@ -2637,16 +2537,16 @@ private fun AppSheetListAction(
     icon: ImageVector,
     label: String,
     onClick: () -> Unit,
-    tint: Color = MaterialTheme.colorScheme.onSurface,
+    tint: Color = IpaBoxThemeTokens.apple.label,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .defaultMinSize(minHeight = 48.dp)
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
         Icon(
             imageVector = icon,
@@ -2656,7 +2556,7 @@ private fun AppSheetListAction(
         )
         Text(
             text = label,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodyLarge,
             color = tint,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -2669,53 +2569,57 @@ private fun SetupRequiredCard(
     progress: SetupDownloadProgress?,
     onStartSetup: () -> Unit,
 ) {
-    Card(
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        ),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+    val apple = IpaBoxThemeTokens.apple
+    AppleGroupCard {
+        Column(modifier = Modifier.padding(18.dp)) {
             Text(
                 text = stringResource(R.string.setup_card_title),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = apple.label,
             )
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = stringResource(R.string.setup_card_body),
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = apple.secondaryLabel,
             )
             if (progress != null && progress.active) {
                 Spacer(modifier = Modifier.height(12.dp))
                 if (progress.indeterminate) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    LinearProgressIndicator(
+                        color = apple.accent,
+                        trackColor = apple.secondaryFill,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
+                    )
                 } else {
                     LinearProgressIndicator(
                         progress = { progress.fraction },
-                        modifier = Modifier.fillMaxWidth(),
+                        color = apple.accent,
+                        trackColor = apple.secondaryFill,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
                     )
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = progress.headline,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = apple.label,
                 )
                 if (progress.detail.isNotEmpty()) {
                     Text(
                         text = progress.detail,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = apple.secondaryLabel,
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(14.dp))
-            Button(onClick = onStartSetup) {
+            Spacer(modifier = Modifier.height(16.dp))
+            AppleProminentButton(
+                onClick = onStartSetup,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Icon(
-                    imageVector = Icons.Outlined.Download,
+                    imageVector = Icons.Rounded.Download,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
                 )
@@ -2769,45 +2673,24 @@ internal fun ManageHiddenAppsDialog(
             .sortedWith(sortComparator)
     }
 
-    AlertDialog(
+    val apple = IpaBoxThemeTokens.apple
+    AppleAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.manage_hidden_title)) },
-        text = {
+        title = stringResource(R.string.manage_hidden_title),
+        message = stringResource(R.string.manage_hidden_desc),
+        wide = true,
+        content = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = stringResource(R.string.manage_hidden_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedTextField(
+                AppleTextField(
                     value = filter,
                     onValueChange = { filter = it },
-                    singleLine = true,
-                    shape = RoundedCornerShape(20.dp),
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.Search,
-                            contentDescription = null,
-                        )
-                    },
-                    trailingIcon = {
-                        if (filter.isNotEmpty()) {
-                            IconButton(onClick = { filter = "" }) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = stringResource(R.string.cancel),
-                                )
-                            }
-                        }
-                    },
-                    placeholder = { Text(stringResource(R.string.search_apps_hint)) },
-                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = stringResource(R.string.search_apps_hint),
                 )
                 if (hiddenGroup.isEmpty() && visibleUsers.isEmpty() && visibleSystems.isEmpty()) {
                     Text(
                         text = stringResource(R.string.search_apps_empty),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = apple.secondaryLabel,
                         textAlign = TextAlign.Center,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2817,16 +2700,15 @@ internal fun ManageHiddenAppsDialog(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 380.dp),
+                            .heightIn(max = 320.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         if (hiddenGroup.isNotEmpty()) {
                             item(key = "hdr_hidden") {
                                 Text(
                                     text = stringResource(R.string.manage_hidden_group),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = apple.secondaryLabel,
                                     modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
                                 )
                             }
@@ -2842,9 +2724,8 @@ internal fun ManageHiddenAppsDialog(
                             item(key = "hdr_users") {
                                 Text(
                                     text = stringResource(R.string.manage_pinned_user_group),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = apple.secondaryLabel,
                                     modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
                                 )
                             }
@@ -2860,9 +2741,8 @@ internal fun ManageHiddenAppsDialog(
                             item(key = "hdr_systems") {
                                 Text(
                                     text = stringResource(R.string.manage_pinned_system_group),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = apple.secondaryLabel,
                                     modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
                                 )
                             }
@@ -2878,17 +2758,22 @@ internal fun ManageHiddenAppsDialog(
                 }
             }
         },
-        confirmButton = {
-            Button(onClick = onDismiss) {
-                Text(stringResource(R.string.done))
-            }
-        },
-        dismissButton = {
+        actions = buildList {
             if (hiddenApps.isNotEmpty()) {
-                TextButton(onClick = onRestoreAll) {
-                    Text(stringResource(R.string.manage_hidden_restore_all))
-                }
+                add(
+                    AppleAlertAction(
+                        label = stringResource(R.string.manage_hidden_restore_all),
+                        onClick = onRestoreAll,
+                    ),
+                )
             }
+            add(
+                AppleAlertAction(
+                    label = stringResource(R.string.done),
+                    bold = true,
+                    onClick = onDismiss,
+                ),
+            )
         },
     )
 }
@@ -2899,40 +2784,48 @@ private fun HiddenPickerRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
+    val apple = IpaBoxThemeTokens.apple
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable { onCheckedChange(!checked) }
             .padding(horizontal = 4.dp, vertical = 6.dp),
     ) {
         AppIconGraphic(
             app = app,
-            size = 36.dp,
-            cornerRadius = 9.dp,
-            vectorSize = 18.dp,
+            size = 34.dp,
+            cornerRadius = 8.dp,
+            vectorSize = 17.dp,
         )
         Spacer(modifier = Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = app.displayName,
                 style = MaterialTheme.typography.bodyMedium,
+                color = apple.label,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = app.bundleId,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = apple.secondaryLabel,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Checkbox(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-        )
+        if (checked) {
+            Spacer(modifier = Modifier.width(6.dp))
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = null,
+                tint = apple.accent,
+                modifier = Modifier.size(20.dp),
+            )
+        }
     }
 }
 
@@ -2999,48 +2892,39 @@ private fun EmptyAppsCard(
     onImportIpa: () -> Unit,
     onManageHidden: () -> Unit,
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(20.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
+    val apple = IpaBoxThemeTokens.apple
+    AppleGroupCard {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 28.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 32.dp),
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-            ) {
-                Icon(
-                    imageVector = if (hasHiddenApps) Icons.Outlined.VisibilityOff else Icons.Outlined.Apps,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(24.dp),
-                )
-            }
+            AppleIconBadge(
+                icon = if (hasHiddenApps) Icons.Rounded.VisibilityOff else Icons.Rounded.Apps,
+                backgroundColor = apple.accent,
+                size = 48.dp,
+                iconSize = 24.dp,
+            )
             Spacer(modifier = Modifier.height(14.dp))
             Text(
                 text = stringResource(if (hasHiddenApps) R.string.all_apps_hidden_title else R.string.no_ipa_apps_title),
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
+                color = apple.label,
                 textAlign = TextAlign.Center,
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = stringResource(if (hasHiddenApps) R.string.all_apps_hidden_body else R.string.no_ipa_apps_body),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = apple.secondaryLabel,
                 textAlign = TextAlign.Center,
             )
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(18.dp))
             if (hasHiddenApps) {
-                FilledTonalButton(onClick = onManageHidden) {
+                AppleProminentButton(onClick = onManageHidden) {
                     Icon(
-                        imageVector = Icons.Outlined.VisibilityOff,
+                        imageVector = Icons.Rounded.VisibilityOff,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
@@ -3048,9 +2932,9 @@ private fun EmptyAppsCard(
                     Text(stringResource(R.string.manage_hidden_title))
                 }
             } else {
-                FilledTonalButton(onClick = onImportIpa) {
+                AppleProminentButton(onClick = onImportIpa) {
                     Icon(
-                        imageVector = Icons.Outlined.FileOpen,
+                        imageVector = Icons.Rounded.FileOpen,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
@@ -3069,9 +2953,9 @@ private data class AppTileMetrics(
 )
 
 private fun appTileMetrics(gridColumns: Int): AppTileMetrics = when (gridColumns) {
-    3 -> AppTileMetrics(64.dp, 16.dp, 30.dp)
-    5 -> AppTileMetrics(50.dp, 12.5.dp, 23.dp)
-    else -> AppTileMetrics(58.dp, 14.5.dp, 27.dp)
+    3 -> AppTileMetrics(64.dp, 64.dp * 0.225f, 30.dp)
+    5 -> AppTileMetrics(50.dp, 50.dp * 0.225f, 23.dp)
+    else -> AppTileMetrics(58.dp, 58.dp * 0.225f, 27.dp)
 }
 
 @Composable
@@ -3245,7 +3129,7 @@ private fun PendingInstallTile(
                         )
                     } else {
                         Icon(
-                            imageVector = Icons.Outlined.Download,
+                            imageVector = Icons.Rounded.Download,
                             contentDescription = install.displayName,
                             tint = Color.White.copy(alpha = 0.7f),
                             modifier = Modifier.size(vectorSize),

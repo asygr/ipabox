@@ -1034,7 +1034,7 @@ public class ContainerActivity extends Activity {
         }
         try {
             startLockTask();
-        } catch (IllegalStateException | SecurityException e) {
+        } catch (IllegalArgumentException | IllegalStateException | SecurityException e) {
             Log.w("IpaBox", "startLockTask unavailable", e);
             Toast.makeText(this, R.string.nav_pin_unavailable, Toast.LENGTH_LONG).show();
         }
@@ -1122,10 +1122,21 @@ public class ContainerActivity extends Activity {
         }
     }
 
+    private void syncMic(boolean focused) {
+        if (!containerRunningForPeripherals || !peripheralsStarted) return;
+        if (MicLink.available(getApplicationContext())) {
+            if (mic == null) mic = new MicLink(this);
+            mic.focus(focused);
+        } else if (mic != null) {
+            mic.focus(false);
+            mic = null;
+        }
+    }
+
     @Override
     public void onPictureInPictureModeChanged(boolean small, android.content.res.Configuration config) {
         super.onPictureInPictureModeChanged(small, config);
-        if (mic != null) mic.focus(!small && resumed && hasWindowFocus());
+        syncMic(!small && resumed && hasWindowFocus());
         bluetooth.focus(resumed && hasWindowFocus() && !small);
         if (panel == null) return;
         if (small) {
@@ -1480,13 +1491,14 @@ public class ContainerActivity extends Activity {
         syncFloatingControls();
         syncPerformanceOverlay(isInPictureInPictureMode());
         updatePip();
-        if (mic != null) mic.focus(hasWindowFocus() && !isInPictureInPictureMode());
+        syncMic(hasWindowFocus() && !isInPictureInPictureMode());
         applyImmersiveMode();
         if (panel != null) {
             panel.applyBrightness(this);
             panel.refreshGestureExclusion();
             panel.refreshLayout();
             panel.resumeStats();
+            panel.boostDisplayMode();
             fpsHandler.removeCallbacks(sampleDiag);
             fpsHandler.postDelayed(sampleDiag, 1000);
         }
@@ -1518,19 +1530,21 @@ public class ContainerActivity extends Activity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (mic != null) mic.focus(resumed && hasFocus && !isInPictureInPictureMode());
+        syncMic(resumed && hasFocus && !isInPictureInPictureMode());
         bluetooth.focus(resumed && hasFocus && !isInPictureInPictureMode());
         if (hasFocus) {
             if (panel != null) {
                 panel.applyBrightness(this);
                 panel.refreshGestureExclusion();
+                panel.boostDisplayMode();
             }
+            syncDisplayRefreshRate();
             applyImmersiveMode();
             if (wantsScreenPin() && !pinAttemptedThisResume && !isScreenPinned() && !isInPictureInPictureMode()) {
                 pinAttemptedThisResume = true;
                 try {
                     startLockTask();
-                } catch (IllegalStateException | SecurityException e) {
+                } catch (IllegalArgumentException | IllegalStateException | SecurityException e) {
                     Log.w("IpaBox", "auto startLockTask unavailable", e);
                 }
             }
@@ -1701,10 +1715,7 @@ public class ContainerActivity extends Activity {
                 runOnUiThread(() -> {
                     if (sessionGen != myGen || !activityStarted) return;
                     containerRunningForPeripherals = true;
-                    if (peripheralsStarted && mic == null && MicLink.available(app)) {
-                        mic = new MicLink(this);
-                        mic.focus(resumed && hasWindowFocus());
-                    }
+                    syncMic(resumed && hasWindowFocus() && !isInPictureInPictureMode());
                 });
             }
             if (state != Kernel.State.FAILED) {
@@ -1778,10 +1789,7 @@ public class ContainerActivity extends Activity {
             fpsHandler.removeCallbacks(deferredPeripheralsTask);
         }
         PanelLink startLink = pendingPeripheralLink;
-        if (containerRunningForPeripherals && mic == null && MicLink.available(getApplicationContext())) {
-            mic = new MicLink(this);
-            mic.focus(resumed && hasWindowFocus());
-        }
+        syncMic(resumed && hasWindowFocus() && !isInPictureInPictureMode());
         if (haptics == null) {
             haptics = HapticLink.open(this, AudioLink::liveLatencyMs);
         }
@@ -1858,11 +1866,9 @@ public class ContainerActivity extends Activity {
         } else if (request == MicLink.REQUEST) {
             boolean granted = results.length > 0
                     && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
-            if (MicLink.shouldNotifyRestartOnGrant(
-                    ContainerDevice.current(this).isPhone(),
-                    granted,
-                    MicLink.available(getApplicationContext()))) {
-                Toast.makeText(this, R.string.mic_granted_restart_hint, Toast.LENGTH_LONG).show();
+            if (granted) {
+                MicLink.prepare(this, Kernel.home(this));
+                syncMic(resumed && hasWindowFocus() && !isInPictureInPictureMode());
             }
         } else if (request == BluetoothPower.PERMISSION) {
             bluetooth.permissionResult(results.length > 0);

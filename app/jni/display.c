@@ -230,12 +230,15 @@ static void set_rate(ASurfaceTransaction* t) {
   }
   float target = (g_rate_active && g_shown) ? g_rate : 0.0f;
   if (!g_layer || target == g_rate_set) return;
+  const int8_t compat = target >= 90.0f
+      ? 1 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE */
+      : 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */;
   if (set_strategy) {
-    set_strategy(t, g_layer->control, target, 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */,
+    set_strategy(t, g_layer->control, target, compat,
                  1 /* ANATIVEWINDOW_CHANGE_FRAME_RATE_ALWAYS */);
     g_rate_set = target;
   } else if (set_compat) {
-    set_compat(t, g_layer->control, target, 0 /* ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT */);
+    set_compat(t, g_layer->control, target, compat);
     g_rate_set = target;
   }
 }
