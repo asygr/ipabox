@@ -98,7 +98,7 @@ public final class IpaPayload {
                 if (bundles == null) continue;
                 Arrays.sort(bundles);
                 for (File bundle : bundles) {
-                    File binary = extensionExecutable(bundle);
+                    File binary = executable(bundle);
                     if (binary != null && isEncryptedMachO(binary)) found.add(bundle);
                 }
             }
@@ -106,7 +106,8 @@ public final class IpaPayload {
         return found;
     }
 
-    private static File extensionExecutable(File bundle) {
+    static File executable(File bundle) {
+        if (bundle == null) return null;
         byte[] raw = readBounded(new File(bundle, "Info.plist").toPath(), MAX_INFO);
         if (raw == null || raw.length == 0) return null;
         Map<String, String> info = read(raw);

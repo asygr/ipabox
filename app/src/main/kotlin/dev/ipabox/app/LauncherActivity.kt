@@ -138,11 +138,13 @@ import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Watch
 import androidx.compose.material.icons.automirrored.rounded.AddToHomeScreen
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.HomeRepairService
@@ -593,6 +595,11 @@ private fun LauncherScreen(
     var setupProgress by remember { mutableStateOf<SetupDownloadProgress?>(null) }
     var selectedAppMenu by remember { mutableStateOf<AppRegistry.AppInfo?>(null) }
     var appPrefsTarget by remember { mutableStateOf<AppRegistry.AppInfo?>(null) }
+    var recordingAppId by remember { mutableStateOf(RecordLog.app(context)) }
+    var recordingAppName by remember { mutableStateOf(RecordLog.name(context)) }
+    var recordConfirmTarget by remember { mutableStateOf<AppRegistry.AppInfo?>(null) }
+    var recordActionBusy by remember { mutableStateOf(false) }
+    var recordedLogZip by remember { mutableStateOf<File?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var searchActive by remember { mutableStateOf(false) }
     var showInstallSheet by remember { mutableStateOf(false) }
@@ -919,6 +926,60 @@ private fun LauncherScreen(
         else -> stringResource(R.string.container_stopped, compactModeLabel)
     }
 
+    val refreshRecordingState: () -> Unit = {
+        recordingAppId = RecordLog.app(appContext)
+        recordingAppName = RecordLog.name(appContext)
+    }
+    LaunchedEffect(refreshTick, resumeCount) {
+        refreshRecordingState()
+    }
+    val stopAndShareRecording: () -> Unit = {
+        if (!recordActionBusy) {
+            recordActionBusy = true
+            scope.launch(Dispatchers.IO) {
+                try {
+                    ContainerActivity.finishAllTasks()
+                    Kernel.shutdown(appContext)
+                    val zip = LogShare.collect(appContext)
+                    RecordLog.clear(appContext)
+                    withContext(Dispatchers.Main) {
+                        refreshRecordingState()
+                        recordActionBusy = false
+                        statusTick++
+                        recordedLogZip = zip
+                    }
+                } catch (e: Exception) {
+                    withContext(Dispatchers.Main) {
+                        recordActionBusy = false
+                        val msg = e.message ?: e.javaClass.simpleName
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.record_logs_collect_failed, msg),
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+            }
+        }
+    }
+    val discardRecording: () -> Unit = {
+        if (!recordActionBusy) {
+            recordActionBusy = true
+            scope.launch(Dispatchers.IO) {
+                RecordLog.clear(appContext)
+                ContainerActivity.finishAllTasks()
+                Kernel.shutdown(appContext)
+                RecordLog.deleteRecordedLogs(appContext)
+                withContext(Dispatchers.Main) {
+                    refreshRecordingState()
+                    recordActionBusy = false
+                    statusTick++
+                    Toast.makeText(context, R.string.record_logs_discarded, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
     val restartContainerAction: () -> Unit = {
         if (!containerActionBusy) {
             containerActionBusy = true
@@ -1205,6 +1266,88 @@ private fun LauncherScreen(
                         )
                     }
                 } else if (state.loaded) {
+                    val activeRecId = recordingAppId
+                    if (activeRecId != null) {
+                        item(key = "recording_banner", span = { GridItemSpan(maxLineSpan) }) {
+                            val recLabel = recordingAppName ?: activeRecId
+                            AppleGroupCard {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(9.dp)
+                                                .clip(CircleShape)
+                                                .background(apple.red),
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.record_logs_banner_title, recLabel),
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = apple.label,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                    Text(
+                                        text = stringResource(
+                                            if (recordActionBusy) R.string.record_logs_collecting
+                                            else R.string.record_logs_banner_desc,
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = apple.secondaryLabel,
+                                    )
+                                    if (recordActionBusy) {
+                                        LinearProgressIndicator(
+                                            color = apple.red,
+                                            trackColor = apple.secondaryFill,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(50)),
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        AppleProminentButton(
+                                            onClick = stopAndShareRecording,
+                                            enabled = !recordActionBusy,
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                            modifier = Modifier.weight(1f).heightIn(min = 40.dp),
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.record_logs_stop_btn),
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        AppleTintedButton(
+                                            onClick = discardRecording,
+                                            enabled = !recordActionBusy,
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                            modifier = Modifier.heightIn(min = 40.dp),
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.record_logs_discard),
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = apple.redText,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (trimmedQuery.isNotEmpty() && filteredApps.isEmpty() && standalonePendingInstalls.isEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             Text(
@@ -1701,6 +1844,27 @@ private fun LauncherScreen(
                         )
                         AppleHairlineDivider(startIndent = 48.dp)
                     }
+                    if (recordingAppId == app.bundleId) {
+                        AppSheetListAction(
+                            icon = Icons.Rounded.FiberManualRecord,
+                            label = stringResource(R.string.record_logs_stop_share),
+                            tint = apple.redText,
+                            onClick = {
+                                selectedAppMenu = null
+                                stopAndShareRecording()
+                            },
+                        )
+                    } else {
+                        AppSheetListAction(
+                            icon = Icons.Rounded.BugReport,
+                            label = stringResource(R.string.record_logs_action),
+                            onClick = {
+                                selectedAppMenu = null
+                                recordConfirmTarget = app
+                            },
+                        )
+                    }
+                    AppleHairlineDivider(startIndent = 48.dp)
                     AppSheetListAction(
                         icon = Icons.Rounded.CleaningServices,
                         label = stringResource(R.string.app_clear_data),
@@ -1992,6 +2156,79 @@ private fun LauncherScreen(
                 onTriggerRefresh()
                 activity.scheduleDelayedRefresh()
             },
+        )
+    }
+
+    recordConfirmTarget?.let { target ->
+        val existingId = recordingAppId
+        val switchNote = if (existingId != null && existingId != target.bundleId) {
+            stringResource(
+                R.string.record_logs_start_switch_note,
+                recordingAppName ?: existingId,
+                target.displayName,
+            )
+        } else {
+            ""
+        }
+        AppleAlertDialog(
+            onDismissRequest = { recordConfirmTarget = null },
+            title = stringResource(R.string.record_logs_start_title, target.displayName),
+            message = stringResource(R.string.record_logs_start_desc, target.displayName) + switchNote,
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(R.string.cancel),
+                    onClick = { recordConfirmTarget = null },
+                ),
+                AppleAlertAction(
+                    label = stringResource(R.string.record_logs_start_btn),
+                    bold = true,
+                    onClick = {
+                        recordConfirmTarget = null
+                        scope.launch(Dispatchers.IO) {
+                            val ok = RecordLog.set(appContext, target)
+                            if (!ok) {
+                                withContext(Dispatchers.Main) {
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(R.string.record_logs_unavailable, target.displayName),
+                                        Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                                return@launch
+                            }
+                            ContainerActivity.finishAllTasks()
+                            Kernel.shutdown(appContext)
+                            withContext(Dispatchers.Main) {
+                                refreshRecordingState()
+                                statusTick++
+                                launchIosApp(context, target.bundleId, target.displayName)
+                            }
+                        }
+                    },
+                ),
+            ),
+        )
+    }
+
+    recordedLogZip?.let { zip ->
+        AppleAlertDialog(
+            onDismissRequest = { recordedLogZip = null },
+            title = stringResource(R.string.record_logs_share_title),
+            message = stringResource(R.string.record_logs_share_privacy),
+            actions = listOf(
+                AppleAlertAction(
+                    label = stringResource(R.string.cancel),
+                    onClick = { recordedLogZip = null },
+                ),
+                AppleAlertAction(
+                    label = stringResource(R.string.record_logs_share_btn),
+                    bold = true,
+                    onClick = {
+                        recordedLogZip = null
+                        LogShare.share(activity, zip)
+                    },
+                ),
+            ),
         )
     }
 

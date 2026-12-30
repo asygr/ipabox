@@ -232,7 +232,9 @@ private data class FirmwareUiState(
     val storageOkStreamed: Boolean,
     val streamedAvailable: Boolean,
     val streamedRunning: Boolean,
+    val streamedLocalMode: Boolean,
     val streamedPartial: Boolean,
+    val hasLocalLazyResume: Boolean,
     val streamedPermille: Int,
     val streamedLine: String,
     val streamedError: String?,
@@ -276,7 +278,11 @@ private fun snapshotFirmware(c: Context): FirmwareUiState {
         storageOkStreamed = Setup.storageOkStreamed(c),
         streamedAvailable = StreamedFirmwareService.isAvailable(c),
         streamedRunning = StreamedFirmwareService.isRunning(),
+        streamedLocalMode = StreamedFirmwareService.isLocalMode(),
         streamedPartial = StreamedFirmwareService.hasPartial(c),
+        hasLocalLazyResume = StreamedFirmwareService.hasPartial(c) &&
+            LazyStore.isLocalIpswSource(c) &&
+            LazyStore.readLocalIpswUri(c) != null,
         streamedPermille = StreamedFirmwareService.permille(),
         streamedLine = if (StreamedFirmwareService.isRunning()) StreamedFirmwareService.statusLine(c) else "",
         streamedError = StreamedFirmwareService.lastError(),
@@ -452,12 +458,34 @@ private fun SetupScreen(
     ) { uri ->
         if (uri != null &&
             !DownloadService.running() &&
+            !StreamedFirmwareService.isRunning() &&
             !Kernel.hasFirmware(context) &&
             !FirmwareDownload.downloaded(context) &&
             FirmwareDownload.have(context) == 0L &&
             Setup.storageOkLocal(context)
         ) {
             DownloadService.startLocal(context, uri)
+            manualRefreshTick++
+        }
+    }
+
+    val pickLocalLazyIpswLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null &&
+            !DownloadService.running() &&
+            !StreamedFirmwareService.isRunning() &&
+            !Kernel.hasFirmware(context) &&
+            !FirmwareDownload.downloaded(context) &&
+            FirmwareDownload.have(context) == 0L &&
+            Setup.storageOkStreamed(context)
+        ) {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            StreamedFirmwareService.startLocal(context, uri)
             manualRefreshTick++
         }
     }
@@ -768,6 +796,14 @@ private fun SetupScreen(
                     FirmwareStepContent(
                         ui = firmwareUi,
                         onPickLocalIpsw = { pickLocalIpswLauncher.launch(arrayOf("*/*")) },
+                        onPickLocalLazyIpsw = { pickLocalLazyIpswLauncher.launch(arrayOf("*/*")) },
+                        onResumeLocalLazyIpsw = {
+                            if (StreamedFirmwareService.resumeLocal(context)) {
+                                manualRefreshTick++
+                            } else {
+                                pickLocalLazyIpswLauncher.launch(arrayOf("*/*"))
+                            }
+                        },
                         onStartDownloadOrInstall = {
                             if (Build.VERSION.SDK_INT >= 33 &&
                                 context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -1169,6 +1205,8 @@ private fun BackgroundStepContent(
 private fun FirmwareStepContent(
     ui: FirmwareUiState,
     onPickLocalIpsw: () -> Unit,
+    onPickLocalLazyIpsw: () -> Unit,
+    onResumeLocalLazyIpsw: () -> Unit,
     onStartDownloadOrInstall: () -> Unit,
     onPause: () -> Unit,
     onDeleteDownload: () -> Unit,
@@ -1212,27 +1250,25 @@ private fun FirmwareStepContent(
     val haveBytes = ui.haveBytes
 
     if (ui.streamedAvailable && !running && !ui.installing && !downloaded) {
-        Card(
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-            ),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(14.dp),
+        if (ui.streamedRunning) {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                ),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(
-                    text = stringResource(R.string.streamed_fw_card_title),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = stringResource(R.string.streamed_fw_card_desc),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (ui.streamedRunning) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(14.dp),
+                ) {
+                    Text(
+                        text = stringResource(
+                            if (ui.streamedLocalMode) R.string.local_lazy_fw_card_title
+                            else R.string.streamed_fw_card_title,
+                        ),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                     if (ui.streamedPermille < 0) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     } else {
@@ -1248,7 +1284,29 @@ private fun FirmwareStepContent(
                     AppleTintedButton(onClick = { StreamedFirmwareService.pause(context) }, pill = true) {
                         Text(stringResource(R.string.firmware_pause))
                     }
-                } else {
+                }
+            }
+        } else {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(14.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.local_lazy_fw_card_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = stringResource(R.string.local_lazy_fw_card_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     if (!ui.streamedError.isNullOrBlank()) {
                         Text(
                             text = stringResource(R.string.firmware_error, ui.streamedError),
@@ -1257,10 +1315,48 @@ private fun FirmwareStepContent(
                         )
                     }
                     if (ui.storageOkStreamed) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (ui.hasLocalLazyResume) {
+                                AppleTintedButton(onClick = onResumeLocalLazyIpsw, pill = true) {
+                                    Text(stringResource(R.string.local_lazy_fw_resume))
+                                }
+                                AppleTintedButton(onClick = onPickLocalLazyIpsw, pill = true) {
+                                    Text(stringResource(R.string.local_lazy_fw_repick))
+                                }
+                            } else {
+                                AppleTintedButton(onClick = onPickLocalLazyIpsw, pill = true) {
+                                    Text(stringResource(R.string.local_lazy_fw_pick))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(14.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.streamed_fw_card_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = stringResource(R.string.streamed_fw_card_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (ui.storageOkStreamed) {
                         AppleTintedButton(onClick = { StreamedFirmwareService.start(context) }, pill = true) {
                             Text(
                                 stringResource(
-                                    if (ui.streamedPartial) R.string.streamed_fw_resume
+                                    if (ui.streamedPartial && !ui.hasLocalLazyResume) R.string.streamed_fw_resume
                                     else R.string.streamed_fw_start,
                                 ),
                             )

@@ -213,7 +213,13 @@ class SettingsActivity : ComponentActivity() {
                 .append(", LiteMode: ").append(if (ContainerSettings.isLiteModeEnabled(c)) "on" else "off")
                 .append(", SingleAppMode: ").append(if (ContainerSettings.isSingleAppModeEnabled(c)) "on" else "off")
                 .append(", BackBridge: ").append(if (ContainerSettings.isBackBridgeEnabled(c)) "on" else "off")
-                .append(", StreamedFw: ").append(if (LazyStore.isStreamedRoot(c)) "on" else "off")
+                .append(", StreamedFw: ").append(
+                    when {
+                        !LazyStore.isStreamedRoot(c) -> "off"
+                        LazyStore.isLocalIpswSource(c) -> "local-ipsw"
+                        else -> "online"
+                    },
+                )
                 .append(", Bootstrap: ").append(DaemonClient.readLocalBootstrap(File(Kernel.home(c), "root"))?.layout ?: "none")
                 .append(", Tweaks: ").append(if (ContainerSettings.isTweaksEnabled(c)) "on" else "off")
                 .append(", CameraMode: ").append(VirtualCameraConfig.modeName(c))
@@ -226,6 +232,13 @@ class SettingsActivity : ComponentActivity() {
             }
             ExitReport.read(c)?.let { snap ->
                 s.append("- Last unexpected exit: ").append(snap.text.replace('\n', ' ')).append('\n')
+            }
+            RecordLog.app(c)?.let { recApp ->
+                val recName = RecordLog.name(c) ?: recApp
+                val recProgs = RecordLog.programs(c) ?: ""
+                s.append("- Recording: ").append(recName).append(" (").append(recApp).append(')')
+                if (recProgs.isNotEmpty()) s.append(" [").append(recProgs).append(']')
+                s.append('\n')
             }
             return s.toString()
         }
@@ -332,6 +345,10 @@ internal fun SettingsScreen(
     var showDeleteSystemConfirm by remember { mutableStateOf(false) }
     var deletingSystem by remember { mutableStateOf(false) }
     var deleteSystemWasRunning by remember { mutableStateOf(false) }
+    var showLazySourceDialog by remember { mutableStateOf(false) }
+    var lazyIsStreamed by remember { mutableStateOf(LazyStore.isStreamedRoot(appContext)) }
+    var lazyIsLocal by remember { mutableStateOf(LazyStore.isLocalIpswSource(appContext)) }
+    var lazyLocalMissing by remember { mutableStateOf(LazyStore.isLocalIpswMissing()) }
     var gpuEnabled by remember { mutableStateOf(ContainerSettings.isGpuEnabled(context)) }
     var gpuDriverMode by remember { mutableStateOf(ContainerSettings.getGpuDriverMode(context)) }
     var turnipMode by remember { mutableStateOf(ContainerSettings.getTurnipMode(context)) }
@@ -478,6 +495,28 @@ internal fun SettingsScreen(
         }
     }
 
+    val lazyIpswPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            val err = LazyStore.relinkLocalIpsw(appContext, uri)
+            val isLocal = LazyStore.isLocalIpswSource(appContext)
+            val missing = LazyStore.isLocalIpswMissing()
+            withContext(Dispatchers.Main) {
+                lazyIsStreamed = LazyStore.isStreamedRoot(appContext)
+                lazyIsLocal = isLocal
+                lazyLocalMissing = missing
+                Toast.makeText(
+                    context,
+                    if (err == null) context.getString(R.string.settings_lazy_source_updated)
+                    else context.getString(R.string.settings_lazy_source_failed, err),
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        }
+    }
+
     val folderPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
     ) { uri ->
@@ -503,6 +542,9 @@ internal fun SettingsScreen(
                 devBridgeEnabled = ContainerSettings.isDevBridgeEnabled(context) || DevBridgeService.isRunning()
                 liteMode = ContainerSettings.isLiteModeEnabled(context)
                 backBridge = ContainerSettings.isBackBridgeEnabled(context)
+                lazyIsStreamed = LazyStore.isStreamedRoot(appContext)
+                lazyIsLocal = LazyStore.isLocalIpswSource(appContext)
+                lazyLocalMissing = LazyStore.isLocalIpswMissing()
                 devRunning = DevBridgeService.isRunning()
                 devEndpoint = DevBridgeService.bindSummary(context)
                 devError = DevBridgeService.lastError()
@@ -1751,6 +1793,26 @@ internal fun SettingsScreen(
                                     }
                                 },
                             )
+                            if (lazyIsStreamed) {
+                                AppleHairlineDivider(startIndent = 16.dp)
+                                SettingsClickRow(
+                                    title = stringResource(R.string.settings_lazy_source),
+                                    detail = when {
+                                        lazyIsLocal && lazyLocalMissing ->
+                                            stringResource(R.string.settings_lazy_source_local_missing)
+                                        lazyIsLocal ->
+                                            stringResource(R.string.settings_lazy_source_local)
+                                        else ->
+                                            stringResource(R.string.settings_lazy_source_online)
+                                    },
+                                    titleColor = if (lazyIsLocal && lazyLocalMissing) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        apple.label
+                                    },
+                                    onClick = { showLazySourceDialog = true },
+                                )
+                            }
                             AppleHairlineDivider(startIndent = 16.dp)
                             SettingsClickRow(
                                 title = stringResource(R.string.settings_delete_system),
@@ -1762,7 +1824,9 @@ internal fun SettingsScreen(
                                 titleColor = MaterialTheme.colorScheme.error,
                                 onClick = {
                                     if (deletingSystem) return@SettingsClickRow
-                                    if (DownloadService.running() || DownloadService.installing()) {
+                                    if (DownloadService.running() || DownloadService.installing() ||
+                                        StreamedFirmwareService.isRunning()
+                                    ) {
                                         Toast.makeText(
                                             context,
                                             R.string.settings_delete_system_busy,
@@ -2249,6 +2313,53 @@ internal fun SettingsScreen(
             currentVersion = version,
             allowSkip = false,
             onDismiss = { availableUpdate = null },
+        )
+    }
+
+    if (showLazySourceDialog) {
+        val actions = mutableListOf(
+            AppleAlertAction(
+                label = stringResource(R.string.settings_lazy_source_relink),
+                bold = true,
+                onClick = {
+                    showLazySourceDialog = false
+                    lazyIpswPickerLauncher.launch(arrayOf("*/*"))
+                },
+            ),
+        )
+        if (lazyIsLocal) {
+            actions.add(
+                AppleAlertAction(
+                    label = stringResource(R.string.settings_lazy_source_switch_online),
+                    onClick = {
+                        showLazySourceDialog = false
+                        scope.launch(Dispatchers.IO) {
+                            LazyStore.switchToOnlineStream(appContext)
+                            withContext(Dispatchers.Main) {
+                                lazyIsLocal = LazyStore.isLocalIpswSource(appContext)
+                                lazyLocalMissing = LazyStore.isLocalIpswMissing()
+                                Toast.makeText(
+                                    context,
+                                    R.string.settings_lazy_source_updated,
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        }
+                    },
+                ),
+            )
+        }
+        actions.add(
+            AppleAlertAction(
+                label = stringResource(android.R.string.cancel),
+                onClick = { showLazySourceDialog = false },
+            ),
+        )
+        AppleAlertDialog(
+            onDismissRequest = { showLazySourceDialog = false },
+            title = stringResource(R.string.settings_lazy_source),
+            message = stringResource(R.string.settings_lazy_source_desc),
+            actions = actions,
         )
     }
 

@@ -4,13 +4,16 @@ package dev.ipabox.app;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.net.ConnectivityManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.util.Log;
 import android.util.TypedValue;
@@ -30,19 +33,96 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Arrays;
+import java.util.UUID;
 
 /**
  * Manages the on-demand streamed firmware store (`libfwprep.so store`) when a container was
- * initialized in ~1.5 GB Streamed Mode (`files/store.source` present). No-op for full IPSW roots.
+ * initialized in ~1.5 GB Streamed Mode or Local IPSW Lazy Mode (`files/store.source` present).
+ * No-op for full IPSW roots.
  */
 final class LazyStore {
     private static final String TAG = "IpaBox";
+    static final String SOURCE_ONLINE = "ipsw";
+    static final String SOURCE_LOCAL = "ipsw-local";
+    static final String LOCAL_IPSW_URI_FILE = "store.ipsw.uri";
     private static Process running;
+    private static volatile boolean localIpswMissing;
 
     private LazyStore() { }
 
     static boolean isStreamedRoot(Context c) {
         return new File(Kernel.home(c), "store.source").isFile();
+    }
+
+    static boolean isLocalIpswSource(Context c) {
+        File f = new File(Kernel.home(c), "store.source");
+        if (!f.isFile()) return false;
+        try {
+            String src = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).trim();
+            return SOURCE_LOCAL.equals(src);
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    static String readLocalIpswUri(Context c) {
+        File f = new File(Kernel.home(c), LOCAL_IPSW_URI_FILE);
+        if (!f.isFile()) return null;
+        try {
+            String raw = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).trim();
+            return raw.isEmpty() ? null : raw;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    static boolean isLocalIpswMissing() {
+        return localIpswMissing;
+    }
+
+    static String relinkLocalIpsw(Context c, Uri uri) {
+        if (uri == null) return "no file selected";
+        try {
+            try {
+                c.getContentResolver().takePersistableUriPermission(
+                        uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (SecurityException e) {
+                Log.w(TAG, "persistable read permission unavailable for relinked IPSW", e);
+            }
+            try (ParcelFileDescriptor fd = c.getContentResolver().openFileDescriptor(uri, "r")) {
+                if (fd == null) return "cannot open selected IPSW";
+                FirmwareInstall.ensureSeekable(fd);
+            }
+            File home = Kernel.home(c);
+            Files.write(new File(home, LOCAL_IPSW_URI_FILE).toPath(),
+                    (uri.toString() + "\n").getBytes(StandardCharsets.UTF_8));
+            Files.write(new File(home, "store.source").toPath(),
+                    (SOURCE_LOCAL + "\n").getBytes(StandardCharsets.UTF_8));
+            localIpswMissing = false;
+            restartIfRunning(c);
+            return null;
+        } catch (IOException | RuntimeException e) {
+            return e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+        }
+    }
+
+    static void switchToOnlineStream(Context c) {
+        File home = Kernel.home(c);
+        try {
+            Files.write(new File(home, "store.source").toPath(),
+                    (SOURCE_ONLINE + "\n").getBytes(StandardCharsets.UTF_8));
+            new File(home, LOCAL_IPSW_URI_FILE).delete();
+            localIpswMissing = false;
+            restartIfRunning(c);
+        } catch (IOException e) {
+            Log.w(TAG, "cannot switch lazy store to online", e);
+        }
+    }
+
+    static synchronized void restartIfRunning(Context c) {
+        if (!Kernel.isRunning(c)) return;
+        stop();
+        start(c, new File(Kernel.home(c), "root"));
     }
 
     static synchronized void start(Context c, File root) {
@@ -53,9 +133,30 @@ final class LazyStore {
         File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
         if (!fwprep.isFile()) return;
         File sock = new File(files, "store.sock");
+        File ipswSock = null;
+        ParcelFileDescriptor localFd = null;
         try {
             String source = new String(Files.readAllBytes(sourceFile.toPath()), StandardCharsets.UTF_8).trim();
             if (source.isEmpty()) return;
+            boolean isLocal = SOURCE_LOCAL.equals(source);
+            if (isLocal) {
+                String uriStr = readLocalIpswUri(c);
+                if (uriStr == null) {
+                    localIpswMissing = true;
+                    Log.w(TAG, "lazy store local IPSW URI missing");
+                    return;
+                }
+                try {
+                    localFd = c.getContentResolver().openFileDescriptor(Uri.parse(uriStr), "r");
+                    if (localFd == null) throw new IOException("null descriptor");
+                    FirmwareInstall.ensureSeekable(localFd);
+                } catch (IOException | RuntimeException e) {
+                    localIpswMissing = true;
+                    Log.w(TAG, "lazy store cannot open local IPSW (" + uriStr + ")", e);
+                    return;
+                }
+                ipswSock = new File(files, "lazy-ipsw-" + UUID.randomUUID().toString().substring(0, 12) + ".sock");
+            }
             sock.delete();
             syncProfileAsset(c, files, "web.profile");
             syncProfileAsset(c, files, "keyboard.profile");
@@ -63,24 +164,42 @@ final class LazyStore {
             new File(files, "store.progress").delete();
             java.util.List<String> cmd = new java.util.ArrayList<>(
                     Arrays.asList(fwprep.getPath(), "store", "-root", root.getPath(), "-source", source));
+            if (ipswSock != null) {
+                cmd.add("-local-ipsw-socket");
+                cmd.add(ipswSock.getAbsolutePath());
+            }
             Pin.wrap(cmd);
-            running = new ProcessBuilder(cmd)
+            Process p = new ProcessBuilder(cmd)
                     .directory(files)
                     .redirectErrorStream(true)
                     .redirectOutput(ProcessBuilder.Redirect.appendTo(new File(files, "store.log")))
                     .start();
-            for (int i = 0; i < 50 && !sock.exists() && running.isAlive(); i++) {
+            running = p;
+            if (localFd != null) {
+                FirmwareInstall.sendFirmwareFd(ipswSock, localFd, p::isAlive);
+                localFd.close();
+                localFd = null;
+                localIpswMissing = false;
+            }
+            for (int i = 0; i < 50 && !sock.exists() && p.isAlive(); i++) {
                 Thread.sleep(100L);
             }
             if (!sock.exists()) {
+                if (isLocal) localIpswMissing = true;
                 Log.w(TAG, "lazy store socket did not appear (files/store.log)");
             } else {
                 Log.i(TAG, "lazy store started (" + source + ")");
             }
         } catch (IOException e) {
+            if (isLocalIpswSource(c)) localIpswMissing = true;
             Log.w(TAG, "cannot start lazy store", e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        } finally {
+            if (localFd != null) {
+                try { localFd.close(); } catch (IOException ignored) { }
+            }
+            if (ipswSock != null) ipswSock.delete();
         }
     }
 
@@ -116,8 +235,10 @@ final class LazyStore {
      */
     static void prefetchWebIfNeeded(Context c, String bundleId) {
         if (bundleId == null || bundleId.isEmpty() || !isStreamedRoot(c)) return;
-        ConnectivityManager cm = c.getSystemService(ConnectivityManager.class);
-        if (cm == null || cm.isActiveNetworkMetered()) return;
+        if (!isLocalIpswSource(c)) {
+            ConnectivityManager cm = c.getSystemService(ConnectivityManager.class);
+            if (cm == null || cm.isActiveNetworkMetered()) return;
+        }
         File sock = new File(Kernel.home(c), "store.sock");
         if (!sock.exists()) return;
         new Thread(() -> {
@@ -265,24 +386,27 @@ final class LazyStore {
             @Override
             public void run() {
                 if (!active || activity.isFinishing() || activity.isDestroyed()) return;
+                boolean local = isLocalIpswSource(activity);
                 Progress p = readProgress(activity);
-                if (p == null) {
+                if (local && isLocalIpswMissing()) {
+                    show(activity.getString(R.string.lazy_fetch_local_missing));
+                } else if (p == null) {
                     hide();
                 } else if (p.isFailing()) {
                     firstBytes = lastBytes = p.fetchedBytes;
                     grewAt = 0L;
-                    show(activity.getString(R.string.lazy_fetch_offline));
+                    show(activity.getString(local ? R.string.lazy_fetch_local_missing : R.string.lazy_fetch_offline));
                 } else if (p.isPrefetching()) {
                     firstBytes = lastBytes = p.fetchedBytes;
                     grewAt = 0L;
                     int pct = (int) Math.min(99L, (p.doneBytes * 100L) / Math.max(1L, p.totalBytes));
-                    show(activity.getString(R.string.lazy_fetch_percent, pct));
+                    show(activity.getString(local ? R.string.lazy_fetch_local_percent : R.string.lazy_fetch_percent, pct));
                 } else {
                     long delta = computeActiveBurst(p.fetchedBytes);
                     if (delta >= (1L << 20)) {
-                        show(activity.getString(R.string.lazy_fetch_mb, delta >> 20));
+                        show(activity.getString(local ? R.string.lazy_fetch_local_mb : R.string.lazy_fetch_mb, delta >> 20));
                     } else if (delta >= 0L) {
-                        show(activity.getString(R.string.lazy_fetch_active));
+                        show(activity.getString(local ? R.string.lazy_fetch_local_active : R.string.lazy_fetch_active));
                     } else {
                         hide();
                     }

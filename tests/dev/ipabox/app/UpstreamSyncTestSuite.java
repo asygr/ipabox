@@ -42,6 +42,7 @@ public final class UpstreamSyncTestSuite {
         testIpaPayloadPr4680();
         testDevBridgeLanIpSelection();
         testSetupInitialStepPhantomRouting();
+        testRecordLogAndSparseLogEnds();
         System.out.println("PASS: UpstreamSyncTestSuite (f9e0bf30 + PR #4001 verified)");
     }
 
@@ -49,13 +50,13 @@ public final class UpstreamSyncTestSuite {
         assertEq(7, BootStats.optionWidth("--keyboard"), "keyboard optionWidth");
         assertEq(7, BootStats.optionWidth("--mouse"), "mouse optionWidth");
         assertEq(7, BootStats.optionWidth("--gamepad"), "gamepad optionWidth");
-        assertEq(1, BootStats.optionWidth("--sileo"), "sileo optionWidth");
+        assertEq(1, BootStats.optionWidth("--packages"), "packages optionWidth");
         assertEq(1, BootStats.optionWidth("--pacga-trap"), "pacga optionWidth");
         assertEq(1, BootStats.optionWidth("--direct-lookup"), "direct-lookup optionWidth");
         assertEq(2, BootStats.optionWidth("--gpu"), "gpu optionWidth");
 
         List<String> args = Arrays.asList(
-                "--sileo", "--keyboard", "0", "1", "--tweaks", "3", "4", "5", "--tweaks", "--gpu", "@sock", "/sbin/launchd");
+                "--packages", "--keyboard", "0", "1", "--tweaks", "3", "4", "5", "--tweaks", "--gpu", "@sock", "/sbin/launchd");
         List<String> filtered = BootStats.withoutPhonePackageFlags(args);
         assertEq(
                 Arrays.asList("--keyboard", "0", "1", "--tweaks", "3", "4", "5", "--gpu", "@sock", "/sbin/launchd"),
@@ -490,11 +491,13 @@ public final class UpstreamSyncTestSuite {
 
     private static void testFirmwareDownloadSizesPr2206() throws Exception {
         assertEq(51568L, ContainerDevice.PHONE.fileSizes[0], "PHONE inflated DeviceTree fileSize");
-        assertEq(2415919104L, ContainerDevice.PHONE.fileSizes[1], "PHONE cryptex1 fileSize");
+        assertEq(16777216L, ContainerDevice.PHONE.fileSizes[1], "PHONE inflated App cryptex fileSize");
+        assertEq(2415919104L, ContainerDevice.PHONE.fileSizes[2], "PHONE cryptex1 fileSize");
         assertEq(40079L, ContainerDevice.PAD.fileSizes[0], "PAD inflated DeviceTree fileSize");
+        assertEq(16777216L, ContainerDevice.PAD.fileSizes[1], "PAD inflated App cryptex fileSize");
 
         byte[] cd = buildCentralDir(ContainerDevice.PHONE, ContainerDevice.PHONE.fileSizes);
-        assertEq(3, FirmwareDownload.members(ContainerDevice.PHONE, cd).size(), "valid CD parses 3 members");
+        assertEq(4, FirmwareDownload.members(ContainerDevice.PHONE, cd).size(), "valid CD parses 4 members");
 
         long[] badSizes = ContainerDevice.PHONE.fileSizes.clone();
         badSizes[0] = ContainerDevice.PHONE.sizes[0]; // compressed size instead of inflated size
@@ -848,9 +851,9 @@ public final class UpstreamSyncTestSuite {
         assertEq(1, BootStats.optionWidth("--carplay"), "carplay optionWidth");
         assertEq(1, BootStats.optionWidth("--carplay-bluetooth"), "carplay-bluetooth optionWidth");
 
-        List<String> args1 = new ArrayList<>(Arrays.asList("--sileo", "--carplay", "--serial", "ABC"));
+        List<String> args1 = new ArrayList<>(Arrays.asList("--packages", "--carplay", "--serial", "ABC"));
         assertTrue(BootStats.takeCarPlay(args1), "takeCarPlay removes flag");
-        assertEq(Arrays.asList("--sileo", "--serial", "ABC"), args1, "other flags preserved");
+        assertEq(Arrays.asList("--packages", "--serial", "ABC"), args1, "other flags preserved");
 
         List<String> args2 = new ArrayList<>(Arrays.asList("--serial", "--carplay"));
         assertTrue(!BootStats.takeCarPlay(args2), "carplay as option value ignored");
@@ -860,9 +863,9 @@ public final class UpstreamSyncTestSuite {
         assertTrue(!BootStats.takeCarPlay(args3), "post-program --carplay rejected");
         assertTrue(!BootStats.takeCarPlayBluetooth(args3), "post-program stops takeCarPlayBluetooth too");
 
-        List<String> args4 = new ArrayList<>(Arrays.asList("--carplay-bluetooth", "--sileo"));
+        List<String> args4 = new ArrayList<>(Arrays.asList("--carplay-bluetooth", "--packages"));
         assertTrue(BootStats.takeCarPlayBluetooth(args4), "takeCarPlayBluetooth removes flag");
-        assertEq(Collections.singletonList("--sileo"), args4, "sileo preserved");
+        assertEq(Collections.singletonList("--packages"), args4, "packages preserved");
 
         assertTrue(CarPlayRoute.ipv4("192.168.43.1") != null, "valid unicast ipv4");
         assertTrue(CarPlayRoute.ipv4("127.0.0.1") == null, "loopback rejected");
@@ -1286,6 +1289,75 @@ public final class UpstreamSyncTestSuite {
         assertEq("GPU",
                 Setup.resolveInitialStepName("GPU", true, true, Setup.Phantom.ON, true, "FIRST_BOOT"),
                 "saved instance bundle step wins");
+    }
+
+    private static void testRecordLogAndSparseLogEnds() throws Exception {
+        Path tmp = Files.createTempDirectory("ipabox-record-log-test-");
+        try {
+            // 1. RecordLog.programs(bundleDir): main executable + sorted .appex, deduped, comma filtered.
+            Path appDir = tmp.resolve("Sample.app");
+            Path plugIns = appDir.resolve("PlugIns");
+            Path extensions = appDir.resolve("Extensions");
+            Path widget = plugIns.resolve("Widget.appex");
+            Path dup = plugIns.resolve("DupRunner.appex");
+            Path badComma = extensions.resolve("Bad,Name.appex");
+            Files.createDirectories(widget);
+            Files.createDirectories(dup);
+            Files.createDirectories(badComma);
+            String plistTemplate = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                    + "<plist version=\"1.0\"><dict>"
+                    + "<key>CFBundleExecutable</key><string>%s</string>"
+                    + "</dict></plist>";
+            Files.writeString(appDir.resolve("Info.plist"), String.format(plistTemplate, "Runner"));
+            Files.writeString(widget.resolve("Info.plist"), String.format(plistTemplate, "WidgetExt"));
+            Files.writeString(dup.resolve("Info.plist"), String.format(plistTemplate, "Runner"));
+            Files.writeString(badComma.resolve("Info.plist"), String.format(plistTemplate, "Bad,Name"));
+            assertEq("Runner,WidgetExt", RecordLog.programs(appDir.toFile()),
+                    "RecordLog.programs collects main + extensions, deduplicates and filters commas");
+
+            // 2. LogShare.ends with large file (> head + tail): keeps head, omission marker, aligned tail.
+            Path bigLog = tmp.resolve("big.log");
+            String headPart = "HEAD_START_0123456789_ABCDEFGHI\n"; // 32 bytes
+            String midPart = "MIDDLE_DROPPED_LINE_1\nMIDDLE_DROPPED_LINE_2\nMIDDLE_DROPPED_LINE_3\n";
+            String tailPart = "TAIL_AAA_111111\nTAIL_BBB_222222\n"; // 32 bytes
+            String content = headPart + midPart + tailPart;
+            Files.write(bigLog, content.getBytes(StandardCharsets.UTF_8));
+            ByteArrayOutputStream bigZosBytes = new ByteArrayOutputStream();
+            try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(bigZosBytes)) {
+                LogShare.ends(zos, "ikernel.log", bigLog.toFile(), 32L, 32L);
+            }
+            String extractedBig = readSingleZipEntry(bigZosBytes.toByteArray(), "ikernel.log");
+            assertTrue(extractedBig.startsWith(headPart), "LogShare.ends keeps head bytes");
+            assertTrue(extractedBig.contains("bytes are left out here"), "LogShare.ends writes omission marker");
+            assertTrue(extractedBig.endsWith(tailPart), "LogShare.ends keeps aligned tail lines");
+            assertTrue(!extractedBig.contains("MIDDLE_DROPPED_LINE_1"), "LogShare.ends omits middle content");
+
+            // 3. LogShare.ends with small file (<= head + tail): archived verbatim without omission marker.
+            Path smallLog = tmp.resolve("small.log");
+            String smallContent = "LINE_1\nLINE_2\n";
+            Files.write(smallLog, smallContent.getBytes(StandardCharsets.UTF_8));
+            ByteArrayOutputStream smallZosBytes = new ByteArrayOutputStream();
+            try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(smallZosBytes)) {
+                LogShare.ends(zos, "ikernel.log", smallLog.toFile(), 32L, 32L);
+            }
+            String extractedSmall = readSingleZipEntry(smallZosBytes.toByteArray(), "ikernel.log");
+            assertEq(smallContent, extractedSmall, "LogShare.ends keeps small files verbatim");
+        } finally {
+            deleteRec(tmp);
+        }
+    }
+
+    private static String readSingleZipEntry(byte[] zipBytes, String expectedName) throws IOException {
+        try (java.util.zip.ZipInputStream zis = new java.util.zip.ZipInputStream(
+                new java.io.ByteArrayInputStream(zipBytes))) {
+            java.util.zip.ZipEntry entry = zis.getNextEntry();
+            assertTrue(entry != null, "zip entry exists");
+            assertEq(expectedName, entry.getName(), "zip entry name");
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            for (int n; (n = zis.read(buf)) > 0; ) out.write(buf, 0, n);
+            return out.toString(StandardCharsets.UTF_8.name());
+        }
     }
 
     private static void assertEq(Object expected, Object actual, String label) {

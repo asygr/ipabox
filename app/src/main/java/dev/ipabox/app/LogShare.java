@@ -42,6 +42,7 @@ import java.util.zip.ZipOutputStream;
  */
 final class LogShare {
     private static final long LOG_TAIL = 16L << 20, LOGCAT_TAIL = 4L << 20, CRASH_TAIL = 1L << 20;
+    private static final long IKERNEL_HEAD = 16L << 20, IKERNEL_TAIL = 32L << 20;
     private static final int CRASH_REPORTS = 30;
     static final String LOST_GPU = "gpu-host.lost.log";
     private static final String[] LOGS = {
@@ -68,7 +69,11 @@ final class LogShare {
                     + "\n\n" + listing(home));
             String threadsSnapshot = captureRuntimeSnapshot();
             text(out, "threads-snapshot.txt", threadsSnapshot);
-            for (String name : LOGS) tail(out, name, new File(home, name), LOG_TAIL);
+            for (String name : LOGS) {
+                File f = new File(home, name);
+                if ("ikernel.log".equals(name)) ends(out, name, f, IKERNEL_HEAD, IKERNEL_TAIL);
+                else tail(out, name, f, LOG_TAIL);
+            }
             for (String name : SETTINGS) tail(out, name, new File(home, name), LOG_TAIL);
             tail(out, "ipabox-daemon.log", new File(home, "root/private/var/mobile/Media/IpaBoxControl/.daemon.log"), CRASH_TAIL);
             tail(out, "ipa-register.log", new File(home, "root/private/var/tmp/ipa-register.log"), 64 << 10);
@@ -612,6 +617,61 @@ final class LogShare {
         } catch (IOException e) {
             if (tmp != null) tmp.delete();
             previous.delete();
+        }
+    }
+
+    /** Copies a file's head and tail bytes into the archive, noting any omitted middle section. */
+    static void ends(ZipOutputStream out, String name, File f, long head, long tail) throws IOException {
+        if (!f.isFile()) return;
+        if (f.length() <= head + tail) {
+            tail(out, name, f, head + tail);
+            return;
+        }
+        try (RandomAccessFile r = new RandomAccessFile(f, "r")) {
+            long len = r.length();
+            if (len <= head + tail) {
+                r.seek(0);
+                ZipEntry entry = new ZipEntry(name);
+                long time = modified(r, f);
+                if (time > 0) entry.setLastModifiedTime(FileTime.fromMillis(time));
+                out.putNextEntry(entry);
+                byte[] buf = new byte[64 << 10];
+                for (long left = len; left > 0; ) {
+                    int n = r.read(buf, 0, (int) Math.min(buf.length, left));
+                    if (n <= 0) break;
+                    left -= n;
+                    out.write(buf, 0, n);
+                }
+                out.closeEntry();
+                return;
+            }
+            long from = len - tail;
+            ZipEntry entry = new ZipEntry(name);
+            long time = modified(r, f);
+            if (time > 0) entry.setLastModifiedTime(FileTime.fromMillis(time));
+            out.putNextEntry(entry);
+            byte[] buf = new byte[64 << 10];
+            for (long left = head; left > 0; ) {
+                int n = r.read(buf, 0, (int) Math.min(buf.length, left));
+                if (n <= 0) break;
+                left -= n;
+                out.write(buf, 0, n);
+            }
+            out.write(("\n[" + (from - head) + " of " + len + " bytes are left out here]\n").getBytes(StandardCharsets.UTF_8));
+            long start = from > 0 ? from - 1 : 0;
+            boolean skip = from > 0;
+            r.seek(start);
+            for (long left = len - start; left > 0; ) {
+                int n = r.read(buf, 0, (int) Math.min(buf.length, left));
+                if (n <= 0) break;
+                left -= n;
+                int i = 0;
+                while (skip && i < n) skip = buf[i++] != '\n';
+                if (i < n) out.write(buf, i, n - i);
+            }
+            out.closeEntry();
+        } catch (IOException e) {
+            out.closeEntry();
         }
     }
 

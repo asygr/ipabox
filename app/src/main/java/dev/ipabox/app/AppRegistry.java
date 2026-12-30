@@ -555,6 +555,9 @@ final class AppRegistry {
 
         HomeShortcuts.removeForApp(appCtx, app.bundleId);
         ContainerSettings.removeAppPinState(appCtx, app.bundleId);
+        if (RecordLog.clearIfMatches(appCtx, app.bundleId)) {
+            RecordLog.deleteRecordedLogs(appCtx);
+        }
         APP_CACHE.evictAll();
 
         final String bundleId = app.bundleId;

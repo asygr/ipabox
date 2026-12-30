@@ -419,6 +419,9 @@ final class Kernel {
                 repair = false;
             }
         }
+        if (!safe && !extra.contains("--only")) {
+            cmd.addAll(RecordLog.options(c));
+        }
         int beforeExtra = cmd.size();
         cmd.addAll(extra);
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);
@@ -880,12 +883,13 @@ final class Kernel {
         shutdown(c);
         ContainerActivity.finishAllTasks();
         Setup.clearDone(c);
+        RecordLog.clear(c);
         File home = home(c), trash = trash(c);
         trash.mkdirs();
         boolean moved = true;
         for (String name : new String[] {
                 "root", "root.new", "firmware", "setup-by-script", "first-boot-done",
-                "store.source", "store.prefetch", "store.prefetch.done", "store.progress",
+                "store.source", "store.ipsw.uri", "store.prefetch", "store.prefetch.done", "store.progress",
                 "store.log", "store-fetch.log", "store-names.log", "ios.index.gz",
                 "ios.ipsw", "net-install.total", "web.profile", "keyboard.profile", "symbols.profile"
         }) {

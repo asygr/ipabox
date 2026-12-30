@@ -98,8 +98,7 @@ final class FirmwareInstall {
                     .directory(home)
                     .redirectError(new File(home, "fwprep.log"));
             if (fd != null) {
-                try { Os.lseek(fd.getFileDescriptor(), 0, OsConstants.SEEK_SET); }
-                catch (android.system.ErrnoException e) { throw new IOException("Select a local, seekable IPSW file", e); }
+                ensureSeekable(fd);
                 b.command().add("-local-ipsw");
                 b.command().add("-local-ipsw-socket");
                 b.command().add(socketPath.getAbsolutePath());
@@ -107,7 +106,7 @@ final class FirmwareInstall {
             Pin.wrap(b.command());
             process = b.start();
             if (stopped) process.destroyForcibly();
-            if (fd != null && !stopped) sendFirmwareFd(socketPath, fd);
+            if (fd != null && !stopped) sendFirmwareFd(socketPath, fd, () -> !stopped && process.isAlive());
             long base = 0, sampleAt = System.nanoTime(), sampleDone = 0;
             boolean finished = false;
             try (BufferedReader r = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
@@ -167,10 +166,19 @@ final class FirmwareInstall {
         }
     }
 
-    private void sendFirmwareFd(File path, ParcelFileDescriptor fd) throws IOException, InterruptedException {
+    static void ensureSeekable(ParcelFileDescriptor fd) throws IOException {
+        try {
+            Os.lseek(fd.getFileDescriptor(), 0, OsConstants.SEEK_SET);
+        } catch (android.system.ErrnoException e) {
+            throw new IOException("Select a local, seekable IPSW file", e);
+        }
+    }
+
+    static void sendFirmwareFd(File path, ParcelFileDescriptor fd, java.util.function.BooleanSupplier shouldContinue)
+            throws IOException, InterruptedException {
         long deadline = System.nanoTime() + 15_000_000_000L;
         IOException last = null;
-        while (!stopped && process.isAlive() && System.nanoTime() < deadline) {
+        while (shouldContinue.getAsBoolean() && System.nanoTime() < deadline) {
             try (LocalSocket socket = new LocalSocket()) {
                 try {
                     socket.connect(new LocalSocketAddress(path.getAbsolutePath(), LocalSocketAddress.Namespace.FILESYSTEM));
