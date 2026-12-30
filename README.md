@@ -6,7 +6,7 @@
 
 **Run decrypted iOS & iPadOS `.ipa` apps directly on Android (`arm64-v8a`) with an Apple HIG launcher.**
 
-[![Release](https://img.shields.io/badge/release-v0.39.0-007AFF?style=flat-square&logo=github)](https://github.com/wkbin/IpaBox/releases/latest)
+[![Release](https://img.shields.io/badge/release-v0.40.0-007AFF?style=flat-square&logo=github)](https://github.com/wkbin/IpaBox/releases/latest)
 [![Beta](https://img.shields.io/badge/channel-rolling%20beta-5856D6?style=flat-square)](https://github.com/wkbin/IpaBox/releases/tag/beta)
 [![Platform](https://img.shields.io/badge/platform-Android%20arm64--v8a-34C759?style=flat-square&logo=android&logoColor=white)](https://github.com/wkbin/IpaBox/releases/latest)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-8E8E93?style=flat-square)](LICENSE)

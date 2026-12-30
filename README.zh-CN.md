@@ -6,7 +6,7 @@
 
 **在 Android（`arm64-v8a`）上直接导入并启动未加密 iOS / iPadOS `.ipa` 应用的 Apple HIG 风格容器。**
 
-[![正式版](https://img.shields.io/badge/release-v0.39.0-007AFF?style=flat-square&logo=github)](https://github.com/wkbin/IpaBox/releases/latest)
+[![正式版](https://img.shields.io/badge/release-v0.40.0-007AFF?style=flat-square&logo=github)](https://github.com/wkbin/IpaBox/releases/latest)
 [![预览版](https://img.shields.io/badge/channel-rolling%20beta-5856D6?style=flat-square)](https://github.com/wkbin/IpaBox/releases/tag/beta)
 [![平台](https://img.shields.io/badge/platform-Android%20arm64--v8a-34C759?style=flat-square&logo=android&logoColor=white)](https://github.com/wkbin/IpaBox/releases/latest)
 [![开源协议](https://img.shields.io/badge/license-GPL--3.0--or--later-8E8E93?style=flat-square)](LICENSE)
