@@ -72,6 +72,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,8 +86,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.ipabox.app.ui.theme.AppleActivityIndicator
+import dev.ipabox.app.ui.theme.AppleGroupCard
 import dev.ipabox.app.ui.theme.AppleHairlineDivider
 import dev.ipabox.app.ui.theme.AppleProminentButton
+import dev.ipabox.app.ui.theme.AppleSegmentedControl
 import dev.ipabox.app.ui.theme.AppleTintedButton
 import dev.ipabox.app.ui.theme.IpaBoxTheme
 import dev.ipabox.app.ui.theme.IpaBoxThemeTokens
@@ -170,7 +173,7 @@ class SetupActivity : ComponentActivity() {
             DownloadService.running() || DownloadService.localRunning() || StreamedFirmwareService.isRunning(),
             Kernel.hasFirmware(this),
             Setup.phantom(this),
-            FirmwareDownload.downloaded(this) || FirmwareDownload.have(this) > 0L || StreamedFirmwareService.hasPartial(this),
+            FirmwareDownload.downloaded(this) || FirmwareDownload.hasDownload(this) || StreamedFirmwareService.hasPartial(this),
             persisted,
         )
         return parseStep(name) ?: Step.WELCOME
@@ -217,6 +220,7 @@ private data class FirmwareUiState(
     val running: Boolean,
     val installing: Boolean,
     val downloaded: Boolean,
+    val hasDownload: Boolean,
     val haveBytes: Long,
     val dlPhase: FirmwareDownload.Phase,
     val dlDone: Long,
@@ -255,6 +259,7 @@ private fun snapshotFirmware(c: Context): FirmwareUiState {
     val dl = FirmwareDownload.status
     val inst = FirmwareInstall.status
     val downloaded = FirmwareDownload.downloaded(c)
+    val hasDownload = FirmwareDownload.hasDownload(c)
     val running = DownloadService.running()
     val have = if (running) dl.done else FirmwareDownload.have(c)
     return FirmwareUiState(
@@ -263,6 +268,7 @@ private fun snapshotFirmware(c: Context): FirmwareUiState {
         running = running,
         installing = DownloadService.installing(),
         downloaded = downloaded,
+        hasDownload = hasDownload,
         haveBytes = have,
         dlPhase = dl.phase,
         dlDone = dl.done,
@@ -463,7 +469,7 @@ private fun SetupScreen(
             !StreamedFirmwareService.isRunning() &&
             !Kernel.hasFirmware(context) &&
             !FirmwareDownload.downloaded(context) &&
-            FirmwareDownload.have(context) == 0L &&
+            !FirmwareDownload.hasDownload(context) &&
             Setup.storageOkLocal(context)
         ) {
             DownloadService.startLocal(context, uri)
@@ -479,7 +485,7 @@ private fun SetupScreen(
             !StreamedFirmwareService.isRunning() &&
             !Kernel.hasFirmware(context) &&
             !FirmwareDownload.downloaded(context) &&
-            FirmwareDownload.have(context) == 0L &&
+            !FirmwareDownload.hasDownload(context) &&
             Setup.storageOkStreamed(context)
         ) {
             if (Build.VERSION.SDK_INT >= 33 &&
@@ -497,6 +503,7 @@ private fun SetupScreen(
         else {
             val cpu = Setup.checkCpu()
             cpu.missingRequired == null && Setup.kernelOk(cpu.pauth) &&
+                DeviceTier.memorySupported(Setup.totalMemory(context)) &&
                 (Setup.storageOkLocal(context) || Setup.storageOkStreamed(context))
         }
     }
@@ -977,13 +984,25 @@ private fun DeviceStepContent(onRetry: () -> Unit) {
     )
 
     val mem = Setup.totalMemory(context)
-    val gib = mem / (1L shl 30).toDouble()
-    val sold = intArrayOf(2, 3, 4, 6, 8, 10, 12, 16, 18, 20, 24).firstOrNull { it >= gib } ?: 32
-    val memOk = mem >= Setup.MEMORY_RECOMMENDED
+    val sold = DeviceTier.soldMemoryGb(mem)
+    val memSupported = DeviceTier.memorySupported(mem)
+    val isPhone = ContainerDevice.current(context).isPhone
+    val memTone = when {
+        !memSupported -> CheckTone.ERROR
+        sold == 0 || sold >= 8 || (isPhone && sold == 6) -> CheckTone.OK
+        else -> CheckTone.WARNING
+    }
+    val memDetail = when {
+        sold == 0 -> Setup.bytes(mem)
+        !memSupported -> stringResource(R.string.device_memory_bad, "$sold GB")
+        sold >= 8 -> stringResource(R.string.device_memory_ok, "$sold GB")
+        isPhone && sold == 6 -> stringResource(R.string.device_memory_supported, "$sold GB")
+        else -> stringResource(R.string.device_memory_low, "$sold GB")
+    }
     StatusCheckRow(
         label = stringResource(R.string.device_memory),
-        detail = stringResource(if (memOk) R.string.device_memory_ok else R.string.device_memory_low, "$sold GB"),
-        tone = if (memOk) CheckTone.OK else CheckTone.WARNING,
+        detail = memDetail,
+        tone = memTone,
     )
 
     val storage = Setup.storageOk(context)
@@ -1004,9 +1023,9 @@ private fun DeviceStepContent(onRetry: () -> Unit) {
     }
     StatusCheckRow(stringResource(R.string.device_storage), storageDetail, storageTone)
 
-    val allOk = missing == null && kernelOk && (storageLocal || storageStreamed)
+    val allOk = missing == null && kernelOk && memSupported && (storageLocal || storageStreamed)
     if (!allOk) {
-        if (missing == null && kernelOk) {
+        if (missing == null && kernelOk && memSupported) {
             AppleTintedButton(onClick = onRetry, pill = true) {
                 Text(stringResource(R.string.retry))
             }
@@ -1216,6 +1235,8 @@ private fun BackgroundStepContent(
     }
 }
 
+private enum class FirmwareInstallMode { STREAMED, STANDARD }
+
 @Composable
 private fun FirmwareStepContent(
     ui: FirmwareUiState,
@@ -1228,6 +1249,7 @@ private fun FirmwareStepContent(
     onRetry: () -> Unit,
 ) {
     val context = LocalContext.current
+    val apple = IpaBoxThemeTokens.apple
     if (ui.hasFirmware) {
         StatusCheckRow(
             label = stringResource(R.string.firmware_title),
@@ -1249,268 +1271,418 @@ private fun FirmwareStepContent(
             totalStr,
         ),
         style = MaterialTheme.typography.bodyLarge,
+        color = apple.label,
     )
 
     if (ui.localRunning) {
-        Text(text = stringResource(R.string.local_install), style = MaterialTheme.typography.bodyMedium)
-        InstallProgressBlock(ui)
-        AppleTintedButton(onClick = onPause, pill = true) {
-            Text(stringResource(R.string.local_cancel))
+        AppleGroupCard {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.local_install),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = apple.label,
+                )
+                InstallProgressBlock(ui)
+                AppleTintedButton(
+                    onClick = onPause,
+                    pill = true,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.local_cancel))
+                }
+            }
+        }
+        return
+    }
+
+    if (ui.streamedRunning) {
+        AppleGroupCard {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+            ) {
+                Text(
+                    text = stringResource(
+                        if (ui.streamedLocalMode) R.string.local_lazy_fw_card_title
+                        else R.string.streamed_fw_card_title,
+                    ),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = apple.label,
+                )
+                if (ui.streamedPermille < 0) {
+                    LinearProgressIndicator(
+                        color = apple.accent,
+                        trackColor = apple.secondaryFill,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = { (ui.streamedPermille / 1000f).coerceIn(0f, 1f) },
+                        color = apple.accent,
+                        trackColor = apple.secondaryFill,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
+                    )
+                }
+                Text(
+                    text = ui.streamedLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = apple.secondaryLabel,
+                )
+                AppleTintedButton(
+                    onClick = { StreamedFirmwareService.pause(context) },
+                    pill = true,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.firmware_pause))
+                }
+            }
         }
         return
     }
 
     val running = ui.running
     val downloaded = ui.downloaded
+    val hasDownload = ui.hasDownload
     val haveBytes = ui.haveBytes
 
-    if (ui.streamedAvailable && !running && !ui.installing && !downloaded) {
-        if (ui.streamedRunning) {
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-                ),
-                modifier = Modifier.fillMaxWidth(),
+    if (downloaded) {
+        AppleGroupCard {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
             ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(14.dp),
-                ) {
-                    Text(
-                        text = stringResource(
-                            if (ui.streamedLocalMode) R.string.local_lazy_fw_card_title
-                            else R.string.streamed_fw_card_title,
-                        ),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    if (ui.streamedPermille < 0) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    } else {
-                        LinearProgressIndicator(
-                            progress = { (ui.streamedPermille / 1000f).coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    Text(
-                        text = ui.streamedLine,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    AppleTintedButton(onClick = { StreamedFirmwareService.pause(context) }, pill = true) {
-                        Text(stringResource(R.string.firmware_pause))
-                    }
-                }
-            }
-        } else {
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(14.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.local_lazy_fw_card_title),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = stringResource(R.string.local_lazy_fw_card_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (!ui.streamedError.isNullOrBlank()) {
+                StatusCheckRow(
+                    label = stringResource(R.string.firmware_title),
+                    detail = stringResource(R.string.firmware_downloaded),
+                    tone = CheckTone.OK,
+                )
+                Text(
+                    text = stringResource(R.string.install_body),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = apple.secondaryLabel,
+                )
+                if (ui.installing || running) {
+                    InstallProgressBlock(ui)
+                } else {
+                    if (ui.instPhase == FirmwareInstall.Phase.FAILED) {
                         Text(
-                            text = stringResource(R.string.firmware_error, ui.streamedError),
+                            text = stringResource(R.string.install_failed, ui.instError ?: ""),
                             color = IpaBoxThemeTokens.status.error,
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
-                    if (ui.storageOkStreamed) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (ui.hasLocalLazyResume) {
-                                AppleTintedButton(onClick = onResumeLocalLazyIpsw, pill = true) {
-                                    Text(stringResource(R.string.local_lazy_fw_resume))
-                                }
-                                AppleTintedButton(onClick = onPickLocalLazyIpsw, pill = true) {
-                                    Text(stringResource(R.string.local_lazy_fw_repick))
-                                }
-                            } else {
-                                AppleTintedButton(onClick = onPickLocalLazyIpsw, pill = true) {
-                                    Text(stringResource(R.string.local_lazy_fw_pick))
-                                }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        AppleProminentButton(
+                            onClick = onStartDownloadOrInstall,
+                            pill = true,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(stringResource(R.string.install_start))
+                        }
+                        AppleTintedButton(
+                            onClick = onDeleteDownload,
+                            pill = true,
+                        ) {
+                            Text(stringResource(R.string.firmware_delete))
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    var selectedMode by rememberSaveable(activeDevice.model, ui.streamedAvailable) {
+        mutableStateOf(
+            if (ui.streamedAvailable && !running && !hasDownload && ui.streamedPartial) FirmwareInstallMode.STREAMED
+            else FirmwareInstallMode.STANDARD,
+        )
+    }
+    val effectiveMode = if (!ui.streamedAvailable || running) FirmwareInstallMode.STANDARD else selectedMode
+
+    if (ui.streamedAvailable && !running) {
+        AppleSegmentedControl(
+            options = listOf(
+                stringResource(R.string.firmware_mode_standard_tab),
+                stringResource(R.string.firmware_mode_streamed_tab),
+            ),
+            selectedIndex = if (effectiveMode == FirmwareInstallMode.STANDARD) 0 else 1,
+            onSelect = { idx ->
+                selectedMode = if (idx == 0) FirmwareInstallMode.STANDARD else FirmwareInstallMode.STREAMED
+            },
+        )
+    }
+
+    if (effectiveMode == FirmwareInstallMode.STREAMED) {
+        AppleGroupCard {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = stringResource(R.string.firmware_mode_streamed_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = apple.label,
+                    )
+                    Text(
+                        text = stringResource(R.string.firmware_mode_streamed_meta),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = apple.secondaryLabel,
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.firmware_mode_streamed_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = apple.secondaryLabel,
+                )
+                if (!ui.streamedError.isNullOrBlank()) {
+                    Text(
+                        text = stringResource(R.string.firmware_error, ui.streamedError),
+                        color = IpaBoxThemeTokens.status.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                if (!ui.storageOkStreamed) {
+                    Text(
+                        text = stringResource(
+                            R.string.device_storage_low,
+                            Setup.bytes(ui.freeBytes),
+                            Setup.bytes(StreamedFirmwareService.SPACE_NEEDED_BYTES),
+                        ),
+                        color = IpaBoxThemeTokens.status.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    AppleTintedButton(onClick = onRetry, pill = true) {
+                        Text(stringResource(R.string.retry))
+                    }
+                } else {
+                    AppleProminentButton(
+                        onClick = { StreamedFirmwareService.start(context) },
+                        pill = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            stringResource(
+                                if (ui.streamedPartial && !ui.hasLocalLazyResume) R.string.streamed_fw_resume
+                                else R.string.streamed_fw_start,
+                            ),
+                        )
+                    }
+                    AppleHairlineDivider(startIndent = 0.dp)
+                    Text(
+                        text = stringResource(R.string.firmware_mode_streamed_local_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = apple.secondaryLabel,
+                    )
+                    if (ui.hasLocalLazyResume) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            AppleTintedButton(
+                                onClick = onResumeLocalLazyIpsw,
+                                pill = true,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(stringResource(R.string.local_lazy_fw_resume))
+                            }
+                            AppleTintedButton(onClick = onPickLocalLazyIpsw, pill = true) {
+                                Text(stringResource(R.string.local_lazy_fw_repick))
                             }
                         }
-                    }
-                }
-            }
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(14.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.streamed_fw_card_title),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = stringResource(R.string.streamed_fw_card_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (ui.storageOkStreamed) {
-                        AppleTintedButton(onClick = { StreamedFirmwareService.start(context) }, pill = true) {
-                            Text(
-                                stringResource(
-                                    if (ui.streamedPartial && !ui.hasLocalLazyResume) R.string.streamed_fw_resume
-                                    else R.string.streamed_fw_start,
-                                ),
-                            )
+                    } else {
+                        AppleTintedButton(
+                            onClick = onPickLocalLazyIpsw,
+                            pill = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(R.string.local_lazy_fw_pick))
                         }
                     }
                 }
             }
         }
-    }
-
-    if (ui.streamedRunning) {
         return
     }
 
-    if (!running && !downloaded && haveBytes == 0L && ui.storageOkLocal) {
-        if (ui.instPhase == FirmwareInstall.Phase.FAILED) {
-            Text(
-                text = stringResource(R.string.install_failed, ui.instError ?: ""),
-                color = IpaBoxThemeTokens.status.error,
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        }
-        AppleTintedButton(onClick = onPickLocalIpsw, pill = true) {
-            Text(stringResource(R.string.local_open))
-        }
-        Text(
-            text = stringResource(R.string.local_hint),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-
-    if (downloaded) {
-        StatusCheckRow(
-            label = stringResource(R.string.firmware_title),
-            detail = stringResource(R.string.firmware_downloaded),
-            tone = CheckTone.OK,
-        )
-        Text(
-            text = stringResource(R.string.install_body),
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        if (ui.installing || running) {
-            InstallProgressBlock(ui)
-        } else {
-            if (ui.instPhase == FirmwareInstall.Phase.FAILED) {
+    AppleGroupCard {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = stringResource(R.string.install_failed, ui.instError ?: ""),
+                    text = stringResource(R.string.firmware_mode_standard_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = apple.label,
+                )
+                Text(
+                    text = stringResource(
+                        R.string.firmware_mode_standard_meta,
+                        totalStr,
+                        Setup.bytes(Setup.storageNeededTotal(context)),
+                    ),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = apple.accentText,
+                )
+            }
+            Text(
+                text = stringResource(R.string.firmware_mode_standard_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = apple.secondaryLabel,
+            )
+
+            if (!running && ui.metered) {
+                Text(
+                    text = stringResource(R.string.firmware_metered, totalStr),
+                    color = IpaBoxThemeTokens.status.warning,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+
+            if (running || haveBytes > 0L || hasDownload || ui.dlPhase == FirmwareDownload.Phase.FAILED) {
+                val doneBytes = if (running) ui.dlDone else haveBytes
+                val fraction = (doneBytes.toFloat() / dlTotal.toFloat()).coerceIn(0f, 1f)
+                if (running && (ui.dlPhase == FirmwareDownload.Phase.CONNECTING || ui.dlPhase == FirmwareDownload.Phase.VERIFYING)) {
+                    LinearProgressIndicator(
+                        color = apple.accent,
+                        trackColor = apple.secondaryFill,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        color = apple.accent,
+                        trackColor = apple.secondaryFill,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(50)),
+                    )
+                }
+                val pctText = String.format(Locale.ROOT, "%.1f%%", fraction * 100f)
+                Text(
+                    text = "${stringResource(R.string.firmware_progress, Setup.bytes(doneBytes), totalStr)} · $pctText",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = apple.label,
+                )
+
+                val (detailLine, detailColor) = when (ui.dlPhase) {
+                    FirmwareDownload.Phase.CONNECTING ->
+                        stringResource(R.string.firmware_connecting) to apple.secondaryLabel
+                    FirmwareDownload.Phase.DOWNLOADING -> {
+                        val s = if (ui.dlSpeed > 0.0) {
+                            stringResource(
+                                R.string.firmware_speed,
+                                Setup.bytes(ui.dlSpeed.toLong()),
+                                Setup.duration(context, ((dlTotal - doneBytes) / ui.dlSpeed).toLong()),
+                            )
+                        } else ""
+                        s to apple.secondaryLabel
+                    }
+                    FirmwareDownload.Phase.WAITING ->
+                        stringResource(R.string.firmware_waiting, ui.dlRetryIn) to IpaBoxThemeTokens.status.warning
+                    FirmwareDownload.Phase.VERIFYING ->
+                        stringResource(R.string.firmware_verifying) to apple.secondaryLabel
+                    FirmwareDownload.Phase.PAUSED ->
+                        stringResource(R.string.firmware_paused) to apple.secondaryLabel
+                    FirmwareDownload.Phase.FAILED -> {
+                        val errMsg = if (ui.dlNoSpace) stringResource(R.string.firmware_no_space) else (ui.dlError ?: "")
+                        stringResource(R.string.firmware_error, errMsg) to IpaBoxThemeTokens.status.error
+                    }
+                    else -> "" to apple.secondaryLabel
+                }
+                if (detailLine.isNotEmpty()) {
+                    Text(
+                        text = detailLine,
+                        color = detailColor,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+
+            if (running) {
+                AppleTintedButton(
+                    onClick = onPause,
+                    pill = true,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(R.string.firmware_pause))
+                }
+            } else if (!ui.storageOk) {
+                Text(
+                    text = stringResource(
+                        R.string.device_storage_low,
+                        Setup.bytes(ui.freeBytes),
+                        Setup.bytes(Setup.storageNeededTotal(context)),
+                    ),
                     color = IpaBoxThemeTokens.status.error,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodySmall,
                 )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onStartDownloadOrInstall) {
-                    Text(stringResource(R.string.install_start))
+                AppleTintedButton(onClick = onRetry, pill = true) {
+                    Text(stringResource(R.string.retry))
                 }
-                AppleTintedButton(onClick = onDeleteDownload, pill = true) {
-                    Text(stringResource(R.string.firmware_delete))
+            } else {
+                AppleProminentButton(
+                    onClick = onStartDownloadOrInstall,
+                    pill = true,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(stringResource(if (hasDownload || haveBytes > 0L) R.string.firmware_resume else R.string.firmware_download))
+                }
+                if (hasDownload) {
+                    AppleTintedButton(
+                        onClick = onDeleteDownload,
+                        pill = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(stringResource(R.string.firmware_delete))
+                    }
                 }
             }
-        }
-        return
-    }
 
-    if (!running && ui.metered) {
-        Text(
-            text = stringResource(R.string.firmware_metered, totalStr),
-            color = IpaBoxThemeTokens.status.warning,
-            style = MaterialTheme.typography.bodyMedium,
-        )
-    }
-
-    val doneBytes = if (running) ui.dlDone else haveBytes
-    val fraction = (doneBytes.toFloat() / dlTotal.toFloat()).coerceIn(0f, 1f)
-    if (running && (ui.dlPhase == FirmwareDownload.Phase.CONNECTING || ui.dlPhase == FirmwareDownload.Phase.VERIFYING)) {
-        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-    } else {
-        LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
-    }
-    val pctText = String.format(Locale.ROOT, "%.1f%%", fraction * 100f)
-    Text(
-        text = "${stringResource(R.string.firmware_progress, Setup.bytes(doneBytes), totalStr)} · $pctText",
-        style = MaterialTheme.typography.bodyMedium,
-    )
-
-    val (detailLine, detailColor) = when (ui.dlPhase) {
-        FirmwareDownload.Phase.CONNECTING ->
-            stringResource(R.string.firmware_connecting) to MaterialTheme.colorScheme.onSurfaceVariant
-        FirmwareDownload.Phase.DOWNLOADING -> {
-            val s = if (ui.dlSpeed > 0.0) {
-                stringResource(
-                    R.string.firmware_speed,
-                    Setup.bytes(ui.dlSpeed.toLong()),
-                    Setup.duration(context, ((dlTotal - doneBytes) / ui.dlSpeed).toLong()),
+            if (!running && !hasDownload) {
+                AppleHairlineDivider(startIndent = 0.dp)
+                if (ui.instPhase == FirmwareInstall.Phase.FAILED) {
+                    Text(
+                        text = stringResource(R.string.install_failed, ui.instError ?: ""),
+                        color = IpaBoxThemeTokens.status.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.local_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = apple.secondaryLabel,
                 )
-            } else ""
-            s to MaterialTheme.colorScheme.onSurfaceVariant
-        }
-        FirmwareDownload.Phase.WAITING ->
-            stringResource(R.string.firmware_waiting, ui.dlRetryIn) to IpaBoxThemeTokens.status.warning
-        FirmwareDownload.Phase.VERIFYING ->
-            stringResource(R.string.firmware_verifying) to MaterialTheme.colorScheme.onSurfaceVariant
-        FirmwareDownload.Phase.PAUSED ->
-            stringResource(R.string.firmware_paused) to MaterialTheme.colorScheme.onSurfaceVariant
-        FirmwareDownload.Phase.FAILED -> {
-            val errMsg = if (ui.dlNoSpace) stringResource(R.string.firmware_no_space) else (ui.dlError ?: "")
-            stringResource(R.string.firmware_error, errMsg) to IpaBoxThemeTokens.status.error
-        }
-        else -> "" to MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    if (detailLine.isNotEmpty()) {
-        Text(
-            text = detailLine,
-            color = detailColor,
-            style = MaterialTheme.typography.bodySmall,
-        )
-    }
-
-    Spacer(modifier = Modifier.height(4.dp))
-    if (running) {
-        AppleTintedButton(onClick = onPause, pill = true) {
-            Text(stringResource(R.string.firmware_pause))
-        }
-    } else if (!ui.storageOk) {
-        Text(
-            text = stringResource(
-                R.string.device_storage_low,
-                Setup.bytes(ui.freeBytes),
-                Setup.bytes(Setup.storageNeededTotal(context)),
-            ),
-            color = IpaBoxThemeTokens.status.error,
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        AppleTintedButton(onClick = onRetry, pill = true) {
-            Text(stringResource(R.string.retry))
-        }
-    } else {
-        Button(onClick = onStartDownloadOrInstall) {
-            Text(stringResource(if (haveBytes > 0L) R.string.firmware_resume else R.string.firmware_download))
+                if (ui.storageOkLocal) {
+                    AppleTintedButton(
+                        onClick = onPickLocalIpsw,
+                        pill = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(stringResource(R.string.local_open))
+                    }
+                } else {
+                    Text(
+                        text = stringResource(
+                            R.string.device_storage_low,
+                            Setup.bytes(ui.freeBytes),
+                            Setup.bytes(Setup.storageNeededLocal(context)),
+                        ),
+                        color = IpaBoxThemeTokens.status.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
         }
     }
 }

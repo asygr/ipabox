@@ -91,7 +91,7 @@ final class FirmwareDownload {
         return Math.min(size, (i + 1) * CHUNK) - i * CHUNK;
     }
 
-    private static long[] chunksGot(Context c, String member, long size) {
+    private static long[] chunksGot(Context c, String member, long size) throws Failed {
         File part = part(c, member), list = chunks(c, member);
         long[] got = new long[(int) ((size + CHUNK - 1) / CHUNK)];
         if (!part.exists()) return got;
@@ -121,7 +121,10 @@ final class FirmwareDownload {
                 }
             }
         } catch (IOException e) {
-            Log.w(TAG, "cannot read " + list, e);
+            // Zero progress tells fetch to discard the part and its log.
+            Failed failure = new Failed("cannot read " + list.getName(), isNoSpace(e));
+            failure.initCause(e);
+            throw failure;
         }
         return got;
     }
@@ -134,6 +137,14 @@ final class FirmwareDownload {
 
     private static boolean complete(File f, long size) {
         return f.isFile() && f.length() == size;
+    }
+
+    /** A failed read can leave files to discard even when no bytes can be counted. */
+    static boolean hasDownload(Context c) {
+        for (String m : ContainerDevice.current(c).members) {
+            if (file(c, m).exists() || part(c, m).exists() || chunks(c, m).exists()) return true;
+        }
+        return false;
     }
 
     static boolean downloaded(Context c) {
@@ -149,7 +160,11 @@ final class FirmwareDownload {
         long n = 0;
         for (int i = 0; i < d.members.length; i++) {
             String m = d.members[i];
-            n += complete(file(c, m), d.fileSizes[i]) ? d.sizes[i] : bytes(chunksGot(c, m, d.sizes[i]));
+            try {
+                n += complete(file(c, m), d.fileSizes[i]) ? d.sizes[i] : bytes(chunksGot(c, m, d.sizes[i]));
+            } catch (Failed unreadable) {
+                // Only count known progress here. The download reports the failure.
+            }
         }
         return n;
     }

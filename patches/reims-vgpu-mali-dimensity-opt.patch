@@ -55,30 +55,31 @@ index 3e34b0d..f0fce45 100644
          // SAFETY: both contiguous and scattered imports hold this mapped block.
          copied.shadow_reads = unsafe { shared_reads_slow(copied.copy, taken.len.to_usize()) };
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-index 7ad03b0..97244c5 100644
+index 7ad03b0..924eaee 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-@@ -1344,6 +1344,19 @@ fn limit_beside_the_guest(guest_ram: u64, host: Option<u64>) -> u64 {
+@@ -1344,6 +1344,20 @@ fn limit_beside_the_guest(guest_ram: u64, host: Option<u64>) -> u64 {
      })
  }
  
 +/// Default host-memory cap on Android unified-memory GPUs when `memory_map_is_partial` leaves
 +/// `guest_ram` unset (`None`): bounds `rt-host-bytes`, `recommendedMaxWorkingSetSize`, and
-+/// `surface_cache` `cache_budget` so `libgpuhost.so` stays below Android's zRAM/`kswapd0` cliff
-+/// while keeping ample headroom above the old 1 GiB surface-slab cap.
-+#[cfg(target_os = "android")]
++/// `surface_cache` `cache_budget` to a quarter of host RAM (1–4 GiB) so `libgpuhost.so`
++/// stays below Android's zRAM/`kswapd0` cliff while giving 12 GB+ devices headroom for
++/// high-resolution 3D render targets.
++#[cfg(any(target_os = "android", test))]
 +fn android_uma_memory_limit(host: Option<u64>) -> u64 {
 +    const MIB: u64 = 1 << 20;
-+    const FALLBACK: u64 = 1536 * MIB;
++    const FALLBACK: u64 = 2048 * MIB;
 +    const FLOOR: u64 = 1024 * MIB;
-+    const CEILING: u64 = 1792 * MIB;
-+    host.map_or(FALLBACK, |h| ((h / 10) >> 20 << 20).clamp(FLOOR, CEILING))
++    const CEILING: u64 = 4096 * MIB;
++    host.map_or(FALLBACK, |h| ((h / 4) >> 20 << 20).clamp(FLOOR, CEILING))
 +}
 +
  /// `bytes` of the GPU's memory, held to `limit`, what a device whose GPU shares the host's memory
  /// may hold of it ([`limit_beside_the_guest`]); a GPU with memory of its own has none.
  fn within_limit(bytes: u64, limit: Option<u64>) -> u64 {
-@@ -1453,6 +1466,11 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
+@@ -1453,6 +1467,11 @@ pub fn open(page_size: u64, host_memory_limit: Option<u64>) -> Result<RtObj<RtDe
              let host = crate::os::compile_helper::host_memory();
              Some(limit_beside_the_guest(ram, host))
          }
@@ -90,6 +91,27 @@ index 7ad03b0..97244c5 100644
          limit => limit,
      };
      let memory_limit = options.host_memory_limit;
+@@ -3104,6 +3123,20 @@ mod tests {
+         assert_eq!(within_limit(11 * GIB, None), 11 * GIB);
+     }
+ 
++    #[test]
++    fn android_uma_memory_limit_scales_with_host_ram() {
++        const MIB: u64 = 1 << 20;
++        const GIB: u64 = 1 << 30;
++        assert_eq!(android_uma_memory_limit(None), 2048 * MIB);
++        assert_eq!(android_uma_memory_limit(Some(4 * GIB)), 1024 * MIB);
++        assert_eq!(android_uma_memory_limit(Some(3788 * MIB)), 1024 * MIB);
++        assert_eq!(android_uma_memory_limit(Some(5632 * MIB)), 1408 * MIB);
++        assert_eq!(android_uma_memory_limit(Some(7577 * MIB)), 1894 * MIB);
++        assert_eq!(android_uma_memory_limit(Some(11120 * MIB)), 2780 * MIB);
++        assert_eq!(android_uma_memory_limit(Some(15360 * MIB)), 3840 * MIB);
++        assert_eq!(android_uma_memory_limit(Some(23040 * MIB)), 4096 * MIB);
++    }
++
+     /// The options a device is opened with carry the helper's memory ceiling on this host, the
+     /// one a memory breach is kept under.
+     #[test]
 diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
 index d444ac6..b9446de 100644
 --- a/crates/reims-vgpu/src/graphics.rs

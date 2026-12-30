@@ -590,6 +590,15 @@ final class GpuHost {
         return mode == null ? 0 : Math.min(mode.getPhysicalWidth(), mode.getPhysicalHeight());
     }
 
+    /**
+     * Vendor per-app policies can advertise 144/165 Hz modes and peak_refresh_rate
+     * while keeping this app capped at 120 Hz; match the active mode unless it is
+     * already above 120 Hz, without letting an idle 60 Hz mode clamp 120 Hz panels.
+     */
+    static float capHighRefreshAbove120(float allowed, float active) {
+        return allowed > 121f ? Math.min(allowed, Math.max(120f, active)) : allowed;
+    }
+
     private static List<String> options(Context c, File home, Attempt a, Probe probe) {
         List<String> o = new ArrayList<>();
         Collections.addAll(o, "--gpu", SOCKET);
@@ -643,6 +652,7 @@ final class GpuHost {
                 }
             }
             if (allowed == 0) allowed = peak == 0 ? active : Math.min(active, peak);
+            allowed = capHighRefreshAbove120(allowed, active);
             if (cap60 && allowed > 60) allowed = 60;
         }
         if (allowed <= 0) allowed = 60f;

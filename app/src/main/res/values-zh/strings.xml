@@ -91,7 +91,9 @@
     <string name="device_kernel_bad_pac">未找到具有所需 PAC 功能的内核。</string>
     <string name="device_memory">内存</string>
     <string name="device_memory_ok">%1$s</string>
+    <string name="device_memory_supported">%1$s：支持运行（建议 8 GB）。</string>
     <string name="device_memory_low">%1$s：建议至少 8 GB 内存。</string>
+    <string name="device_memory_bad">%1$s：至少需要 6 GB 内存。</string>
     <string name="device_storage">可用存储</string>
     <string name="device_storage_ok">可用 %1$s</string>
     <string name="device_storage_low">可用 %1$s，需要 %2$s。</string>
@@ -557,6 +559,15 @@
     <string name="local_lazy_fw_resume">继续本地按需安装</string>
     <string name="local_lazy_fw_preparing">正在索引本地 IPSW 并构建稀疏系统目录…</string>
     <string name="local_lazy_fw_progress">正在提取 %1$d%%（%2$d / %3$d MB）</string>
+    <string name="firmware_mode_streamed_tab">极速流式（1.5 GB）</string>
+    <string name="firmware_mode_standard_tab">标准完整（原版）</string>
+    <string name="firmware_mode_streamed_title">极速流式安装</string>
+    <string name="firmware_mode_streamed_meta">约 1.5 GB · 需 3.2 GB 可用空间</string>
+    <string name="firmware_mode_streamed_desc">仅准备核心启动环境，其余 iOS 系统组件在首次使用时按需加载并永久缓存，省流量、占空间小。</string>
+    <string name="firmware_mode_streamed_local_hint">手机里已有 iPhone 14 IPSW？可直接离线按需提取，0 流量且仍仅占约 3.2 GB 空间。</string>
+    <string name="firmware_mode_standard_title">标准完整安装（推荐）</string>
+    <string name="firmware_mode_standard_meta">约 %1$s · 需 %2$s 可用空间</string>
+    <string name="firmware_mode_standard_desc">一次性下载并完整解压原版 iOS 固件，后续完全离线免按需拉取，适合大存储空间、全语言或越狱/完整桌面场景。</string>
     <string name="settings_lazy_source">按需固件组件来源</string>
     <string name="settings_lazy_source_local">本地 IPSW（离线）</string>
     <string name="settings_lazy_source_local_missing">本地 IPSW 已失效，点击重新关联</string>

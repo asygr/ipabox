@@ -45,6 +45,7 @@ public final class UpstreamSyncTestSuite {
         testRecordLogAndSparseLogEnds();
         testAdaptiveLayout();
         testClipboardLinkProtocol();
+        testUpstreamV0141Sync();
         System.out.println("PASS: UpstreamSyncTestSuite (f9e0bf30 + PR #4001 verified)");
     }
 
@@ -1385,6 +1386,38 @@ public final class UpstreamSyncTestSuite {
                 "malformed header rejected");
         assertEq(null, ClipboardLink.decodePacket("0123456789abcdef\n".getBytes(StandardCharsets.UTF_8)),
                 "empty body rejected");
+    }
+
+    private static void testUpstreamV0141Sync() {
+        // #5894: near-square rectangle cutout in top edge is a drop; deep rectangle (>1.75x width) is a window.
+        // 1080x2400 panel, 1080x2400@3 (360x800 pt), point=3px:
+        // Drop: 90x120 (ratio 1.33 <= 1.75) -> cameraTop=120-90=30, cameraBottom=120, centre=75px=25.00pt, size=30pt.
+        String dropOk = PhoneDisplay.cameraHole(1080, 2400, 3, 0, 0, 1080, 2400, 495, 0, 585, 120, true);
+        assertEq("25.00,30.00,30.00", dropOk, "#5894 90x120 rectangle treated as drop");
+        // 116x140 (ratio 1.21 <= 1.75) on a 1440x3200 panel displaying 1080x2400@3 (point=4px) -> 29pt wide, centre=(24+140)/2/4=20.50pt.
+        String drop116 = PhoneDisplay.cameraHole(1080, 2400, 3, 0, 0, 1440, 3200, 662, 0, 778, 140, true);
+        assertEq("20.50,29.00,29.00", drop116, "#5894 116x140 near-square rectangle treated as drop");
+        // Deep window: 68x144 (ratio 2.12 > 1.75) -> cameraTop=(144-68)/2=38, centre=72px=24.00pt.
+        String windowOk = PhoneDisplay.cameraHole(1080, 2400, 3, 0, 0, 1080, 2400, 506, 0, 574, 144, true);
+        assertEq("24.00,22.67,22.67", windowOk, "#5894 68x144 rectangle treated as window");
+
+        // #5644: cap allowed refresh rate above 120 Hz to max(120, active).
+        assertEq(120f, GpuHost.capHighRefreshAbove120(144f, 60f), "#5644 144Hz @ 60 active -> 120");
+        assertEq(120f, GpuHost.capHighRefreshAbove120(144f, 120f), "#5644 144Hz @ 120 active -> 120");
+        assertEq(144f, GpuHost.capHighRefreshAbove120(144f, 144f), "#5644 144Hz @ 144 active -> 144");
+        assertEq(144f, GpuHost.capHighRefreshAbove120(165f, 144f), "#5644 165Hz @ 144 active -> 144");
+        assertEq(120f, GpuHost.capHighRefreshAbove120(120f, 60f), "#5644 120Hz @ 60 active -> 120");
+        assertEq(90f, GpuHost.capHighRefreshAbove120(90f, 60f), "#5644 90Hz @ 60 active -> 90");
+
+        // #5876: require at least 6 GB RAM (unreadable/0 stays allowed).
+        assertEq(0, DeviceTier.soldMemoryGb(0L), "#5876 0 bytes -> 0");
+        assertEq(4, DeviceTier.soldMemoryGb((3900L << 20)), "#5876 3.8 GiB -> 4 GB");
+        assertEq(6, DeviceTier.soldMemoryGb((5800L << 20)), "#5876 5.6 GiB -> 6 GB");
+        assertEq(8, DeviceTier.soldMemoryGb((7600L << 20)), "#5876 7.4 GiB -> 8 GB");
+        assertTrue(DeviceTier.memorySupported(0L), "#5876 unknown RAM allowed");
+        assertTrue(!DeviceTier.memorySupported(3900L << 20), "#5876 4 GB rejected");
+        assertTrue(DeviceTier.memorySupported(5800L << 20), "#5876 6 GB supported");
+        assertTrue(DeviceTier.memorySupported(7600L << 20), "#5876 8 GB supported");
     }
 
     private static String readSingleZipEntry(byte[] zipBytes, String expectedName) throws IOException {

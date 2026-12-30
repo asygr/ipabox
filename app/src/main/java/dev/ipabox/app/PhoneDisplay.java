@@ -131,6 +131,10 @@ final class PhoneDisplay {
         return 2 * ((points * 5 + 2) / 4);
     }
 
+    /** A rectangle in the panel's top edge is a window from this many times its width deep. The
+     * drops drawn square that are known are 1.2 to 1.4 times as deep, the window 2.1 times. */
+    private static final float WINDOW_DEPTH = 1.75f;
+
     /**
      * The camera hole in the middle of the panel's top edge as "centre,width,height" in the
      * guest's points, the centre from the top; or null: there is none, or a picture of this shape
@@ -146,10 +150,10 @@ final class PhoneDisplay {
      * cutout whose own outline is a rectangle in the panel's top edge. */
     static String cameraHole(int width, int height, int scale, int navigation, int turns,
             int panelWidth, int panelHeight, float left, float top, float right, float bottom,
-            boolean window) {
+            boolean rectangle) {
         if (turns > 0) {
             return cameraHole(width, height, scale, navigation, turns - 1, panelHeight, panelWidth,
-                    panelHeight - bottom, left, panelHeight - top, right, window);
+                    panelHeight - bottom, left, panelHeight - top, right, rectangle);
         }
         if (width <= 0 || height <= 0 || scale <= 0 || panelWidth <= 0 || panelHeight <= panelWidth) return null;
         int area = panelHeight - navigation;
@@ -161,8 +165,11 @@ final class PhoneDisplay {
         if (across <= 0) return null;
         // The camera is a circle as wide as the hole. A hole that reaches the panel's top edge
         // otherwise ends at the camera's bottom, so the camera is the round end of it: that is what
-        // the rectangle Android reports and a notch both say. A rectangle the cutout's own outline
-        // is instead is a window in the edge, with its camera in the middle of its depth (#5583).
+        // the rectangle Android reports and a notch both say. A cutout whose own outline is a
+        // rectangle may be that as well, a drop drawn square (116 x 140 px, #5884). Only one much
+        // deeper than it is wide (68 x 144 px, #5583) is a window in the edge, with its camera in
+        // the middle of its depth.
+        boolean window = rectangle && bottom > WINDOW_DEPTH * across;
         float cameraTop = top > 0 ? top : (window ? (bottom - across) / 2 : bottom - across);
         float cameraBottom = top > 0 ? bottom : cameraTop + across;
         float centrePt = (cameraTop + cameraBottom) / 2 / point;

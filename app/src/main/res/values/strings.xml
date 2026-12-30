@@ -91,7 +91,9 @@
     <string name="device_kernel_bad_pac">A kernel with the required PAC features was not found.</string>
     <string name="device_memory">Memory</string>
     <string name="device_memory_ok">%1$s</string>
+    <string name="device_memory_supported">%1$s: supported (8 GB recommended).</string>
     <string name="device_memory_low">%1$s: 8 GB is recommended.</string>
+    <string name="device_memory_bad">%1$s: at least 6 GB is required.</string>
     <string name="device_storage">Free storage</string>
     <string name="device_storage_ok">%1$s free</string>
     <string name="device_storage_low">%1$s free: %2$s are needed.</string>
@@ -557,6 +559,15 @@
     <string name="local_lazy_fw_resume">Resume Local Lazy Setup</string>
     <string name="local_lazy_fw_preparing">Indexing local IPSW and preparing sparse root…</string>
     <string name="local_lazy_fw_progress">Extracting %1$d%% (%2$d / %3$d MB)</string>
+    <string name="firmware_mode_streamed_tab">Streamed (1.5 GB)</string>
+    <string name="firmware_mode_standard_tab">Standard (~11 GB)</string>
+    <string name="firmware_mode_streamed_title">Streamed Setup</string>
+    <string name="firmware_mode_streamed_meta">~1.5 GB download · 3.2 GB free space</string>
+    <string name="firmware_mode_streamed_desc">Downloads only the core boot system and streams remaining iOS components on first use. Fast setup and minimal storage.</string>
+    <string name="firmware_mode_streamed_local_hint">Already have an iPhone 14 IPSW on your phone? Extract on demand offline with zero download (~3.2 GB space).</string>
+    <string name="firmware_mode_standard_title">Standard Full Setup (Recommended)</string>
+    <string name="firmware_mode_standard_meta">%1$s download · %2$s free space</string>
+    <string name="firmware_mode_standard_desc">Downloads and unpacks the complete iOS firmware upfront for fully offline use, full languages, and maximum compatibility with tweaks or full SpringBoard.</string>
     <string name="settings_lazy_source">Lazy Store firmware source</string>
     <string name="settings_lazy_source_local">Local IPSW (Offline)</string>
     <string name="settings_lazy_source_local_missing">Local IPSW missing — tap to re-link</string>
