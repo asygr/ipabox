@@ -108,9 +108,13 @@ final class PhoneDisplay {
 
     static PhoneDisplay preview(Context c, int points, int quality, boolean fillTall) {
         PowerManager pm = c.getSystemService(PowerManager.class);
-        boolean saving = pm != null && pm.isPowerSaveMode();
         DisplayMetrics dm = screenMetrics(c);
-        return new PhoneDisplay(points, quality, saving, dm.widthPixels, dm.heightPixels, fillTall);
+        int shortSide = Math.min(dm.widthPixels, dm.heightPixels);
+        boolean prefer2x = quality == AUTO
+                && ((pm != null && pm.isPowerSaveMode())
+                        || DeviceTier.preferLightDisplay(Setup.totalMemory(c), shortSide,
+                                GpuHost.rememberedSmallFloor(c), DeviceTier.isMidLowCpu()));
+        return new PhoneDisplay(points, quality, prefer2x, dm.widthPixels, dm.heightPixels, fillTall);
     }
 
     static float snapToHostRim(float y, int hostHeight, float top, float bottom, float band) {
@@ -134,9 +138,18 @@ final class PhoneDisplay {
      */
     static String cameraHole(int width, int height, int scale, int navigation, int turns,
             int panelWidth, int panelHeight, float left, float top, float right, float bottom) {
+        return cameraHole(width, height, scale, navigation, turns, panelWidth, panelHeight,
+                left, top, right, bottom, false);
+    }
+
+    /** {@link #cameraHole(int, int, int, int, int, int, int, float, float, float, float)} of a
+     * cutout whose own outline is a rectangle in the panel's top edge. */
+    static String cameraHole(int width, int height, int scale, int navigation, int turns,
+            int panelWidth, int panelHeight, float left, float top, float right, float bottom,
+            boolean window) {
         if (turns > 0) {
             return cameraHole(width, height, scale, navigation, turns - 1, panelHeight, panelWidth,
-                    panelHeight - bottom, left, panelHeight - top, right);
+                    panelHeight - bottom, left, panelHeight - top, right, window);
         }
         if (width <= 0 || height <= 0 || scale <= 0 || panelWidth <= 0 || panelHeight <= panelWidth) return null;
         int area = panelHeight - navigation;
@@ -145,12 +158,18 @@ final class PhoneDisplay {
         float point = scale * ratio;
         if (area - height * ratio > 2 * point || panelWidth - width * ratio > 2 * point) return null;
         float across = right - left;
-        if (top <= 0) top = bottom - across;
-        float centrePt = (top + bottom) / 2 / point;
-        float heightPt = (bottom - top) / point;
+        if (across <= 0) return null;
+        // The camera is a circle as wide as the hole. A hole that reaches the panel's top edge
+        // otherwise ends at the camera's bottom, so the camera is the round end of it: that is what
+        // the rectangle Android reports and a notch both say. A rectangle the cutout's own outline
+        // is instead is a window in the edge, with its camera in the middle of its depth (#5583).
+        float cameraTop = top > 0 ? top : (window ? (bottom - across) / 2 : bottom - across);
+        float cameraBottom = top > 0 ? bottom : cameraTop + across;
+        float centrePt = (cameraTop + cameraBottom) / 2 / point;
+        float heightPt = (cameraBottom - cameraTop) / point;
         // Reject cutouts whose padded island (max(28 pt content min, holeHeight + 4 pt)) cannot fit
         // with a 2 pt top margin below the display edge, or whose height exceeds stock 36.67 pt (#5128).
-        if (top <= 0 || across <= 0 || across > panelWidth * 0.3f || bottom <= top
+        if (cameraTop <= 0 || cameraBottom <= cameraTop || across > panelWidth * 0.3f
                 || heightPt > 36.67f || Math.max(28f, heightPt + 4f) > 2f * (centrePt - 2f)
                 || bottom > panelHeight * 0.08f
                 || Math.abs((left + right) / 2 - panelWidth / 2f) > 2 * point) return null;

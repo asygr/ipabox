@@ -448,6 +448,27 @@ final class GpuHost {
         return "invalid";
     }
 
+    /**
+     * Whether a saved gpu-driver record matches the current stamp and settled on a small-floor
+     * attempt (either plain {@code "small"} or the Vulkan 1.3 {@code "adapt"} fallback, which
+     * also runs with {@code Attempt.small == true}).
+     */
+    static boolean isRememberedSmallFloor(List<String> saved, String currentStamp) {
+        if (saved == null || saved.size() != 3
+                || currentStamp == null || !currentStamp.equals(saved.get(1))) return false;
+        String mode = saved.get(2);
+        return "small".equals(mode) || "adapt".equals(mode);
+    }
+
+    /** Whether this device's remembered GPU driver for the current install/mode uses small-floor mode. */
+    static boolean rememberedSmallFloor(Context c) {
+        File home = Kernel.home(c);
+        File file = new File(home, DRIVER);
+        if (!file.isFile() || file.length() > 4096) return false;
+        int mode = ContainerSettings.getGpuDriverMode(c);
+        return isRememberedSmallFloor(Kernel.lines(file), stamp(c, mode));
+    }
+
     static String formatRecord(Attempt a, String stamp, boolean persistMode) {
         String mode = persistMode ? a.mode() : "";
         return a.driverId() + "\n" + stamp + "\n" + (mode.isEmpty() ? "" : mode + "\n");
@@ -531,19 +552,42 @@ final class GpuHost {
 
     /**
      * Physical RAM threshold (6.5 GiB) at or below which Auto refresh caps to 60 Hz, matching
-     * metal2vulkan-runtime's low-RAM pool sizing (covers 4 GB and 6 GB phones, whose usable RAM
-     * is typically 3.5-5.8 GiB, while 8 GB+ phones keep native high refresh rates).
+     * {@link DeviceTier#LOW_RAM_BYTES} and metal2vulkan-runtime's low-RAM pool sizing.
      */
-    static final long LOW_RAM_REFRESH_CAP_BYTES = 13L << 29;
+    static final long LOW_RAM_REFRESH_CAP_BYTES = DeviceTier.LOW_RAM_BYTES;
 
     /**
-     * Whether Auto refresh caps to 60 Hz for this boot attempt: small-floor GPUs (e.g. 2-core
-     * Mali-G57) or low-RAM devices (<= 6.5 GiB usable RAM, where 120 Hz saturates swap and can
-     * stall Android's system_server).
+     * Whether Auto refresh caps to 60 Hz for this boot attempt based on GPU floor and RAM.
      */
     static boolean capsAutoRefreshTo60(Attempt a, long totalMemoryBytes) {
-        if (a != null && a.small) return true;
-        return totalMemoryBytes > 0 && totalMemoryBytes <= LOW_RAM_REFRESH_CAP_BYTES;
+        return capsAutoRefreshTo60(a, totalMemoryBytes, 0, false);
+    }
+
+    /**
+     * Whether Auto refresh caps to 60 Hz for this boot attempt: shares {@link DeviceTier}'s
+     * mid/low-tier policy on iPhone (small-floor GPUs, <= 6.5 GiB RAM, <= 720p screens, or
+     * mid/low CPUs) so mid/low-end phones default consistently to 2× + 60 Hz, while keeping
+     * RAM + small-floor GPU checks for other guests.
+     */
+    static boolean capsAutoRefreshTo60(Attempt a, long totalMemoryBytes,
+                                       int shortSidePx, boolean midLowCpu) {
+        return capsAutoRefreshTo60(ContainerDevice.PHONE, a, totalMemoryBytes, shortSidePx, midLowCpu);
+    }
+
+    static boolean capsAutoRefreshTo60(ContainerDevice device, Attempt a, long totalMemoryBytes,
+                                       int shortSidePx, boolean midLowCpu) {
+        if (device == null || !device.isPhone()) {
+            return DeviceTier.preferLightDisplay(totalMemoryBytes, 0, a != null && a.small, false);
+        }
+        return DeviceTier.preferLightDisplay(totalMemoryBytes, shortSidePx,
+                a != null && a.small, midLowCpu);
+    }
+
+    private static int defaultDisplayShortSide(Context c) {
+        DisplayManager dm = c.getSystemService(DisplayManager.class);
+        Display d = dm != null ? dm.getDisplay(Display.DEFAULT_DISPLAY) : null;
+        Display.Mode mode = d != null ? d.getMode() : null;
+        return mode == null ? 0 : Math.min(mode.getPhysicalWidth(), mode.getPhysicalHeight());
     }
 
     private static List<String> options(Context c, File home, Attempt a, Probe probe) {
@@ -575,9 +619,14 @@ final class GpuHost {
         }
         // Sample at boot ignoring low_power so battery saver doesn't latch the guest at 60 Hz
         // for the entire session; PanelView caps at 60 Hz dynamically while saver is active.
-        // Keep 60 Hz on small-floor GPUs and <= 6 GB RAM phones so high-refresh panels do not
-        // saturate GPU bandwidth or swap.
-        boolean cap60 = capsAutoRefreshTo60(a, Setup.totalMemory(c));
+        // Keep 60 Hz on mid/low-tier phones (small-floor GPUs, <= 6.5 GiB RAM, <= 720p panels,
+        // or mid/low-tier CPUs) and on low-RAM/small-floor non-phone guests so high-refresh
+        // panels do not saturate GPU bandwidth or swap.
+        ContainerDevice device = ContainerDevice.current(c);
+        boolean cap60 = device.isPhone()
+                ? capsAutoRefreshTo60(device, a, Setup.totalMemory(c),
+                        defaultDisplayShortSide(c), DeviceTier.isMidLowCpu())
+                : capsAutoRefreshTo60(device, a, Setup.totalMemory(c), 0, false);
         float allowed = 0;
         DisplayManager dm = c.getSystemService(DisplayManager.class);
         Display d = dm != null ? dm.getDisplay(Display.DEFAULT_DISPLAY) : null;

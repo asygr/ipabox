@@ -378,6 +378,13 @@ final class Kernel {
                 if (displayReady) CarPlay.stop();
             }
         }
+        if (packages && device.isPhone()) {
+            try {
+                DaemonClient.adoptLegacyBootstrap(root);
+            } catch (IOException | java.nio.file.DirectoryIteratorException e) {
+                Log.w(TAG, "Cannot register the existing Irisin installation", e);
+            }
+        }
         boolean tweaks = packages && ContainerSettings.isTweaksEnabled(c)
                 && (DaemonClient.readLocalBootstrap(root) != null || SileoBootstrap.isInstalled(root));
         bootedInSafeMode = safe;

@@ -216,10 +216,10 @@ index 389cf226..78b1a473 100644
      }
  
 diff --git a/crates/metal2vulkan-runtime/src/driver_bugs.rs b/crates/metal2vulkan-runtime/src/driver_bugs.rs
-index b5c0898e..14b524f3 100644
+index 1fc3c545..4d75a567 100644
 --- a/crates/metal2vulkan-runtime/src/driver_bugs.rs
 +++ b/crates/metal2vulkan-runtime/src/driver_bugs.rs
-@@ -504,6 +504,7 @@ const ROWS: &[Row] = rows! {
+@@ -514,6 +514,7 @@ const ROWS: &[Row] = rows! {
          driver_info_exclude: &[
              "v1.r49p1-03bet0.4505ac1771886c7c25f13653ad4cdff7",
              "v1.r49p1-03bet0.c0f33d10a97ee2595d667d16b43838fa",
@@ -227,7 +227,7 @@ index b5c0898e..14b524f3 100644
          ],
          repro: "https://github.com/tiann/iDroid/pull/2258",
          dies: "mali_optimal_color_afbc_bug_range",
-@@ -534,6 +535,7 @@ const ROWS: &[Row] = rows! {
+@@ -544,6 +545,7 @@ const ROWS: &[Row] = rows! {
          driver_info_exclude: &[
              "v1.r49p1-03bet0.4505ac1771886c7c25f13653ad4cdff7",
              "v1.r49p1-03bet0.c0f33d10a97ee2595d667d16b43838fa",
@@ -1093,10 +1093,10 @@ index d0c5442d..adf8becf 100644
                  charged: 0,
                  sides: Sides::new(len),
 diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
-index f3a8431b..3b448a63 100644
+index 39c181ef..6982a67e 100644
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -11382,11 +11382,39 @@ impl Texture {
+@@ -11395,11 +11395,39 @@ impl Texture {
          };
          if let Some((host, named)) = inner.named_host(&copy)? {
              let place = named.place;
@@ -1137,7 +1137,7 @@ index f3a8431b..3b448a63 100644
                  }
              }
              // A tiled texture takes the whole buffer again at its next use (`crate::tiled`).
-@@ -13834,6 +13862,20 @@ pub(crate) trait TextureObject {
+@@ -13847,6 +13875,20 @@ pub(crate) trait TextureObject {
          (block.memory.class == MemoryClass::Shared).then_some(block.memory.id)
      }
  
