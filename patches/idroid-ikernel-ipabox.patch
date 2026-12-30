@@ -1,0 +1,4225 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index ab70b09f5..dbb773dcb 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -25,6 +25,11 @@ add_executable(ikernel
+   kernel/loader.cpp
+   kernel/pacga.cpp
+   kernel/commpage.cpp
++  kernel/crypto_check.cpp
++  kernel/prealloc.cpp
++  kernel/flush.cpp
++  kernel/names.cpp
++  kernel/lazy.cpp
+   kernel/counter.cpp
+   kernel/path.cpp
+   kernel/device_id.cpp
+diff --git a/kernel/bsd.cpp b/kernel/bsd.cpp
+index 859fa05a0..7a78f447f 100644
+--- a/kernel/bsd.cpp
++++ b/kernel/bsd.cpp
+@@ -65,6 +65,8 @@
+ #include "darwin.h"
+ #include "readahead.h"
+ #include "download.h"
++#include "lazy.h"
++#include "names.h"
+ #include "loader.h"
+ #include "lock.h"
+ #include "log.h"
+@@ -72,6 +74,7 @@
+ #include "memobj.h"
+ #include "open_guard.h"
+ #include "path.h"
++#include "prealloc.h"
+ #include "rlimit.h"
+ #include "sandbox.h"
+ #include "shm.h"
+@@ -1155,6 +1158,7 @@ Sys do_open_impl(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode
+   if (!strcmp(host_path, torch::kDevice))
+     return host(torch::open_device(lflags & O_ACCMODE, (lflags & O_CLOEXEC) != 0,
+                                    (lflags & O_NONBLOCK) != 0));
++  if (!creating) lazy::opened(host_path);
+   // Darwin sys/fcntl.h: O_SHLOCK and O_EXLOCK acquire a flock before
+   // truncating. A failed nonblocking open must leave existing data alone.
+   int lock = (dflags & d::O_EXLOCK_) ? LOCK_EX : (dflags & d::O_SHLOCK_) ? LOCK_SH : 0;
+@@ -1277,6 +1281,15 @@ Sys do_stat(const char* host_path, bool follow, uint64_t out, const struct stat*
+ 
+ int linux_prot(uint64_t p) { return static_cast<int>(p & 7); }
+ 
++// The bytes an iovec array asks for (0 when it cannot be read).
++static uint64_t iov_bytes(const iovec* v, int n) {
++  uint64_t sum = 0;
++  if (n <= 0 || n > 1024 || !vm::range_in_guest(reinterpret_cast<uint64_t>(v), sizeof(iovec) * static_cast<size_t>(n)))
++    return 0;
++  for (int i = 0; i < n; ++i) sum += v[i].iov_len;
++  return sum;
++}
++
+ // A Linux file mapping pins the description that owns flock, even after the
+ // last close. XNU releases the open lock at last close (abi/openlock). Ask
+ // the kernel about the actual description, including dup and fork aliases.
+@@ -1420,6 +1433,7 @@ Sys do_mmap(const uint64_t* a) {
+   // PROT_NONE|MAP_NORESERVE VMA, which slows down fork().
+   if ((flags & d::MAP_NORESERVE_) || (anon && !shared && len >= (256ull << 20))) lflags |= MAP_NORESERVE;
+   memobj::on_unmap(addr, len);
++  lazy::forget(addr, len);
+   // Code dyld maps from a file (an app's own frameworks and dylibs: everything not in the shared
+   // cache or the executable, which the loader rewrites) gets the loader's rewrite too: its inline
+   // TSD accesses (`mrs xN, tpidrro_el0`) read the guest thread pointer from x18, as the host's
+@@ -1431,6 +1445,7 @@ Sys do_mmap(const uint64_t* a) {
+     return p > 0 ? static_cast<uint64_t>(p) : 4096ull;
+   }();
+   const bool code = !anon && !(flags & d::MAP_SHARED_) && (prot & PROT_EXEC);
++  if (code) lazy::before_read(fd, off, len);  // the rewrite reads all of it
+   const bool need_meta =
+       !anon && !shared && off >= 0 && (code || host_page < vm::kPage || readahead::launch_file_prefetch_enabled());
+   MapFileMeta meta{};
+@@ -1453,15 +1468,17 @@ Sys do_mmap(const uint64_t* a) {
+       if (prot == (PROT_READ | PROT_EXEC)) isa_compat::note_image(addr, bytes);
+     }
+     mprotect(r, len, prot);
+-  } else if (!anon && !shared && meta.is_reg && meta.size > off && (prot & PROT_READ) &&
+-             !(prot & PROT_WRITE)) {
+-    const uint64_t in_file = static_cast<uint64_t>(meta.size - off);
+-    const uint64_t take = readahead::claim_launch_file_prefetch(std::min<uint64_t>(in_file, len));
+-    if (take > 0) {
+-      const uint64_t aligned = std::min((take + host_page - 1) & ~(host_page - 1), len);
+-      readahead::advise_willneed_chunked(addr, aligned, aligned, [](uint64_t p, uint64_t n) {
+-        (void)madvise(reinterpret_cast<void*>(p), n, MADV_WILLNEED);
+-      });
++  } else if (!anon) {
++    lazy::map_file(addr, len, static_cast<uint64_t>(off), prot, flags & d::MAP_SHARED_, fd);
++    if (!shared && meta.is_reg && meta.size > off && (prot & PROT_READ) && !(prot & PROT_WRITE)) {
++      const uint64_t in_file = static_cast<uint64_t>(meta.size - off);
++      const uint64_t take = readahead::claim_launch_file_prefetch(std::min<uint64_t>(in_file, len));
++      if (take > 0) {
++        const uint64_t aligned = std::min((take + host_page - 1) & ~(host_page - 1), len);
++        readahead::advise_willneed_chunked(addr, aligned, aligned, [](uint64_t p, uint64_t n) {
++          (void)madvise(reinterpret_cast<void*>(p), n, MADV_WILLNEED);
++        });
++      }
+     }
+   }
+   // XNU arm64 uses 16 KiB pages, so the partial final 16 KiB page of a regular file is zero-filled
+@@ -2445,6 +2462,7 @@ Sys do_getdirentries64(const uint64_t* a) {
+   } else {
+     const off_t saved_off = lseek(fd, 0, SEEK_CUR);
+     int e = 0;
++    names::listing_fd(fd);
+     n = bsd_fd::getdirentries64(fd, stage, cap, a[3] ? &base : nullptr, &e);
+     if (n < 0) return Sys::fail(e);
+     if (!write_reply(n, base)) {
+@@ -3187,6 +3205,7 @@ void reset_sync_after_fork(bool exec) {
+   memobj::reset_lock_after_fork();
+   vm::reset_reclaim_lock_after_fork();
+   reset_volume_uuid_cache_after_fork();
++  lazy::after_fork();
+   for (auto& s : g_ulock_stripes) {
+     new (&s.lock) Lock();
+     s.total.store(0, std::memory_order_relaxed);
+@@ -4043,6 +4062,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
+     case B_read: case B_read_nocancel: {
+       if (a[2] && !vm::range_in_guest(a[1], a[2])) return Sys::fail(d::EFAULT_);
+       const int fd = static_cast<int>(a[0]);
++      lazy::before_read(fd, -1, a[2]);
+       threads::BlockingGuard bg(threads::fd_may_block(fd));
+       if (const uint64_t watcher = fsevents::watcher(fd)) return read_watcher(watcher, fd, a[1], a[2], copy_out);
+       const iovec iov{gp<void>(a[1]), a[2]};
+@@ -4119,6 +4139,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
+       const iovec iov{gp<void>(a[1]), a[2]};
+       const off_t offset = static_cast<off_t>(a[3]);
+       prepare_file_read(static_cast<int>(a[0]), &iov, 1, &offset);
++      lazy::before_read(static_cast<int>(a[0]), static_cast<int64_t>(a[3]), a[2]);
+       ssize_t r = pread(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]));
+       if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2]))
+         r = pread(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]));
+@@ -4134,6 +4155,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
+       if (int e = copy_guest_iovecs(a[1], cnt, iovs, 1024)) return Sys::fail(e);
+       const off_t offset = static_cast<off_t>(a[3]);
+       prepare_file_read(static_cast<int>(a[0]), iovs, cnt, &offset);
++      uint64_t total_bytes = 0;
++      for (int i = 0; i < cnt; ++i) total_bytes += iovs[i].iov_len;
++      lazy::before_read(static_cast<int>(a[0]), static_cast<int64_t>(a[3]), total_bytes);
+       ssize_t r = preadv(static_cast<int>(a[0]), iovs, cnt, static_cast<off_t>(a[3]));
+       if (r < 0 && errno == EFAULT) {
+         bool hit = false;
+@@ -4164,6 +4188,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
+       if (const uint64_t watcher = fsevents::watcher(fd)) return readv_watcher(watcher, fd, iovs, cnt);
+       if (!prepare_datagram(fd, iovs, cnt, 0)) return Sys::fail(d::EAGAIN_);
+       prepare_file_read(fd, iovs, cnt, nullptr);
++      uint64_t total_bytes = 0;
++      for (int i = 0; i < cnt; ++i) total_bytes += iovs[i].iov_len;
++      lazy::before_read(fd, -1, total_bytes);
+       auto do_readv = [&] {
+         return pthread_cancel::use_cancel_syscall()
+                    ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
+@@ -4806,6 +4833,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
+       if (prot & PROT_WRITE) vm::note_ro_cache_write(addr, len);
+       memobj::on_protect(addr, len, prot);
+       Sys r = host(mprotect(reinterpret_cast<void*>(addr), len, prot));
++      lazy::after_protect(addr, len, prot);
+       memobj::bump_maps_gen();
+       return r;
+     }
+@@ -5780,6 +5808,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
+           *stale_out = path_stale();
+           return -1;
+         }
++        lazy::opened(host);
+         bool created = false;
+         VolumeAccess opening(host);
+         if (!opening) {
+diff --git a/kernel/bsd_fs.cpp b/kernel/bsd_fs.cpp
+index a4c629aa2..00c414e5a 100644
+--- a/kernel/bsd_fs.cpp
++++ b/kernel/bsd_fs.cpp
+@@ -38,6 +38,8 @@
+ #include "fsevents.h"
+ #include "kevent.h"
+ #include "loader.h"
++#include "lazy.h"
++#include "names.h"
+ #include "log.h"
+ #include "memobj.h"
+ #include "path.h"
+@@ -546,6 +548,7 @@ int clone_entry(char* src, char* dst, bool own, bool copy_acl, CloneScratch& scr
+         }
+       }
+     }
++    names::listing(src);
+     DIR* dir = opendir(src);
+     if (!dir) { int e = d::err(errno); rmdir(dst); return e; }
+     const size_t slen = strlen(src), dlen = strlen(dst);
+@@ -575,6 +578,7 @@ int clone_entry(char* src, char* dst, bool own, bool copy_acl, CloneScratch& scr
+       if (errno != EPERM) return d::err(errno);
+     }
+   } else if (S_ISREG(st.st_mode)) {
++    lazy::complete(src);
+     int in = open(src, O_RDONLY | O_CLOEXEC);
+     if (in < 0) return d::err(errno);
+     if (!depth && download::importing(g_exe_path, src)) {
+@@ -1357,6 +1361,7 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
+         case 0x1: o.put32(static_cast<uint32_t>(st.st_nlink)); break;
+         case 0x2: {
+           uint32_t n = 0;
++          names::listing(host_path);
+           if (DIR* dd = opendir(host_path)) {
+             while (dirent* e = readdir(dd))
+               if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) ++n;
+@@ -3986,6 +3991,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
+       }
+       const bool sealed = dir_host[0] != 0;
+       if (!sealed && (e = path::resolve(dir_guest, true, dir_host))) { *out = Sys::fail(e); return true; }
++      names::listing_fd(dfd);
+       char ch[path::kMax], cg[path::kMax];
+       BulkDirectory bulk{al, sealed ? dir_host : nullptr};
+       const size_t hlen = strlen(dir_host);
+diff --git a/kernel/bsd_net.cpp b/kernel/bsd_net.cpp
+index c968349f1..a7bbf3d86 100644
+--- a/kernel/bsd_net.cpp
++++ b/kernel/bsd_net.cpp
+@@ -3863,6 +3863,32 @@ Sys connect_socket(int fd, Address& dst) {
+     kevent::socket_ready(fd);
+     return Sys::fail(e);
+   }
++  // WebKit retries QUIC path migration indefinitely without NECP flow
++  // registrations. Keep the UDP/443 -> ENETUNREACH fallback scoped to WebKit
++  // Networking on both AF_INET and AF_INET6 across connect and connectx,
++  // preserving ordinary UDP connectivity and socket-family errors elsewhere.
++  const bool webkit = std::string_view(g_exe_path).ends_with("/com.apple.WebKit.Networking");
++  const bool https = (dst.storage.ss_family == AF_INET &&
++                      reinterpret_cast<sockaddr_in*>(dst.ptr())->sin_port == htons(443)) ||
++                     (dst.storage.ss_family == AF_INET6 &&
++                      reinterpret_cast<sockaddr_in6*>(dst.ptr())->sin6_port == htons(443));
++  if (webkit && https && !lo_routed(dst)) {
++    int type = 0, domain = 0;
++    socklen_t length = sizeof type, dlen = sizeof domain;
++    if (!getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) && type == SOCK_DGRAM &&
++        !getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &dlen)) {
++      bool family_ok = domain == dst.storage.ss_family;
++      if (!family_ok && domain == AF_INET6 && dst.storage.ss_family == AF_INET) {
++        int v6only = 1;
++        socklen_t vlen = sizeof v6only;
++        family_ok = !getsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, &vlen) && v6only == 0;
++      }
++      if (family_ok) {
++        kevent::socket_ready(fd);
++        return Sys::fail(d::err(ENETUNREACH));
++      }
++    }
++  }
+   if (!lo_routed(dst) && global_ipv6_unreachable(fd, dst.ptr())) {
+     kevent::socket_ready(fd);
+     return Sys::fail(d::err(ENETUNREACH));
+@@ -6357,16 +6383,6 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
+       Address dst, src;
+       int e = dst.read(ep.dst, ep.dst_len);
+       if (!e && dst.storage.ss_family == AF_INET && is_multipath_fd(fd)) map_ipv4(dst);
+-      // WebKit retries QUIC path migration indefinitely without NECP flow
+-      // registrations. Let its TCP candidate win before it starts migrating.
+-      if (!e && dst.storage.ss_family == AF_INET &&
+-          reinterpret_cast<sockaddr_in*>(dst.ptr())->sin_port == htons(443) &&
+-          std::string_view(g_exe_path).ends_with("/com.apple.WebKit.Networking")) {
+-        int type;
+-        socklen_t length = sizeof type;
+-        if (!getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) && type == SOCK_DGRAM)
+-          e = d::err(ENETUNREACH);
+-      }
+       if (!e && ep.src) {
+         e = src.read(ep.src, ep.src_len, true);
+         if (!e && src.storage.ss_family == AF_INET && is_multipath_fd(fd)) map_ipv4(src);
+diff --git a/kernel/bsd_sysctl.cpp b/kernel/bsd_sysctl.cpp
+index cb2069015..41900e760 100644
+--- a/kernel/bsd_sysctl.cpp
++++ b/kernel/bsd_sysctl.cpp
+@@ -311,6 +311,7 @@ const Entry kEntries[] = {
+     {"kern.idroid.packages", {0}, [] { return i32(proc::g_packages_enabled); }},
+     {"kern.idroid.tweaks", {0}, [] { return i32(proc::g_tweaks_enabled && !proc::safe_mode_active()); }},
+     {"kern.idroid.bluetooth", {0}, [] { return i32(bluetooth::socket_path != nullptr); }},
++    {"kern.idroid.panel_visible", {0}, [] { return i32(hostlink::panel_visible() ? 1 : 0); }},
+     {"security.mac.sandbox.sentinel", {0}, [] { return str(".sb-00000000"); }},
+ };
+ constexpr int kCount = sizeof kEntries / sizeof kEntries[0];
+@@ -431,6 +432,7 @@ constexpr int kIfCountOid[] = {4, 18, 0, 1, 1};  // Darwin net/if_mib.h
+ constexpr int kLocationDemandOid = 0x1ff7;  // net.idroid.location.demand (bypassing g_dyn)
+ constexpr int kCellularOid = 0x1ff8;      // net.idroid.cellular (bypassing g_dyn)
+ constexpr int kLocationWaitOid = 0x1ff9;  // net.idroid.location.wait (futex wait, bypassing g_dyn)
++constexpr int kPanelVisibleWaitOid = 0x1ff6;  // kern.idroid.panel_visible.wait (futex wait, bypassing g_dyn)
+ constexpr int kLocationOid = 0x1ffd;      // net.idroid.location (bypassing g_dyn)
+ constexpr int kResolve4Oid = 0x1fff;  // net.idroid.resolve4 (bypassing g_dyn)
+ constexpr int kProcCpuType = 0x1ffe;  // sysctl.proc_cputype, optionally followed by a guest PID
+@@ -550,6 +552,53 @@ Sys cellular_value(const uint64_t* a) {
+ 
+ constexpr char kLocationName[] = "net.idroid.location";
+ constexpr char kLocationWaitName[] = "net.idroid.location.wait";
++constexpr char kPanelVisibleWaitName[] = "kern.idroid.panel_visible.wait";
++
++// kern.idroid.panel_visible.wait: blocks until panel attachment visibility changes past
++// seen_gen (or timeout_ms elapses) and returns {u32 generation, u32 visible}.
++Sys panel_visible_wait(const uint64_t* a, ThreadHost* th) {
++  struct __attribute__((packed)) Value {
++    uint32_t generation;
++    uint32_t visible;
++  } v{};
++  static_assert(sizeof v == 8);
++  uint32_t seen_gen = 0;
++  int32_t timeout_ms = -1;
++  if (a[4]) {
++    if (a[5] == 4) {
++      if (!copy_in(&seen_gen, a[4], 4)) return Sys::fail(d::EFAULT_);
++    } else if (a[5] == 8) {
++      uint32_t req[2] = {};
++      if (!copy_in(req, a[4], 8)) return Sys::fail(d::EFAULT_);
++      seen_gen = req[0];
++      timeout_ms = static_cast<int32_t>(req[1]);
++      if (timeout_ms < -1) return Sys::fail(d::EINVAL_);
++    } else {
++      return Sys::fail(d::EINVAL_);
++    }
++  }
++  bool vis = true;
++  uint32_t gen = 0;
++  if (!hostlink::wait_panel_visible(seen_gen, timeout_ms, &vis, &gen, th))
++    return Sys::fail(d::EAGAIN_);
++  v.generation = gen;
++  v.visible = vis ? 1u : 0u;
++  if (!a[3]) return a[2] ? Sys::fail(d::EFAULT_) : Sys::ok();
++  if (!a[2]) {
++    uint64_t sz = sizeof v;
++    return copy_out(a[3], &sz, sizeof sz) ? Sys::ok() : Sys::fail(d::EFAULT_);
++  }
++  uint64_t oldlen = 0;
++  if (!copy_in(&oldlen, a[3], sizeof oldlen)) return Sys::fail(d::EFAULT_);
++  if (oldlen < sizeof v) {
++    uint64_t sz = sizeof v;
++    if (!copy_out(a[3], &sz, sizeof sz)) return Sys::fail(d::EFAULT_);
++    return Sys::fail(d::ENOMEM_);
++  }
++  if (!copy_out(a[2], &v, sizeof v)) return Sys::fail(d::EFAULT_);
++  uint64_t sz = sizeof v;
++  return copy_out(a[3], &sz, sizeof sz) ? Sys::ok() : Sys::fail(d::EFAULT_);
++}
+ constexpr char kLocationDemandName[] = "net.idroid.location.demand";
+ 
+ pthread_mutex_t g_location_reader_mu = PTHREAD_MUTEX_INITIALIZER;
+@@ -949,6 +998,10 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
+       int oid = kLocationWaitOid;
+       return reply_oid(&oid, sizeof oid);
+     }
++    if (nl == sizeof(kPanelVisibleWaitName) - 1 && !memcmp(nm, kPanelVisibleWaitName, nl)) {
++      int oid = kPanelVisibleWaitOid;
++      return reply_oid(&oid, sizeof oid);
++    }
+     if (nl == sizeof(kLocationDemandName) - 1 && !memcmp(nm, kLocationDemandName, nl)) {
+       int oid = kLocationDemandOid;
+       return reply_oid(&oid, sizeof oid);
+@@ -993,6 +1046,7 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
+   if (n == 1 && name[0] == kCellularOid) return cellular_value(a);
+   if (n == 1 && name[0] == kLocationOid) return location_value(a, false, c.th);
+   if (n == 1 && name[0] == kLocationWaitOid) return location_value(a, true, c.th);
++  if (n == 1 && name[0] == kPanelVisibleWaitOid) return panel_visible_wait(a, c.th);
+   if (n == 1 && name[0] == kLocationDemandOid) return location_demand(a);
+   if (n == 1 && name[0] >= kDynBase && name[0] < kDynBase + g_ndyn) {
+     Dyn& dv = g_dyn[name[0] - kDynBase];
+@@ -1051,6 +1105,8 @@ Sys sysctlbyname(Ctx& c, const uint64_t* a) {
+     return location_value(a, false, c.th);
+   if (a[1] == sizeof(kLocationWaitName) - 1 && !memcmp(nm, kLocationWaitName, a[1]))
+     return location_value(a, true, c.th);
++  if (a[1] == sizeof(kPanelVisibleWaitName) - 1 && !memcmp(nm, kPanelVisibleWaitName, a[1]))
++    return panel_visible_wait(a, c.th);
+   if (a[1] == sizeof(kLocationDemandName) - 1 && !memcmp(nm, kLocationDemandName, a[1]))
+     return location_demand(a);
+   if (grades_cputype() && a[1] == sizeof(kGradeCpuTypeName) - 1 && !memcmp(nm, kGradeCpuTypeName, a[1]))
+diff --git a/kernel/codesign.cpp b/kernel/codesign.cpp
+index 986690c8a..61b23c165 100644
+--- a/kernel/codesign.cpp
++++ b/kernel/codesign.cpp
+@@ -8,17 +8,22 @@
+ #include <sys/stat.h>
+ #include <unistd.h>
+ 
++#include <algorithm>
+ #include <cerrno>
+ #include <cstddef>
++#include <cstdint>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+ #include <new>
++#include <string>
++#include <vector>
+ 
+ #include "codesign_der.h"
+ #include "codesign_parse.h"
+ #include "darwin.h"
+ #include "identity.h"
++#include "lazy.h"
+ #include "lock.h"
+ #include "log.h"
+ #include "path.h"
+@@ -235,6 +240,534 @@ SigFd acquire_sig_fd(const char* guest_path, const proc::ExecImage* img, const F
+   return {-1, false, open_err ? open_err : EIO};
+ }
+ 
++bool is_user_app_bundle_exe(const char* guest_path) {
++  if (!guest_path) return false;
++  const bool under_apps =
++      strncmp(guest_path, "/private/var/containers/Bundle/Application/", 43) == 0 ||
++      strncmp(guest_path, "/var/containers/Bundle/Application/", 35) == 0;
++  if (!under_apps) return false;
++  const char* slash = strrchr(guest_path, '/');
++  if (!slash || slash == guest_path) return false;
++  const char* prev = slash - 1;
++  while (prev > guest_path && *prev != '/') --prev;
++  const char* dir = (*prev == '/') ? (prev + 1) : prev;
++  const size_t dir_len = static_cast<size_t>(slash - dir);
++  return (dir_len > 4 && memcmp(slash - 4, ".app", 4) == 0) ||
++         (dir_len > 6 && memcmp(slash - 6, ".appex", 6) == 0);
++}
++
++uint64_t read_be_n(const uint8_t* p, uint8_t n) {
++  uint64_t v = 0;
++  for (uint8_t i = 0; i < n; ++i) v = (v << 8) | p[i];
++  return v;
++}
++
++bool bplist_read_len(const uint8_t* data, size_t limit, size_t pos, uint8_t low, uint64_t* out_len,
++                     size_t* out_data_pos) {
++  if (low != 0x0Fu) {
++    *out_len = low;
++    *out_data_pos = pos + 1;
++    return *out_data_pos <= limit;
++  }
++  if (pos + 2 > limit) return false;
++  uint8_t mark = data[pos + 1];
++  if ((mark & 0xF0u) != 0x10u) return false;
++  uint8_t exp = mark & 0x0Fu;
++  if (exp > 3) return false;
++  uint8_t nbytes = static_cast<uint8_t>(1u << exp);
++  if (pos + 2 + nbytes > limit) return false;
++  *out_len = read_be_n(data + pos + 2, nbytes);
++  *out_data_pos = pos + 2 + nbytes;
++  return true;
++}
++
++bool bplist_read_string(const uint8_t* data, size_t off_table, uint64_t num_objs, uint8_t off_size,
++                        uint64_t idx, std::string* out) {
++  if (idx >= num_objs) return false;
++  uint64_t obj_off = read_be_n(data + off_table + idx * off_size, off_size);
++  if (obj_off < 8 || obj_off >= off_table) return false;
++  uint8_t marker = data[obj_off];
++  uint8_t kind = marker >> 4;
++  uint8_t low = marker & 0x0Fu;
++  uint64_t count = 0;
++  size_t dpos = 0;
++  if (!bplist_read_len(data, off_table, static_cast<size_t>(obj_off), low, &count, &dpos)) {
++    return false;
++  }
++  if (count > 65536) return false;
++  if (kind == 0x5u || kind == 0x7u) {
++    if (count > off_table - dpos) return false;
++    out->assign(reinterpret_cast<const char*>(data + dpos), static_cast<size_t>(count));
++    return true;
++  }
++  if (kind == 0x6u) {  // UTF-16BE
++    if (count > (off_table - dpos) / 2) return false;
++    out->clear();
++    for (uint64_t i = 0; i < count; ++i) {
++      uint32_t cp = (static_cast<uint32_t>(data[dpos + i * 2]) << 8) | data[dpos + i * 2 + 1];
++      if (cp >= 0xD800u && cp <= 0xDBFFu && i + 1 < count) {
++        uint32_t lo =
++            (static_cast<uint32_t>(data[dpos + (i + 1) * 2]) << 8) | data[dpos + (i + 1) * 2 + 1];
++        if (lo >= 0xDC00u && lo <= 0xDFFFu) {
++          cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
++          ++i;
++        }
++      }
++      if (cp < 0x80u) {
++        out->push_back(static_cast<char>(cp));
++      } else if (cp < 0x800u) {
++        out->push_back(static_cast<char>(0xC0u | (cp >> 6)));
++        out->push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
++      } else if (cp < 0x10000u) {
++        out->push_back(static_cast<char>(0xE0u | (cp >> 12)));
++        out->push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
++        out->push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
++      } else {
++        out->push_back(static_cast<char>(0xF0u | (cp >> 18)));
++        out->push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
++        out->push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
++        out->push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
++      }
++    }
++    return true;
++  }
++  return false;
++}
++
++bool valid_bplist_int_size(uint8_t n) { return n == 1 || n == 2 || n == 4 || n == 8; }
++
++bool read_bplist_bundle_id(const uint8_t* data, size_t len, std::string* out) {
++  if (len < 40 || memcmp(data, "bplist00", 8) != 0) return false;
++  const uint8_t* tr = data + len - 32;
++  uint8_t off_size = tr[6];
++  uint8_t ref_size = tr[7];
++  if (!valid_bplist_int_size(off_size) || !valid_bplist_int_size(ref_size)) return false;
++  uint64_t num_objs = read_be_n(tr + 8, 8);
++  uint64_t top_obj = read_be_n(tr + 16, 8);
++  uint64_t off_table = read_be_n(tr + 24, 8);
++  if (num_objs == 0 || num_objs > 1000000 || top_obj >= num_objs) return false;
++  if (off_table < 8 || off_table >= len - 32) return false;
++  if (num_objs > (len - 32 - off_table) / off_size) return false;
++
++  uint64_t top_off = read_be_n(data + off_table + top_obj * off_size, off_size);
++  if (top_off < 8 || top_off >= off_table) return false;
++  if ((data[top_off] >> 4) != 0xDu) return false;
++  uint64_t count = 0;
++  size_t dpos = 0;
++  if (!bplist_read_len(data, off_table, static_cast<size_t>(top_off), data[top_off] & 0x0Fu, &count,
++                       &dpos)) {
++    return false;
++  }
++  if (count > (off_table - dpos) / (2u * ref_size)) return false;
++
++  std::string key;
++  for (uint64_t i = 0; i < count; ++i) {
++    uint64_t kref = read_be_n(data + dpos + i * ref_size, ref_size);
++    if (!bplist_read_string(data, static_cast<size_t>(off_table), num_objs, off_size, kref, &key)) {
++      continue;
++    }
++    if (key == "CFBundleIdentifier") {
++      uint64_t vref = read_be_n(data + dpos + (count + i) * ref_size, ref_size);
++      return bplist_read_string(data, static_cast<size_t>(off_table), num_objs, off_size, vref,
++                                out) &&
++             !out->empty();
++    }
++  }
++  return false;
++}
++
++std::string xml_unescape(const char* s, size_t n) {
++  std::string out;
++  out.reserve(n);
++  for (size_t i = 0; i < n; ++i) {
++    if (s[i] == '&') {
++      if (i + 5 <= n && memcmp(s + i, "&amp;", 5) == 0) { out.push_back('&'); i += 4; continue; }
++      if (i + 4 <= n && memcmp(s + i, "&lt;", 4) == 0) { out.push_back('<'); i += 3; continue; }
++      if (i + 4 <= n && memcmp(s + i, "&gt;", 4) == 0) { out.push_back('>'); i += 3; continue; }
++      if (i + 6 <= n && memcmp(s + i, "&quot;", 6) == 0) { out.push_back('"'); i += 5; continue; }
++      if (i + 6 <= n && memcmp(s + i, "&apos;", 6) == 0) { out.push_back('\''); i += 5; continue; }
++    }
++    out.push_back(s[i]);
++  }
++  return out;
++}
++
++std::string xml_escape(const std::string& s) {
++  std::string out;
++  out.reserve(s.size());
++  for (char ch : s) {
++    if (ch == '&') out += "&amp;";
++    else if (ch == '<') out += "&lt;";
++    else if (ch == '>') out += "&gt;";
++    else out.push_back(ch);
++  }
++  return out;
++}
++
++void skip_xml_ws_and_comments(const char*& p, const char* end) {
++  for (;;) {
++    while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) ++p;
++    if (p + 4 <= end && memcmp(p, "<!--", 4) == 0) {
++      const char* close = static_cast<const char*>(memmem(p + 4, static_cast<size_t>(end - (p + 4)), "-->", 3));
++      p = close ? close + 3 : end;
++      continue;
++    }
++    break;
++  }
++}
++
++bool read_xml_bundle_id(const char* data, size_t len, std::string* out) {
++  const char kKey[] = "<key>CFBundleIdentifier</key>";
++  const char* p = static_cast<const char*>(memmem(data, len, kKey, sizeof(kKey) - 1));
++  if (!p) return false;
++  const char* end = data + len;
++  p += sizeof(kKey) - 1;
++  skip_xml_ws_and_comments(p, end);
++  if (static_cast<size_t>(end - p) < 8 || memcmp(p, "<string>", 8) != 0) return false;
++  p += 8;
++  const char* close = static_cast<const char*>(memmem(p, static_cast<size_t>(end - p), "</string>", 9));
++  if (!close) return false;
++  *out = xml_unescape(p, static_cast<size_t>(close - p));
++  return !out->empty();
++}
++
++bool read_info_plist_bundle_id(const char* plist_hp, std::string* out) {
++  int fd = open(plist_hp, O_RDONLY | O_CLOEXEC);
++  if (fd < 0) return false;
++  struct stat st;
++  bool ok = false;
++  if (fstat(fd, &st) == 0 && st.st_size > 0 && st.st_size <= 4 * 1024 * 1024) {
++    std::vector<uint8_t> buf(static_cast<size_t>(st.st_size));
++    size_t total = 0;
++    while (total < buf.size()) {
++      ssize_t r = read(fd, buf.data() + total, buf.size() - total);
++      if (r <= 0) break;
++      total += static_cast<size_t>(r);
++    }
++    if (total == buf.size()) {
++      ok = read_bplist_bundle_id(buf.data(), buf.size(), out) ||
++           read_xml_bundle_id(reinterpret_cast<const char*>(buf.data()), buf.size(), out);
++    }
++  }
++  close(fd);
++  return ok;
++}
++
++bool resolve_bundle_id(const char* guest_path, const char* host_path, const codesign_parse::ParsedSig* s, std::string* out) {
++  char hp_buf[path::kMax];
++  if (host_path && host_path[0]) {
++    const char* slash = strrchr(host_path, '/');
++    if (slash) {
++      size_t dir_len = static_cast<size_t>(slash - host_path);
++      if (dir_len + 12 < sizeof hp_buf) {
++        memcpy(hp_buf, host_path, dir_len);
++        memcpy(hp_buf + dir_len, "/Info.plist", 12);
++        if (read_info_plist_bundle_id(hp_buf, out)) return true;
++      }
++    }
++  } else {
++    const char* gslash = strrchr(guest_path, '/');
++    if (gslash) {
++      size_t dir_len = static_cast<size_t>(gslash - guest_path);
++      if (dir_len + 12 < 512) {
++        char ginfo[512];
++        memcpy(ginfo, guest_path, dir_len);
++        memcpy(ginfo + dir_len, "/Info.plist", 12);
++        if (path::resolve(ginfo, true, hp_buf) == 0 && read_info_plist_bundle_id(hp_buf, out)) {
++          return true;
++        }
++      }
++    }
++  }
++  if (s->ident[0] && strchr(s->ident, '.') != nullptr) {
++    *out = s->ident;
++    return true;
++  }
++  return false;
++}
++
++struct EntEntry {
++  enum Kind { kBool, kString, kStringArray };
++  std::string key;
++  Kind kind = kBool;
++  bool bval = false;
++  std::string sval;
++  std::vector<std::string> aval;
++};
++
++void upsert_ent(std::vector<EntEntry>* list, const EntEntry& e) {
++  for (auto& cur : *list) {
++    if (cur.key == e.key) {
++      cur = e;
++      return;
++    }
++  }
++  list->push_back(e);
++}
++
++const EntEntry* find_ent(const std::vector<EntEntry>& list, const char* key) {
++  for (const auto& cur : list) {
++    if (cur.key == key) return &cur;
++  }
++  return nullptr;
++}
++
++bool skip_unknown_xml_element(const char*& p, const char* end) {
++  if (p >= end || *p != '<') return false;
++  const char* gt = static_cast<const char*>(memchr(p, '>', static_cast<size_t>(end - p)));
++  if (!gt) {
++    p = end;
++    return false;
++  }
++  if (gt > p && gt[-1] == '/') {
++    p = gt + 1;
++    return true;
++  }
++  const char* name_start = p + 1;
++  const char* name_end = name_start;
++  while (name_end < gt && *name_end != ' ' && *name_end != '\t' && *name_end != '\r' && *name_end != '\n') {
++    ++name_end;
++  }
++  std::string close_tag = "</" + std::string(name_start, static_cast<size_t>(name_end - name_start)) + ">";
++  std::string open_pfx = "<" + std::string(name_start, static_cast<size_t>(name_end - name_start));
++  int depth = 1;
++  p = gt + 1;
++  while (p < end && depth > 0) {
++    const char* lt = static_cast<const char*>(memchr(p, '<', static_cast<size_t>(end - p)));
++    if (!lt) { p = end; return false; }
++    if (static_cast<size_t>(end - lt) >= close_tag.size() &&
++        memcmp(lt, close_tag.data(), close_tag.size()) == 0) {
++      --depth;
++      p = lt + close_tag.size();
++    } else if (static_cast<size_t>(end - lt) >= open_pfx.size() &&
++               memcmp(lt, open_pfx.data(), open_pfx.size()) == 0 &&
++               (lt[open_pfx.size()] == '>' || lt[open_pfx.size()] == ' ')) {
++      const char* ngt = static_cast<const char*>(memchr(lt, '>', static_cast<size_t>(end - lt)));
++      if (!ngt) { p = end; return false; }
++      if (ngt[-1] != '/') ++depth;
++      p = ngt + 1;
++    } else {
++      p = lt + 1;
++    }
++  }
++  return true;
++}
++
++void parse_xml_entitlements(const char* xml, size_t len, std::vector<EntEntry>* out) {
++  out->clear();
++  if (!xml || len == 0) return;
++  const char* end = xml + len;
++  const char* p = static_cast<const char*>(memmem(xml, len, "<dict>", 6));
++  if (!p) {
++    const char* d = static_cast<const char*>(memmem(xml, len, "<dict", 5));
++    if (!d) return;
++    const char* gt = static_cast<const char*>(memchr(d, '>', static_cast<size_t>(end - d)));
++    if (!gt || gt[-1] == '/') return;
++    p = gt + 1;
++  } else {
++    p += 6;
++  }
++  while (p < end) {
++    skip_xml_ws_and_comments(p, end);
++    if (p + 7 <= end && memcmp(p, "</dict>", 7) == 0) break;
++    if (p + 5 > end || memcmp(p, "<key>", 5) != 0) break;
++    p += 5;
++    const char* kclose = static_cast<const char*>(memmem(p, static_cast<size_t>(end - p), "</key>", 6));
++    if (!kclose) break;
++    std::string key = xml_unescape(p, static_cast<size_t>(kclose - p));
++    p = kclose + 6;
++    skip_xml_ws_and_comments(p, end);
++    if (p >= end) break;
++    if (p + 7 <= end && memcmp(p, "<true/>", 7) == 0) {
++      out->push_back({key, EntEntry::kBool, true, {}, {}});
++      p += 7;
++    } else if (p + 8 <= end && memcmp(p, "<false/>", 8) == 0) {
++      out->push_back({key, EntEntry::kBool, false, {}, {}});
++      p += 8;
++    } else if (p + 8 <= end && memcmp(p, "<string>", 8) == 0) {
++      p += 8;
++      const char* sclose = static_cast<const char*>(memmem(p, static_cast<size_t>(end - p), "</string>", 9));
++      if (!sclose) break;
++      out->push_back({key, EntEntry::kString, false, xml_unescape(p, static_cast<size_t>(sclose - p)), {}});
++      p = sclose + 9;
++    } else if (p + 8 <= end && memcmp(p, "<array>", 7) == 0) {
++      p += 7;
++      EntEntry e;
++      e.key = key;
++      e.kind = EntEntry::kStringArray;
++      bool only_strings = true;
++      while (p < end) {
++        skip_xml_ws_and_comments(p, end);
++        if (p + 8 <= end && memcmp(p, "</array>", 8) == 0) {
++          p += 8;
++          break;
++        }
++        if (p + 8 <= end && memcmp(p, "<string>", 8) == 0) {
++          p += 8;
++          const char* sclose = static_cast<const char*>(memmem(p, static_cast<size_t>(end - p), "</string>", 9));
++          if (!sclose) { only_strings = false; p = end; break; }
++          e.aval.push_back(xml_unescape(p, static_cast<size_t>(sclose - p)));
++          p = sclose + 9;
++        } else {
++          only_strings = false;
++          if (!skip_unknown_xml_element(p, end)) break;
++        }
++      }
++      if (only_strings) out->push_back(std::move(e));
++    } else if (p + 8 <= end && memcmp(p, "<array/>", 8) == 0) {
++      out->push_back({key, EntEntry::kStringArray, false, {}, {}});
++      p += 8;
++    } else {
++      if (!skip_unknown_xml_element(p, end)) break;
++    }
++  }
++}
++
++void der_append_tlv(std::vector<uint8_t>* dst, uint8_t tag, const uint8_t* data, size_t n) {
++  dst->push_back(tag);
++  if (n < 0x80u) {
++    dst->push_back(static_cast<uint8_t>(n));
++  } else {
++    unsigned nb = n > 0xFFFFFFu ? 4u : n > 0xFFFFu ? 3u : n > 0xFFu ? 2u : 1u;
++    dst->push_back(static_cast<uint8_t>(0x80u | nb));
++    for (unsigned i = nb; i > 0; --i) dst->push_back(static_cast<uint8_t>(n >> ((i - 1u) * 8u)));
++  }
++  dst->insert(dst->end(), data, data + n);
++}
++
++void der_append_utf8(std::vector<uint8_t>* dst, const std::string& s) {
++  der_append_tlv(dst, 0x0Cu, reinterpret_cast<const uint8_t*>(s.data()), s.size());
++}
++
++void encode_der_blob(const std::vector<EntEntry>& entries, uint8_t** out_buf, uint32_t* out_len) {
++  std::vector<const EntEntry*> sorted;
++  sorted.reserve(entries.size());
++  for (const auto& e : entries) sorted.push_back(&e);
++  std::sort(sorted.begin(), sorted.end(), [](const EntEntry* a, const EntEntry* b) {
++    size_t n = std::min(a->key.size(), b->key.size());
++    int cmp = memcmp(a->key.data(), b->key.data(), n);
++    if (cmp != 0) return cmp < 0;
++    return a->key.size() < b->key.size();
++  });
++
++  std::vector<uint8_t> dict_items;
++  for (const EntEntry* e : sorted) {
++    std::vector<uint8_t> pair;
++    der_append_utf8(&pair, e->key);
++    if (e->kind == EntEntry::kBool) {
++      uint8_t b = e->bval ? 0xFFu : 0x00u;
++      der_append_tlv(&pair, 0x01u, &b, 1);
++    } else if (e->kind == EntEntry::kString) {
++      der_append_utf8(&pair, e->sval);
++    } else {
++      std::vector<uint8_t> arr;
++      for (const auto& item : e->aval) der_append_utf8(&arr, item);
++      der_append_tlv(&pair, 0x30u, arr.data(), arr.size());
++    }
++    der_append_tlv(&dict_items, 0x30u, pair.data(), pair.size());
++  }
++
++  std::vector<uint8_t> body;
++  static constexpr uint8_t kVer[] = {0x02u, 0x01u, 0x01u};
++  body.insert(body.end(), kVer, kVer + sizeof kVer);
++  der_append_tlv(&body, 0xB0u, dict_items.data(), dict_items.size());
++
++  std::vector<uint8_t> payload;
++  der_append_tlv(&payload, 0x70u, body.data(), body.size());
++
++  uint32_t total = static_cast<uint32_t>(8u + payload.size());
++  uint8_t* mem = static_cast<uint8_t*>(malloc(total));
++  if (!mem) return;
++  uint32_t magic_be = __builtin_bswap32(0xFADE7172u);
++  uint32_t len_be = __builtin_bswap32(total);
++  memcpy(mem, &magic_be, 4);
++  memcpy(mem + 4, &len_be, 4);
++  memcpy(mem + 8, payload.data(), payload.size());
++  free(*out_buf);
++  *out_buf = mem;
++  *out_len = total;
++}
++
++void wrap_xml_blob(const std::string& xml, uint8_t** out_buf, uint32_t* out_len) {
++  uint32_t total = static_cast<uint32_t>(8u + xml.size());
++  uint8_t* mem = static_cast<uint8_t*>(malloc(total));
++  if (!mem) return;
++  uint32_t magic_be = __builtin_bswap32(0xFADE7171u);
++  uint32_t len_be = __builtin_bswap32(total);
++  memcpy(mem, &magic_be, 4);
++  memcpy(mem + 4, &len_be, 4);
++  memcpy(mem + 8, xml.data(), xml.size());
++  free(*out_buf);
++  *out_buf = mem;
++  *out_len = total;
++}
++
++void synthesize_user_app_keychain_entitlements(const char* guest_path, const char* host_path, codesign_parse::ParsedSig* s) {
++  if (!is_user_app_bundle_exe(guest_path)) return;
++
++  std::vector<EntEntry> entries;
++  if (s->ents && s->ents_len > 8) {
++    parse_xml_entitlements(reinterpret_cast<const char*>(s->ents + 8), s->ents_len - 8, &entries);
++  }
++  const EntEntry* app_ent = find_ent(entries, "application-identifier");
++  const EntEntry* kag_ent = find_ent(entries, "keychain-access-groups");
++  const EntEntry* team_ent = find_ent(entries, "com.apple.developer.team-identifier");
++  const bool has_der = (s->der != nullptr && s->der_len > 8);
++
++  if (app_ent != nullptr || kag_ent != nullptr) {
++    if (!s->team[0] && team_ent && team_ent->kind == EntEntry::kString && !team_ent->sval.empty()) {
++      snprintf(s->team, sizeof s->team, "%s", team_ent->sval.c_str());
++    }
++    if (!has_der && !entries.empty()) {
++      encode_der_blob(entries, &s->der, &s->der_len);
++      ILOG(kMissing, "codesign: synthesized DER keychain entitlements for %s", guest_path);
++    }
++    return;
++  }
++
++  std::string bundle_id;
++  if (!resolve_bundle_id(guest_path, host_path, s, &bundle_id)) return;
++  const char* team = s->team[0] ? s->team : "IDROIDAPPS";
++  std::string app_id = std::string(team) + "." + bundle_id;
++
++  if (!s->team[0]) snprintf(s->team, sizeof s->team, "%s", team);
++  if (!s->ident[0] || strchr(s->ident, '.') == nullptr) {
++    snprintf(s->ident, sizeof s->ident, "%s", bundle_id.c_str());
++  }
++
++  upsert_ent(&entries, {"application-identifier", EntEntry::kString, false, app_id, {}});
++  upsert_ent(&entries, {"com.apple.developer.team-identifier", EntEntry::kString, false, team, {}});
++  upsert_ent(&entries, {"keychain-access-groups", EntEntry::kStringArray, false, {}, {app_id}});
++
++  std::string snippet =
++      "\t<key>application-identifier</key>\n\t<string>" + xml_escape(app_id) + "</string>\n"
++      "\t<key>com.apple.developer.team-identifier</key>\n\t<string>" + xml_escape(team) + "</string>\n"
++      "\t<key>keychain-access-groups</key>\n\t<array>\n\t\t<string>" + xml_escape(app_id) + "</string>\n\t</array>\n";
++
++  std::string new_xml;
++  if (s->ents && s->ents_len > 8) {
++    std::string old_xml(reinterpret_cast<const char*>(s->ents + 8), s->ents_len - 8);
++    size_t close_pos = old_xml.rfind("</dict>");
++    if (close_pos != std::string::npos) {
++      new_xml = old_xml.substr(0, close_pos) + "\n" + snippet + old_xml.substr(close_pos);
++    }
++  }
++  if (new_xml.empty()) {
++    new_xml =
++        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
++        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
++        "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
++        "<plist version=\"1.0\">\n<dict>\n" +
++        snippet + "</dict>\n</plist>\n";
++  }
++
++  wrap_xml_blob(new_xml, &s->ents, &s->ents_len);
++  encode_der_blob(entries, &s->der, &s->der_len);
++  ILOG(kMissing, "codesign: synthesized fallback keychain entitlements %s for %s",
++       app_id.c_str(), guest_path);
++}
++
++
+ // The signature of the executable at guest_path, or, given img, of the file a process
+ // started from it runs (which may since have been replaced at that path). Returns nullptr
+ // (and sets *err_out to a Linux errno) when the executable cannot be opened, without caching
+@@ -248,6 +781,7 @@ Sig* sig_of(const char* guest_path, const proc::ExecImage* img = nullptr, int* e
+     if (Sig* c = find(cache, h, guest_path, ran)) return c;
+   char hp[path::kMax];
+   const bool resolved = path::resolve(guest_path, true, hp) == 0;
++  if (resolved) lazy::complete_signature(hp);
+   struct stat st;
+   FileId now = {};
+   if (resolved && stat(hp, &st) == 0) now = file_id(st);
+@@ -283,6 +817,7 @@ Sig* sig_of(const char* guest_path, const proc::ExecImage* img = nullptr, int* e
+   codesign_parse::ParsedSig tmp{};
+   codesign_parse::parse_macho_signature(sfd.fd, &tmp, /*eager_cdhash=*/false,
+                                         /*keep_superblob=*/false);
++  synthesize_user_app_keychain_entitlements(guest_path, resolved ? hp : nullptr, &tmp);
+   const size_t path_len = strlen(guest_path) + 1;
+   // Entitlements as XML only: csops answers with their DER form too, as XNU does. Only
+   // where the pool has room for both beside the path, so that the XML is kept as before.
+diff --git a/kernel/commpage.cpp b/kernel/commpage.cpp
+index 8937977e6..618683947 100644
+--- a/kernel/commpage.cpp
++++ b/kernel/commpage.cpp
+@@ -29,6 +29,12 @@ extern "C" __attribute__((visibility("hidden"))) uint32_t g_fast_time_mode = 0;
+ 
+ namespace idroid::commpage {
+ namespace {
++// CPUFAMILY_ARM_BLIZZARD_AVALANCHE (A15), from XNU osfmk/mach/machine.h interface constants.
++uint32_t g_cpu_family = 0xda33d83du;
++}  // namespace
++
++void set_cpu_family(uint32_t family) { g_cpu_family = family; }
++namespace {
+ 
+ template <typename T>
+ void put(uint8_t* page, uint32_t off, T v) {
+@@ -182,7 +188,7 @@ void install() {
+     put<uint8_t>(p, 0x036, static_cast<uint8_t>(ncpu));
+     put<uint8_t>(p, 0x037, 14);                        // kernel page shift
+     put<uint64_t>(p, 0x038, mem);
+-    put<uint32_t>(p, 0x080, 0xda33d83d);               // CPUFAMILY_ARM_BLIZZARD_AVALANCHE (A15)
++    put<uint32_t>(p, 0x080, g_cpu_family);
+     put<uint32_t>(p, 0x084, 0);                        // dev firmware: no
+     cpu_topo::fill_cpu_to_cluster(topo, p + 0x200, 256);  // _COMM_PAGE_CPU_TO_CLUSTER
+   }
+diff --git a/kernel/commpage.h b/kernel/commpage.h
+index b26f5e073..238638aae 100644
+--- a/kernel/commpage.h
++++ b/kernel/commpage.h
+@@ -4,6 +4,8 @@
+ #include <cstdint>
+ 
+ namespace idroid::commpage {
++// Overrides the CPU family written to offset 0x080 by install() (defaults to A15).
++void set_cpu_family(uint32_t family);
+ // Maps and fills both commpages. Call after vm::reserve_all().
+ void install();
+ // mach_timebase_info: ticks * numer / denom = nanoseconds.
+diff --git a/kernel/darwin.cpp b/kernel/darwin.cpp
+index 5e8746114..e5c804798 100644
+--- a/kernel/darwin.cpp
++++ b/kernel/darwin.cpp
+@@ -802,6 +802,9 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
+       }
+     }
+   }
++  // A folder with names not made yet (path::more_names): fts must not take its links for the
++  // number of folders in it.
++  if (host_path && S_ISDIR(st.st_mode) && path::more_names(host_path)) st.st_nlink = 32767;
+   if (!need_owner && !need_mode) return;
+   if (need_owner && proc::pty_owner && S_ISCHR(st.st_mode) && major(st.st_rdev) == 136) {
+     // A pseudo-terminal's far end (Linux's devpts major; the minor is its number): the
+diff --git a/kernel/hostlink.cpp b/kernel/hostlink.cpp
+index 04f110cf9..e8528285a 100644
+--- a/kernel/hostlink.cpp
++++ b/kernel/hostlink.cpp
+@@ -132,6 +132,32 @@ struct BrightnessShared {
+   std::atomic<uint32_t> generation{0};  // bumps on every distinct publish
+ };
+ BrightnessShared* g_brightness_shm = nullptr;
++
++// Panel attachment visibility shared across guest processes. Starts visible (1) so boot
++// and headless runs without a panel client are unaffected; drops to 0 only after at least
++// one panel client connects and the last one disconnects.
++struct PanelVisibilityShared {
++  std::atomic<uint32_t> visible{1};
++  std::atomic<uint32_t> generation{1};
++  std::atomic<uint32_t> wake{0};
++};
++PanelVisibilityShared* g_panel_vis_shm = nullptr;
++uint32_t g_panel_vis_clients = 0;  // live panel clients in the listening process (under g_lock)
++
++void publish_panel_visible(bool visible) {
++  PanelVisibilityShared* s = g_panel_vis_shm;
++  if (!s) return;
++  const uint32_t next = visible ? 1u : 0u;
++  if (s->visible.exchange(next, std::memory_order_acq_rel) == next) return;
++  s->generation.fetch_add(1, std::memory_order_release);
++  shm::wake_all(&s->wake);
++}
++
++int64_t panel_boottime_ns() {
++  timespec ts;
++  clock_gettime(CLOCK_BOOTTIME, &ts);
++  return static_cast<int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
++}
+ // The panel listener (serve_client) often runs in a guest that called start(), not in the
+ // first process where init_brightness() ran. Each process that serves IDPW needs its own
+ // watcher to copy shm into that process's g_brightness and wake its g_cond.
+@@ -189,6 +215,7 @@ float g_color_matrix[9] = {};  // under g_lock
+ struct PanelClient {
+   int fd;
+   bool gone = false;  // its connection ended (under g_lock)
++  bool spoke = false;  // sent at least one packet; distinguishes real clients from liveness probes (under g_lock)
+   bool sample_clock = false;  // a client on another clock asked for a time sample
+   bool host_shown = true;  // it takes the pictures the GPU's host shows itself too (under g_lock)
+   bool wants_cursor = false;  // opted into 'IDCB'/'IDCP' via 'IDCU' (under g_lock)
+@@ -254,8 +281,16 @@ void* touch_main(void* arg) {
+   };
+   uint64_t at = 0;  // when the client's touches happened, as it last said
+   float pen_pressure = 0.f, pen_altitude = 0.f, pen_azimuth = 0.f;
++  bool seen_packet = false;
+   bool skipped = false;  // an unknown record was passed over
+   while (const uint8_t* pkt = reader.next(receive)) {
++    if (!seen_packet) {
++      seen_packet = true;
++      pthread_mutex_lock(&g_lock);
++      client->spoke = true;
++      pthread_cond_broadcast(&g_cond);
++      pthread_mutex_unlock(&g_lock);
++    }
+     uint32_t magic, w[4];
+     memcpy(&magic, pkt, 4);
+     memcpy(w, pkt + 4, 16);
+@@ -618,6 +653,20 @@ void* serve_client(void* arg) {
+     close(fd);
+     return nullptr;
+   }
++  // Ignore connect-and-close liveness probes (e.g. Kernel.panelAnswers): count the
++  // client as attached once it sends a packet or stays open past a short grace window.
++  struct VisibilityScope {
++    bool attached = false;
++    void attach_locked() {
++      if (attached) return;
++      attached = true;
++      if (++g_panel_vis_clients == 1) publish_panel_visible(true);
++    }
++    ~VisibilityScope() {
++      if (attached) panel_client_disconnected();
++    }
++  } visibility_scope;
++  const uint64_t attach_deadline_ms = now_ms() + 50;
+   std::vector<uint8_t> out;
+   uint64_t sent_hash = 0;
+   ScanPacer pacer;
+@@ -652,6 +701,8 @@ void* serve_client(void* arg) {
+     pthread_mutex_lock(&g_lock);
+     while (true) {
+       gone = client.gone;
++      if (!gone && !visibility_scope.attached && (client.spoke || now_ms() >= attach_deadline_ms))
++        visibility_scope.attach_locked();
+       power_changed = !gone && (sent_power != g_power || sent_brightness != g_brightness);
+       sensor = (gone || power_changed) ? 0 : sensor_changed();
+       cursor_img = !gone && !power_changed && !sensor && client.wants_cursor &&
+@@ -663,6 +714,20 @@ void* serve_client(void* arg) {
+           color_changed || changed_pad() != kGamepads || changed_led() != kKeyboards) break;
+ 
+       if (g_changes == seen) {
++        if (!visibility_scope.attached) {
++          const uint64_t cur_ms = now_ms();
++          if (cur_ms >= attach_deadline_ms) {
++            visibility_scope.attach_locked();
++            continue;
++          }
++          struct timespec until;
++          clock_gettime(CLOCK_REALTIME, &until);
++          const uint64_t rem_ns = (attach_deadline_ms - cur_ms) * 1000000ULL;
++          until.tv_sec += static_cast<time_t>((until.tv_nsec + rem_ns) / 1000000000ULL);
++          until.tv_nsec = static_cast<long>((until.tv_nsec + rem_ns) % 1000000000ULL);
++          pthread_cond_timedwait(&g_cond, &g_lock, &until);
++          continue;
++        }
+         pthread_cond_wait(&g_cond, &g_lock);
+         continue;
+       }
+@@ -859,6 +924,13 @@ void* listen_main(void*) {
+   if (ls_unix >= 0) logf("ikernel: panel link on %s", g_panel_socket);
+   const int ls_tcp = g_port > 0 ? listen_tcp(g_port, 4, "panel") : -1;
+   if (ls_unix < 0 && ls_tcp < 0) return nullptr;
++  // A restarted panel listener starts visible until clients connect and leave again.
++  {
++    pthread_mutex_lock(&g_lock);
++    g_panel_vis_clients = 0;
++    publish_panel_visible(true);
++    pthread_mutex_unlock(&g_lock);
++  }
+   bool watching_panel = !g_shared_panel;
+   uint64_t retry_panel_at = 0;
+   while (true) {
+@@ -2170,6 +2242,66 @@ void init_brightness() {
+   // Watcher starts with the panel listener (start): that is often a guest process.
+ }
+ 
++void init_panel_visibility() {
++  if (g_panel_vis_shm) return;
++  g_panel_vis_shm = new (shm::alloc(sizeof(PanelVisibilityShared))) PanelVisibilityShared();
++}
++
++void panel_client_connected() {
++  pthread_mutex_lock(&g_lock);
++  if (++g_panel_vis_clients == 1) publish_panel_visible(true);
++  pthread_mutex_unlock(&g_lock);
++}
++
++void panel_client_disconnected() {
++  pthread_mutex_lock(&g_lock);
++  if (g_panel_vis_clients > 0 && --g_panel_vis_clients == 0) publish_panel_visible(false);
++  pthread_mutex_unlock(&g_lock);
++}
++
++bool panel_visible(uint32_t* generation) {
++  PanelVisibilityShared* s = g_panel_vis_shm;
++  if (!s) {
++    if (generation) *generation = 1;
++    return true;
++  }
++  const uint32_t g = s->generation.load(std::memory_order_acquire);
++  const bool vis = s->visible.load(std::memory_order_acquire) != 0;
++  if (generation) *generation = g;
++  return vis;
++}
++
++bool wait_panel_visible(uint32_t seen_generation, int timeout_ms, bool* visible,
++                        uint32_t* generation, ThreadHost* th) {
++  PanelVisibilityShared* s = g_panel_vis_shm;
++  if (!s) {
++    if (seen_generation == 1) return false;
++    if (visible) *visible = true;
++    if (generation) *generation = 1;
++    return true;
++  }
++  if (timeout_ms != 0) {
++    auto* word = &s->wake;
++    if (th) __atomic_store_n(&th->location_wait, word, __ATOMIC_RELEASE);
++    const int64_t deadline = timeout_ms < 0 ? -1 : panel_boottime_ns() + int64_t{timeout_ms} * 1000000;
++    for (;;) {
++      const uint32_t seq = word->load(std::memory_order_acquire);
++      const uint32_t cur = s->generation.load(std::memory_order_acquire);
++      if (cur != seen_generation || (th && guest_signal_has_pending(th))) break;
++      const int64_t left = deadline < 0 ? -1 : deadline - panel_boottime_ns();
++      if (deadline >= 0 && left <= 0) break;
++      bool interrupted = false;
++      if (!shm::wait(word, seq, left, &interrupted) || interrupted) break;
++    }
++    if (th) __atomic_store_n(&th->location_wait, nullptr, __ATOMIC_RELEASE);
++  }
++  const uint32_t g = s->generation.load(std::memory_order_acquire);
++  if (g == seen_generation) return false;
++  if (visible) *visible = s->visible.load(std::memory_order_acquire) != 0;
++  if (generation) *generation = g;
++  return true;
++}
++
+ void brightness(uint32_t slider) {
+   const uint32_t value = slider + 1;
+   BrightnessShared* s = g_brightness_shm;
+diff --git a/kernel/hostlink.h b/kernel/hostlink.h
+index 6617a0cd3..d0e8d05e8 100644
+--- a/kernel/hostlink.h
++++ b/kernel/hostlink.h
+@@ -147,6 +147,8 @@
+ #include <cstddef>
+ #include <cstdint>
+ 
++namespace idroid { struct ThreadHost; }
++
+ namespace idroid::hostlink {
+ 
+ inline constexpr int kDefaultPort = 27042;
+@@ -263,6 +265,17 @@ void power(bool on);
+ void init_brightness();
+ void brightness(uint32_t slider);
+ 
++// Whether any host panel client is currently attached (1 at boot until a client connects
++// and all disconnect, 0 while none are attached, 1 again on reconnect). Stored in shm so
++// guest processes (e.g. SpringBoard's clock icon hook) can pause background animations
++// via kern.idroid.panel_visible / kern.idroid.panel_visible.wait without polling.
++void init_panel_visibility();
++void panel_client_connected();
++void panel_client_disconnected();
++bool panel_visible(uint32_t* generation = nullptr);
++bool wait_panel_visible(uint32_t seen_generation, int timeout_ms, bool* visible,
++                        uint32_t* generation, ThreadHost* th = nullptr);
++
+ // How often iOS wants a motion sensor's samples (microseconds between them, 0: none).
+ void sensor_interval(Sensor sensor, uint32_t us);
+ // True once the guest has explicitly configured ReportInterval for `sensor`, storing the
+diff --git a/kernel/identity.cpp b/kernel/identity.cpp
+index 72ffef194..c6e716b59 100644
+--- a/kernel/identity.cpp
++++ b/kernel/identity.cpp
+@@ -19,6 +19,8 @@ namespace {
+ 
+ Identity g_id;
+ char g_root_machine[32] = "iPhone14,7";
++char g_root_board[32] = "D27AP";
++char g_root_target[32] = "D27";
+ bool g_loaded = false;
+ bool g_model_overridden = false;
+ unsigned g_scale = 3;
+@@ -30,9 +32,18 @@ void apply(const char* k, const char* v) {
+   if (!strcmp(k, "machine")) {
+     set(g_id.machine, sizeof g_id.machine, v);
+     set(g_root_machine, sizeof g_root_machine, v);
++    if (!strncmp(v, "iPad", 4)) {
++      set(g_id.product_name, sizeof g_id.product_name,
++          !strcmp(v, "iPad14,1") ? "iPad mini (6th generation)" : v);
++    }
++  }
++  else if (!strcmp(k, "board")) {
++    set(g_id.board, sizeof g_id.board, v);
++    set(g_root_board, sizeof g_root_board, v);
++  } else if (!strcmp(k, "target_type")) {
++    set(g_id.target_type, sizeof g_id.target_type, v);
++    set(g_root_target, sizeof g_root_target, v);
+   }
+-  else if (!strcmp(k, "board")) set(g_id.board, sizeof g_id.board, v);
+-  else if (!strcmp(k, "target_type")) set(g_id.target_type, sizeof g_id.target_type, v);
+   else if (!strcmp(k, "hostname")) set(g_id.hostname, sizeof g_id.hostname, v);
+   else if (!strcmp(k, "os_build")) set(g_id.os_build, sizeof g_id.os_build, v);
+   else if (!strcmp(k, "os_version")) set(g_id.os_version, sizeof g_id.os_version, v);
+@@ -76,13 +87,38 @@ const Identity& get() {
+ 
+ unsigned display_scale() { return vision() ? 2 : g_scale; }
+ 
++// XNU CPU family interface constants from osfmk/mach/machine.h (CPUFAMILY_ARM_*).
++// Values marked "approx" fall back to the nearest published family until Apple publishes one.
++constexpr uint32_t kCpuFamilyA13 = 0x462504d2u;          // CPUFAMILY_ARM_LIGHTNING_THUNDER
++constexpr uint32_t kCpuFamilyA14M1 = 0x1b588bb3u;        // CPUFAMILY_ARM_FIRESTORM_ICESTORM
++constexpr uint32_t kCpuFamilyA15M2 = 0xda33d83du;        // CPUFAMILY_ARM_BLIZZARD_AVALANCHE
++constexpr uint32_t kCpuFamilyA16 = 0x8765edeau;          // CPUFAMILY_ARM_EVEREST_SAWTOOTH
++constexpr uint32_t kCpuFamilyM3 = 0xfa33415eu;           // CPUFAMILY_ARM_IBIZA
++constexpr uint32_t kCpuFamilyA17Pro = 0x2876f5b5u;       // CPUFAMILY_ARM_COLL
++constexpr uint32_t kCpuFamilyA18 = 0x204526d0u;          // CPUFAMILY_ARM_TUPAI
++constexpr uint32_t kCpuFamilyA18Pro = 0x75d4acb9u;       // CPUFAMILY_ARM_TAHITI
++constexpr uint32_t kCpuFamilyM4 = 0x6f5129acu;           // CPUFAMILY_ARM_DONAN
++constexpr uint32_t kCpuFamilyA19 = 0x01d7a72bu;          // CPUFAMILY_ARM_TILOS
++constexpr uint32_t kCpuFamilyA19Pro = 0xab345f09u;       // CPUFAMILY_ARM_THERA
++constexpr uint32_t kCpuFamilyM5 = 0x1d5a87e8u;           // CPUFAMILY_ARM_HIDRA
++constexpr uint32_t kCpuFamilyA20ProApprox = kCpuFamilyA19Pro;  // approx: no public XNU ID yet
++
+ bool configure_device_model(const char* model) {
+   if (!model || !ios()) return false;
+   const char* prefix = nullptr;
+-  if (!strncmp(model, "iPhone", 6)) prefix = "iPhone";
+-  else if (!strncmp(model, "iPad", 4)) prefix = "iPad";
+-  else if (!strncmp(model, "iPod", 4)) prefix = "iPod";
+-  else return false;
++  const char* host = "iPhone";
++  if (!strncmp(model, "iPhone", 6)) {
++    prefix = "iPhone";
++    host = "iPhone";
++  } else if (!strncmp(model, "iPad", 4)) {
++    prefix = "iPad";
++    host = "iPad";
++  } else if (!strncmp(model, "iPod", 4)) {
++    prefix = "iPod";
++    host = "iPod";
++  } else {
++    return false;
++  }
+   const char* rest = model + strlen(prefix);
+   unsigned major = 0, minor = 0;
+   if (sscanf(rest, "%2u,%2u", &major, &minor) != 2) return false;
+@@ -91,6 +127,255 @@ bool configure_device_model(const char* model) {
+   snprintf(canon, sizeof canon, "%s%u,%u", prefix, major, minor);
+   if (strcmp(model, canon) != 0) return false;
+   set(g_id.machine, sizeof g_id.machine, canon);
++  set(g_id.hostname, sizeof g_id.hostname, host);
++  set(g_id.board, sizeof g_id.board, g_root_board);
++  set(g_id.target_type, sizeof g_id.target_type, g_root_target);
++  if (!strcmp(prefix, "iPhone")) {
++    if (major >= 19) g_id.cpu_family = kCpuFamilyA20ProApprox;
++    else if (major == 18) g_id.cpu_family = kCpuFamilyA19Pro;
++    else if (major == 17) g_id.cpu_family = kCpuFamilyA18Pro;
++    else if (major == 16) g_id.cpu_family = kCpuFamilyA17Pro;
++    else if (major == 15) g_id.cpu_family = kCpuFamilyA16;
++    else if (major == 14) g_id.cpu_family = kCpuFamilyA15M2;
++    else if (major == 13) g_id.cpu_family = kCpuFamilyA14M1;
++    else if (major == 12) g_id.cpu_family = kCpuFamilyA13;
++    else g_id.cpu_family = kCpuFamilyA15M2;  // approx fallback for older unlisted iPhones
++  } else if (!strcmp(prefix, "iPad")) {
++    if (major >= 19) g_id.cpu_family = kCpuFamilyA20ProApprox;
++    else if (major >= 17) g_id.cpu_family = kCpuFamilyM5;
++    else if (!strcmp(canon, "iPad16,1") || !strcmp(canon, "iPad16,2"))
++      g_id.cpu_family = kCpuFamilyA17Pro;
++    else if (major == 16) g_id.cpu_family = kCpuFamilyM4;
++    else if (!strcmp(canon, "iPad15,7") || !strcmp(canon, "iPad15,8"))
++      g_id.cpu_family = kCpuFamilyA16;
++    else if (major == 15) g_id.cpu_family = kCpuFamilyM3;
++    else if (major == 14) g_id.cpu_family = kCpuFamilyA15M2;
++    else if (major == 13) g_id.cpu_family = kCpuFamilyA14M1;
++    else if (major == 12) g_id.cpu_family = kCpuFamilyA13;
++    else g_id.cpu_family = kCpuFamilyA15M2;  // approx fallback for older unlisted iPads
++  } else {
++    g_id.cpu_family = kCpuFamilyA15M2;  // approx fallback for iPod identifiers
++  }
++
++  struct ModelSpec {
++    const char* machine;
++    const char* board;
++    const char* target;
++    const char* pname;
++    const char* model_num;
++    const char* reg_model;
++    uint32_t cpu_family;
++  };
++  // Full iPhone, iPad, and iPod Touch table (183 entries, parity with IpaBox ContainerSettings).
++  // Sources:
++  //   - Model identifiers and marketing names: pluwen/apple-device-model-list (GPL-3.0)
++  //     and Apple Support device identification pages.
++  //   - Board IDs (*AP), target types, order numbers, and regulatory Axxxx numbers:
++  //     public hardware catalogs (The Apple Wiki, AppleDB, EveryMac) and Apple Support
++  //     regulatory listings. Empty strings keep the installed root's device-tree value.
++  //   - CPU family IDs: XNU osfmk/mach/machine.h (CPUFAMILY_ARM_*); A20 Pro entries use
++  //     kCpuFamilyA20ProApprox (CPUFAMILY_ARM_THERA) until a public XNU constant exists.
++  static const ModelSpec kModels[] = {
++      {"iPhone1,1", "", "", "iPhone", "", "", 0u},
++      {"iPhone1,2", "", "", "iPhone 3G", "", "", 0u},
++      {"iPhone2,1", "", "", "iPhone 3GS", "", "", 0u},
++      {"iPhone3,1", "", "", "iPhone 4", "", "", 0u},
++      {"iPhone3,2", "", "", "iPhone 4", "", "", 0u},
++      {"iPhone3,3", "", "", "iPhone 4", "", "", 0u},
++      {"iPhone4,1", "", "", "iPhone 4S", "", "", 0u},
++      {"iPhone4,2", "", "", "iPhone 4S", "", "", 0u},
++      {"iPhone4,3", "", "", "iPhone 4S", "", "", 0u},
++      {"iPhone5,1", "", "", "iPhone 5", "", "", 0u},
++      {"iPhone5,2", "", "", "iPhone 5", "", "", 0u},
++      {"iPhone5,3", "", "", "iPhone 5C", "", "", 0u},
++      {"iPhone5,4", "", "", "iPhone 5C", "", "", 0u},
++      {"iPhone6,1", "", "", "iPhone 5S", "", "", 0u},
++      {"iPhone6,2", "", "", "iPhone 5S", "", "", 0u},
++      {"iPhone7,2", "", "", "iPhone 6", "", "", 0u},
++      {"iPhone7,1", "", "", "iPhone 6 Plus", "", "", 0u},
++      {"iPhone8,1", "", "", "iPhone 6S", "", "", 0u},
++      {"iPhone8,2", "", "", "iPhone 6S Plus", "", "", 0u},
++      {"iPhone8,4", "", "", "iPhone SE", "", "", 0u},
++      {"iPhone9,1", "", "", "iPhone 7", "", "", 0u},
++      {"iPhone9,3", "", "", "iPhone 7", "", "", 0u},
++      {"iPhone9,2", "", "", "iPhone 7 Plus", "", "", 0u},
++      {"iPhone9,4", "", "", "iPhone 7 Plus", "", "", 0u},
++      {"iPhone10,1", "", "", "iPhone 8", "", "", 0u},
++      {"iPhone10,4", "", "", "iPhone 8", "", "", 0u},
++      {"iPhone10,2", "", "", "iPhone 8 Plus", "", "", 0u},
++      {"iPhone10,5", "", "", "iPhone 8 Plus", "", "", 0u},
++      {"iPhone10,3", "", "", "iPhone X", "", "", 0u},
++      {"iPhone10,6", "", "", "iPhone X", "", "", 0u},
++      {"iPhone11,2", "", "", "iPhone XS", "", "", 0u},
++      {"iPhone11,4", "", "", "iPhone XS Max", "", "", 0u},
++      {"iPhone11,6", "", "", "iPhone XS Max", "", "", 0u},
++      {"iPhone11,8", "", "", "iPhone XR", "", "", 0u},
++      {"iPhone12,1", "N104AP", "N104", "iPhone 11", "", "", 0x462504d2u},
++      {"iPhone12,3", "D421AP", "D421", "iPhone 11 Pro", "", "", 0x462504d2u},
++      {"iPhone12,5", "D431AP", "D431", "iPhone 11 Pro Max", "", "", 0x462504d2u},
++      {"iPhone12,8", "D79AP", "D79", "iPhone SE (2nd generation)", "", "", 0x462504d2u},
++      {"iPhone13,1", "D52gAP", "D52g", "iPhone 12 mini", "", "", 0x1b588bb3u},
++      {"iPhone13,2", "D53gAP", "D53g", "iPhone 12", "", "", 0x1b588bb3u},
++      {"iPhone13,3", "D53pAP", "D53p", "iPhone 12 Pro", "", "", 0x1b588bb3u},
++      {"iPhone13,4", "D54pAP", "D54p", "iPhone 12 Pro Max", "", "", 0x1b588bb3u},
++      {"iPhone14,4", "D16AP", "D16", "iPhone 13 mini", "", "", 0xda33d83du},
++      {"iPhone14,5", "D17AP", "D17", "iPhone 13", "", "", 0xda33d83du},
++      {"iPhone14,2", "D63AP", "D63", "iPhone 13 Pro", "", "", 0xda33d83du},
++      {"iPhone14,3", "D64AP", "D64", "iPhone 13 Pro Max", "", "", 0xda33d83du},
++      {"iPhone14,6", "D49AP", "D49", "iPhone SE (3rd generation)", "", "", 0xda33d83du},
++      {"iPhone14,7", "D27AP", "D27", "iPhone 14", "MPUF3", "A2649", 0xda33d83du},
++      {"iPhone14,8", "D28AP", "D28", "iPhone 14 Plus", "MQ4X3", "A2632", 0xda33d83du},
++      {"iPhone15,2", "D73AP", "D73", "iPhone 14 Pro", "MQ0G3", "A2650", 0x8765edeau},
++      {"iPhone15,3", "D74AP", "D74", "iPhone 14 Pro Max", "MQ8T3", "A2651", 0x8765edeau},
++      {"iPhone15,4", "D37AP", "D37", "iPhone 15", "MTP03", "A2846", 0x8765edeau},
++      {"iPhone15,5", "D38AP", "D38", "iPhone 15 Plus", "MU1V3", "A2847", 0x8765edeau},
++      {"iPhone16,1", "D83AP", "D83", "iPhone 15 Pro", "MTQU3", "A2848", 0x2876f5b5u},
++      {"iPhone16,2", "D84AP", "D84", "iPhone 15 Pro Max", "MU683", "A2849", 0x2876f5b5u},
++      {"iPhone17,3", "D47AP", "D47", "iPhone 16", "MYAP3", "A3081", 0x204526d0u},
++      {"iPhone17,4", "D48AP", "D48", "iPhone 16 Plus", "MXUT3", "A3082", 0x204526d0u},
++      {"iPhone17,1", "D93AP", "D93", "iPhone 16 Pro", "MYND3", "A3083", 0x75d4acb9u},
++      {"iPhone17,2", "D94AP", "D94", "iPhone 16 Pro Max", "MYW33", "A3084", 0x75d4acb9u},
++      {"iPhone17,5", "V59AP", "V59", "iPhone 16e", "MD1Q4", "A3212", 0x204526d0u},
++      {"iPhone18,1", "V53AP", "V53", "iPhone 17 Pro", "", "A3256", 0xab345f09u},
++      {"iPhone18,2", "V54AP", "V54", "iPhone 17 Pro Max", "", "A3257", 0xab345f09u},
++      {"iPhone18,3", "V57AP", "V57", "iPhone 17", "", "A3258", 0x01d7a72bu},
++      {"iPhone18,4", "D23AP", "D23", "iPhone Air", "", "A3260", 0xab345f09u},
++      {"iPhone18,5", "V159AP", "V159", "iPhone 17e", "", "A3575", 0x01d7a72bu},
++      {"iPhone19,2", "V63AP", "V63", "iPhone 18 Pro", "", "A3472", 0xab345f09u},
++      {"iPhone19,3", "V64AP", "V64", "iPhone 18 Pro Max", "", "A3473", 0xab345f09u},
++      {"iPhone19,7", "V64sAP", "V64s", "iPhone 18 Pro Max", "", "A3717", 0xab345f09u},
++      {"iPhone19,4", "V68AP", "V68", "iPhone Duo", "", "A3447", 0xab345f09u},
++      {"iPad1,1", "", "", "iPad", "", "", 0u},
++      {"iPad2,1", "", "", "iPad 2", "", "", 0u},
++      {"iPad2,2", "", "", "iPad 2", "", "", 0u},
++      {"iPad2,3", "", "", "iPad 2", "", "", 0u},
++      {"iPad2,4", "", "", "iPad 2", "", "", 0u},
++      {"iPad3,1", "", "", "iPad 3", "", "", 0u},
++      {"iPad3,2", "", "", "iPad 3", "", "", 0u},
++      {"iPad3,3", "", "", "iPad 3", "", "", 0u},
++      {"iPad3,4", "", "", "iPad 4", "", "", 0u},
++      {"iPad3,5", "", "", "iPad 4", "", "", 0u},
++      {"iPad3,6", "", "", "iPad 4", "", "", 0u},
++      {"iPad6,11", "", "", "iPad 5", "", "", 0u},
++      {"iPad6,12", "", "", "iPad 5", "", "", 0u},
++      {"iPad7,5", "", "", "iPad 6", "", "", 0u},
++      {"iPad7,6", "", "", "iPad 6", "", "", 0u},
++      {"iPad7,11", "", "", "iPad 7", "", "", 0u},
++      {"iPad7,12", "", "", "iPad 7", "", "", 0u},
++      {"iPad11,6", "", "", "iPad 8", "", "", 0u},
++      {"iPad11,7", "", "", "iPad 8", "", "", 0u},
++      {"iPad12,1", "", "", "iPad 9", "", "", 0x462504d2u},
++      {"iPad12,2", "", "", "iPad 9", "", "", 0x462504d2u},
++      {"iPad13,18", "J271AP", "J271", "iPad 10", "", "", 0x1b588bb3u},
++      {"iPad13,19", "", "", "iPad 10", "", "", 0x1b588bb3u},
++      {"iPad15,7", "J481AP", "J481", "iPad (A16)", "", "", 0x8765edeau},
++      {"iPad15,8", "J482AP", "J482", "iPad (A16)", "", "", 0x8765edeau},
++      {"iPad4,1", "", "", "iPad Air", "", "", 0u},
++      {"iPad4,2", "", "", "iPad Air", "", "", 0u},
++      {"iPad4,3", "", "", "iPad Air", "", "", 0u},
++      {"iPad5,3", "", "", "iPad Air 2", "", "", 0u},
++      {"iPad5,4", "", "", "iPad Air 2", "", "", 0u},
++      {"iPad11,3", "", "", "iPad Air 3", "", "", 0u},
++      {"iPad11,4", "", "", "iPad Air 3", "", "", 0u},
++      {"iPad13,1", "", "", "iPad Air 4", "", "", 0x1b588bb3u},
++      {"iPad13,2", "", "", "iPad Air 4", "", "", 0x1b588bb3u},
++      {"iPad13,16", "J407AP", "J407", "iPad Air 5", "", "", 0x1b588bb3u},
++      {"iPad13,17", "J408AP", "J408", "iPad Air 5", "", "", 0x1b588bb3u},
++      {"iPad14,8", "J507AP", "J507", "iPad Air 11-inch (M2)", "MUWC3", "A2902", 0xda33d83du},
++      {"iPad14,9", "J508AP", "J508", "iPad Air 11-inch (M2)", "MUXD3", "A2903", 0xda33d83du},
++      {"iPad15,3", "J607AP", "J607", "iPad Air 11-inch (M3)", "", "", 0xfa33415eu},
++      {"iPad15,4", "J608AP", "J608", "iPad Air 11-inch (M3)", "", "", 0xfa33415eu},
++      {"iPad16,8", "J707AP", "J707", "iPad Air 11-inch (M4)", "", "A3459", 0x6f5129acu},
++      {"iPad16,9", "J708AP", "J708", "iPad Air 11-inch (M4)", "", "A3460", 0x6f5129acu},
++      {"iPad14,10", "J537AP", "J537", "iPad Air 13-inch (M2)", "MV273", "A2898", 0xda33d83du},
++      {"iPad14,11", "J538AP", "J538", "iPad Air 13-inch (M2)", "MV6R3", "A2899", 0xda33d83du},
++      {"iPad15,5", "J637AP", "J637", "iPad Air 13-inch (M3)", "", "", 0xfa33415eu},
++      {"iPad15,6", "J638AP", "J638", "iPad Air 13-inch (M3)", "", "", 0xfa33415eu},
++      {"iPad16,10", "J737AP", "J737", "iPad Air 13-inch (M4)", "", "A3461", 0x6f5129acu},
++      {"iPad16,11", "J738AP", "J738", "iPad Air 13-inch (M4)", "", "A3462", 0x6f5129acu},
++      {"iPad2,5", "", "", "iPad Mini", "", "", 0u},
++      {"iPad2,6", "", "", "iPad Mini", "", "", 0u},
++      {"iPad2,7", "", "", "iPad Mini", "", "", 0u},
++      {"iPad4,4", "", "", "iPad Mini 2", "", "", 0u},
++      {"iPad4,5", "", "", "iPad Mini 2", "", "", 0u},
++      {"iPad4,6", "", "", "iPad Mini 2", "", "", 0u},
++      {"iPad4,7", "", "", "iPad Mini 3", "", "", 0u},
++      {"iPad4,8", "", "", "iPad Mini 3", "", "", 0u},
++      {"iPad4,9", "", "", "iPad Mini 3", "", "", 0u},
++      {"iPad5,1", "", "", "iPad Mini 4", "", "", 0u},
++      {"iPad5,2", "", "", "iPad Mini 4", "", "", 0u},
++      {"iPad11,1", "", "", "iPad Mini 5", "", "", 0u},
++      {"iPad11,2", "", "", "iPad Mini 5", "", "", 0u},
++      {"iPad14,1", "J310AP", "J310", "iPad mini (6th generation)", "MK7M3", "A2567", 0xda33d83du},
++      {"iPad14,2", "J311AP", "J311", "iPad mini (6th generation)", "MK893", "A2568", 0xda33d83du},
++      {"iPad16,1", "J410AP", "J410", "iPad mini (A17 Pro)", "MXN63", "A2993", 0x2876f5b5u},
++      {"iPad16,2", "J411AP", "J411", "iPad mini (A17 Pro)", "MXPN3", "A2995", 0x2876f5b5u},
++      {"iPad19,1", "J510AP", "J510", "iPad mini (A20 Pro)", "", "", 0xab345f09u},
++      {"iPad19,2", "J511AP", "J511", "iPad mini (A20 Pro)", "", "", 0xab345f09u},
++      {"iPad6,3", "", "", "iPad Pro 9.7-inch", "", "", 0u},
++      {"iPad6,4", "", "", "iPad Pro 9.7-inch", "", "", 0u},
++      {"iPad7,3", "", "", "iPad Pro 10.5-inch", "", "", 0u},
++      {"iPad7,4", "", "", "iPad Pro 10.5-inch", "", "", 0u},
++      {"iPad8,1", "", "", "iPad Pro 11-inch", "", "", 0u},
++      {"iPad8,2", "", "", "iPad Pro 11-inch", "", "", 0u},
++      {"iPad8,3", "", "", "iPad Pro 11-inch", "", "", 0u},
++      {"iPad8,4", "", "", "iPad Pro 11-inch", "", "", 0u},
++      {"iPad8,9", "", "", "iPad Pro 11-inch 2", "", "", 0u},
++      {"iPad8,10", "", "", "iPad Pro 11-inch 2", "", "", 0u},
++      {"iPad13,4", "J517AP", "J517", "iPad Pro 11-inch 3", "", "", 0x1b588bb3u},
++      {"iPad13,5", "", "", "iPad Pro 11-inch 3", "", "", 0x1b588bb3u},
++      {"iPad13,6", "", "", "iPad Pro 11-inch 3", "", "", 0x1b588bb3u},
++      {"iPad13,7", "", "", "iPad Pro 11-inch 3", "", "", 0x1b588bb3u},
++      {"iPad14,3", "J617AP", "J617", "iPad Pro (11-inch) (4th generation)", "MNXD3", "A2759", 0xda33d83du},
++      {"iPad14,4", "J618AP", "J618", "iPad Pro (11-inch) (4th generation)", "MNYN3", "A2435", 0xda33d83du},
++      {"iPad16,3", "J717AP", "J717", "iPad Pro 11-inch (M4)", "MVV83", "A2836", 0x6f5129acu},
++      {"iPad16,4", "J718AP", "J718", "iPad Pro 11-inch (M4)", "MVW53", "A2837", 0x6f5129acu},
++      {"iPad17,1", "J817AP", "J817", "iPad Pro 11-inch (M5)", "", "A3357", 0x1d5a87e8u},
++      {"iPad17,2", "J818AP", "J818", "iPad Pro 11-inch (M5)", "", "A3358", 0x1d5a87e8u},
++      {"iPad6,7", "", "", "iPad Pro 12.9-inch", "", "", 0u},
++      {"iPad6,8", "", "", "iPad Pro 12.9-inch", "", "", 0u},
++      {"iPad7,1", "", "", "iPad Pro 12.9-inch 2", "", "", 0u},
++      {"iPad7,2", "", "", "iPad Pro 12.9-inch 2", "", "", 0u},
++      {"iPad8,5", "", "", "iPad Pro 12.9-inch 3", "", "", 0u},
++      {"iPad8,6", "", "", "iPad Pro 12.9-inch 3", "", "", 0u},
++      {"iPad8,7", "", "", "iPad Pro 12.9-inch 3", "", "", 0u},
++      {"iPad8,8", "", "", "iPad Pro 12.9-inch 3", "", "", 0u},
++      {"iPad8,11", "", "", "iPad Pro 12.9-inch 4", "", "", 0u},
++      {"iPad8,12", "", "", "iPad Pro 12.9-inch 4", "", "", 0u},
++      {"iPad13,8", "J522AP", "J522", "iPad Pro 12.9-inch 5", "", "", 0x1b588bb3u},
++      {"iPad13,9", "", "", "iPad Pro 12.9-inch 5", "", "", 0x1b588bb3u},
++      {"iPad13,10", "", "", "iPad Pro 12.9-inch 5", "", "", 0x1b588bb3u},
++      {"iPad13,11", "", "", "iPad Pro 12.9-inch 5", "", "", 0x1b588bb3u},
++      {"iPad14,5", "J620AP", "J620", "iPad Pro (12.9-inch) (6th generation)", "MNXP3", "A2436", 0xda33d83du},
++      {"iPad14,6", "J621AP", "J621", "iPad Pro (12.9-inch) (6th generation)", "MNYF3", "A2437", 0xda33d83du},
++      {"iPad16,5", "J720AP", "J720", "iPad Pro 13-inch (M4)", "MVX23", "A2925", 0x6f5129acu},
++      {"iPad16,6", "J721AP", "J721", "iPad Pro 13-inch (M4)", "MVX83", "A2926", 0x6f5129acu},
++      {"iPad17,3", "J820AP", "J820", "iPad Pro 13-inch (M5)", "", "A3360", 0x1d5a87e8u},
++      {"iPad17,4", "J821AP", "J821", "iPad Pro 13-inch (M5)", "", "A3361", 0x1d5a87e8u},
++      {"iPod1,1", "", "", "iPod Touch", "", "", 0u},
++      {"iPod2,1", "", "", "iPod Touch 2", "", "", 0u},
++      {"iPod3,1", "", "", "iPod Touch 3", "", "", 0u},
++      {"iPod4,1", "", "", "iPod Touch 4", "", "", 0u},
++      {"iPod5,1", "", "", "iPod Touch 5", "", "", 0u},
++      {"iPod7,1", "", "", "iPod Touch 6", "", "", 0u},
++      {"iPod9,1", "", "", "iPod Touch 7", "", "", 0u},
++  };
++  const char* pname = canon;
++  set(g_id.model_number, sizeof g_id.model_number, "");
++  set(g_id.regulatory_model, sizeof g_id.regulatory_model, "");
++  for (const auto& m : kModels) {
++    if (!strcmp(canon, m.machine)) {
++      if (m.board[0]) set(g_id.board, sizeof g_id.board, m.board);
++      if (m.target[0]) set(g_id.target_type, sizeof g_id.target_type, m.target);
++      pname = m.pname;
++      set(g_id.model_number, sizeof g_id.model_number, m.model_num);
++      set(g_id.regulatory_model, sizeof g_id.regulatory_model, m.reg_model);
++      if (m.cpu_family != 0) g_id.cpu_family = m.cpu_family;
++      break;
++    }
++  }
++  set(g_id.product_name, sizeof g_id.product_name, pname);
++  set(g_id.marketing_name, sizeof g_id.marketing_name, pname);
+   g_model_overridden = true;
+   return true;
+ }
+diff --git a/kernel/identity.h b/kernel/identity.h
+index 20afd6634..cc2ab0715 100644
+--- a/kernel/identity.h
++++ b/kernel/identity.h
+@@ -14,18 +14,23 @@ struct Identity {
+   char board[32] = "D27AP";             // hw.model, hw.target
+   char target_type[32] = "D27";         // hw.targettype
+   char hostname[32] = "iPhone";
++  char product_name[48] = "iPhone 14";
++  char marketing_name[48] = "iPhone 14";
++  char model_number[16] = "";
++  char regulatory_model[16] = "";
+   char os_build[32] = "24B156";         // kern.osversion
+   char os_version[32] = "27.2.1";       // kern.osproductversion
+   char kern_version[192] =
+       "Darwin Kernel Version 27.2.0: Tue Oct 13 21:26:30 PDT 2026; root:xnu-13432.42.3~28/RELEASE_ARM64_T8110";
+   uint32_t panel_width = 1170, panel_height = 2532, panel_ppi = 460;
++  uint32_t cpu_family = 0xda33d83du;
+   // The architecture subtype reported by hw.cpusubtype and host_info: arm64e (2) on the
+   // existing firmwares, arm64e_x1 (12) on an Armv9.5 firmware.
+   uint32_t cpu_subtype = 2;
+   char boot_args[64] = "";  // kern.bootargs
+ };
+ 
+-// Optional iOS device model identifier override (e.g. "iPhone16,2", "iPad16,6") for this boot.
++// Optional simulated iOS device identifier override (e.g. "iPhone16,2", "iPad16,6") for this boot.
+ bool configure_device_model(const char* model);
+ bool model_overridden();
+ // Drops MobileGestalt's cache when display geometry, Dynamic Island, or an active --device-model
+diff --git a/kernel/loader.cpp b/kernel/loader.cpp
+index 9067634b3..05b53b5f5 100644
+--- a/kernel/loader.cpp
++++ b/kernel/loader.cpp
+@@ -34,6 +34,7 @@
+ #include "darwin.h"
+ #include "gpu.h"
+ #include "isa_compat.h"
++#include "lazy.h"
+ #include "log.h"
+ #include "memobj.h"
+ #include "macho.h"
+@@ -365,6 +366,7 @@ void map_cache_file(const char* host_path, bool first) {
+     void* r = mmap(reinterpret_cast<void*>(cm.addr), cm.size, to_host_prot(cm.init_prot),
+                    MAP_PRIVATE | MAP_FIXED, fd, static_cast<off_t>(cm.file_off));
+     if (r == MAP_FAILED) fatal("map %s @%#llx: %s", host_path, (unsigned long long)cm.addr, strerror(errno));
++    lazy::add_mapping(cm.addr, cm.size, cm.file_off, to_host_prot(cm.init_prot), fd, host_path);
+     vm::mark(cm.addr, cm.size, true);
+     memobj::bump_maps_gen();
+     if ((cm.init_prot & 4) && g_nexec_maps < kMaxExecMaps) {
+@@ -535,6 +537,8 @@ void apply_cache_words(const char* host_dir, const char* file) {
+     words[count++] = {addr, static_cast<uint32_t>(w)};
+     line = *end ? end + 1 : end;
+   }
++  // Lazy store: the words' pages are fetched first (this runs before the fault handler).
++  for (int i = 0; i < count; i++) lazy::fill(words[i].addr, 4);
+   for (int i = 0; i < count; i++)
+     if (*reinterpret_cast<uint32_t*>(words[i].addr) != words[i].word &&
+         !vm::write_code(words[i].addr, &words[i].word, 4))
+@@ -583,9 +587,11 @@ void set_counter_rate() {
+       0x22C231B98,  // VoiceProcessor
+       0x2C0DB7CD8,  // caulk
+   };
++  // Lazy store: the constants' pages are fetched first (this runs before the fault handler).
+   auto holds = [](uint64_t addr, double v) {
+-    return vm::range_in_guest(addr, sizeof v) && !vm::is_free(addr, sizeof v) &&
+-           memcmp(reinterpret_cast<void*>(addr), &v, sizeof v) == 0;
++    if (!vm::range_in_guest(addr, sizeof v) || vm::is_free(addr, sizeof v)) return false;
++    lazy::fill(addr, sizeof v);
++    return memcmp(reinterpret_cast<void*>(addr), &v, sizeof v) == 0;
+   };
+   bool known = true;
+   for (uint64_t a : kSecondsPerTick) known = known && holds(a, 1 / kPhoneRate);
+@@ -829,6 +835,7 @@ bool read_tsd_index(int dir, int map, TSDSites& sites) {
+     const uint32_t reg = entry & 31;
+     if (pc >= g_corecrypto.lo && pc < g_corecrypto.hi) continue;
+     // Cache overlays may have replaced a site since preparation.
++    lazy::fill(pc, 4);
+     if (*reinterpret_cast<const uint32_t*>(pc) == (kMovFromX18 | reg)) sites.emplace_back(pc, reg);
+   }
+   return true;
+@@ -855,6 +862,7 @@ bool map_tsd_run(const TSDSites& patches, size_t begin, size_t end, vm::Range ma
+   // leave the original mapping intact for the ordinary patch path.
+   uint8_t buf[vm::kPage];
+   for (uint64_t page = lo; page < hi; page += vm::kPage) {
++    lazy::fill(page, sizeof buf);
+     memcpy(buf, reinterpret_cast<const void*>(page), sizeof buf);
+     while (begin < end && patches[begin].first < page + vm::kPage) {
+       memcpy(buf + (patches[begin].first - page), &patches[begin].second, 4);
+@@ -901,6 +909,7 @@ void patch_tsd_branches(TSDSites& patches, vm::Range mapping) {
+       for (size_t k = i; k < j; ++k) patches[pending++] = patches[k];
+     }
+     i = j;
++
+   }
+   patches.resize(pending);
+   patch_pages_words(patches);
+@@ -930,6 +939,7 @@ void patch_tsd_reads(int dir, const std::vector<vm::Range>& legacy) {
+     for (auto text : legacy) {
+       if (text.lo < r.lo || text.hi > r.hi) continue;
+       sites.clear();
++      lazy::fill(text.lo, text.hi - text.lo);
+       for (uint64_t pc = text.lo; pc + 4 <= text.hi; pc += 4) {
+         const uint32_t insn = *reinterpret_cast<const uint32_t*>(pc);
+         if (is_tsd_read(insn)) sites.emplace_back(pc, insn & 31);
+@@ -967,9 +977,13 @@ void patch_shared_cache_fast_svc(std::vector<vm::Range>& tsd_text, std::vector<T
+                     strcmp(name, "/usr/lib/system/libdispatch.dylib") == 0;
+     if (!do_tpidr && !do_tsd) continue;
+ 
++    // Lazy store: the image's header and code are fetched first (this runs before the fault
++    // handler).
++    lazy::fill(info.address, sizeof(uint32_t) * 8);
+     uint32_t mh[8];
+     memcpy(mh, reinterpret_cast<const void*>(info.address), sizeof mh);
+     if (mh[0] != 0xFEEDFACF || mh[5] > (1u << 20)) continue;
++    lazy::fill(info.address + 32, mh[5]);
+     const uint8_t* cmds = reinterpret_cast<const uint8_t*>(info.address + 32);
+ 
+     std::vector<uint64_t> svc_sites;
+@@ -1002,6 +1016,7 @@ void patch_shared_cache_fast_svc(std::vector<vm::Range>& tsd_text, std::vector<T
+                 tsd_text.push_back({saddr, saddr + ssize});
+             }
+             if (!do_tpidr) continue;
++            lazy::fill(saddr, ssize);
+             const auto* w = reinterpret_cast<const uint32_t*>(saddr);
+             uint64_t nw = ssize / 4;
+             for (uint64_t i = 0; i < nw; ++i) {
+@@ -1080,9 +1095,11 @@ vm::Range image_text(const char* name) {
+     struct { uint64_t address, mod_time, inode; uint32_t path_offset, pad; } info;
+     memcpy(&info, reinterpret_cast<const void*>(base + images[0] + idx * sizeof info), sizeof info);
+     if (strcmp(reinterpret_cast<const char*>(base + info.path_offset), name) != 0) continue;
++    lazy::fill(info.address, sizeof(uint32_t) * 8);  // Lazy store: before the fault handler.
+     uint32_t mh[8];
+     memcpy(mh, reinterpret_cast<const void*>(info.address), sizeof mh);
+     if (mh[0] != 0xFEEDFACF || mh[5] > (1u << 20)) return {};
++    lazy::fill(info.address + 32, mh[5]);
+     const uint8_t* cmds = reinterpret_cast<const uint8_t*>(info.address + 32);
+     for (uint32_t at = 0, k = 0; k < mh[4] && at + 8 <= mh[5]; ++k) {
+       uint32_t cmd = rd<uint32_t>(cmds + at), len = rd<uint32_t>(cmds + at + 4);
+@@ -1137,6 +1154,7 @@ void reserve_pacga_regions() {
+ 
+ }  // namespace
+ 
++
+ namespace {
+ struct KnownFile { uint64_t dev, ino; char path[path::kMax]; };
+ 
+@@ -1213,6 +1231,8 @@ void map_shared_cache(const char* guest_dir) {
+   g_cache_index.clear();
+   g_nexec_maps = 0;
+   snprintf(g_cache_dir, sizeof g_cache_dir, "%s", guest_dir);
++  lazy::reset();
++  lazy::start();
+   char host[path::kMax];
+   if (path::resolve(guest_dir, true, host) != 0) fatal("cache dir %s", guest_dir);
+   DIR* d = opendir(host);
+@@ -1350,6 +1370,7 @@ void reset_and_map_shared_cache(const char* guest_dir) {
+   if (g_cache_ready && g_cache_metal == needs_metal() && g_cache_cpu_apps == needs_cpu_apps() &&
+       !vm::ro_cache_dirty() && strcmp(guest_dir, g_cache_dir) == 0) {
+     vm::reset_keeping(g_ro_ranges, g_nro_ranges);
++    lazy::drop_files();
+     g_nknown = 0;
+     register_file(g_cache.dev, g_cache.ino, cache_guest_path());
+     for (int f = 0; f < g_nwr_files; ++f) {
+@@ -1362,6 +1383,7 @@ void reset_and_map_shared_cache(const char* guest_dir) {
+                        MAP_PRIVATE | MAP_FIXED, fd, static_cast<off_t>(wm.file_off));
+         if (r == MAP_FAILED)
+           fatal("remap %s @%#llx: %s", g_wr_files[f], (unsigned long long)wm.addr, strerror(errno));
++        lazy::remap(wm.addr, wm.size, wm.file_off, to_host_prot(wm.init_prot), fd);
+         vm::mark(wm.addr, wm.size, true);
+       }
+       close(fd);
+@@ -1502,6 +1524,11 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
+   *out = Image{};
+   char host[path::kMax], canonical[path::kMax];
+   if (int e = path::resolve(guest_path, true, host, canonical)) return e;
++  // A large executable of the lazy store comes in pieces (dyld, whose code is all scanned
++  // here, whole): its header and commands now, its segments' pieces when touched.
++  const bool pieces = filetype == 2 && lazy::partial(host);
++  if (pieces) lazy::fetch(host, 0, 64 << 10);
++  else lazy::complete(host);
+   trap::VolumeAccess opening(host);
+   if (!opening) return darwin::EBUSY_;
+   int fd = open(host, O_RDONLY | O_CLOEXEC);
+@@ -1514,6 +1541,11 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
+     close(fd);
+     return 8;  // ENOEXEC
+   }
++  // A fat file's slice header may lie past the first piece: fetched, then read again.
++  if (pieces && base > (64 << 10) - macho::kHeaderSize) {
++    lazy::fetch(host, base, macho::kHeaderSize);
++    if (pread(fd, hdr, sizeof hdr, static_cast<off_t>(base)) != sizeof hdr) { close(fd); return 8; }
++  }
+   const macho::Header header = macho::parse_header(hdr);
+   if (header.magic != macho::kMagic64 || header.cputype != macho::kCpuTypeArm64 ||
+       header.filetype != filetype) {
+@@ -1527,6 +1559,7 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
+     close(fd);
+     return 8;  // ENOEXEC
+   }
++  if (pieces) lazy::fetch(host, base + macho::kHeaderSize, sizeofcmds);
+   std::vector<uint8_t> command_bytes(sizeofcmds);
+   uint8_t* cmds = command_bytes.data();
+   if (!pread_all(fd, cmds, sizeofcmds, base + macho::kHeaderSize)) { close(fd); return 8; }
+@@ -1609,7 +1642,7 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
+   constexpr uint64_t kMaxPrefetchRo = readahead::kMaxExePrefetch;
+   if (filetype == 2) {
+     g_prefetch.count = 0;
+-    if (g_cache_ready && !g_cache_index.empty()) {
++    if (!lazy::enabled() && g_cache_ready && !g_cache_index.empty()) {
+       readahead::parse_macho_dylib_loads(cmds, ncmds, sizeofcmds, true, [&](std::string_view dep) {
+         const uint64_t dep_mh =
+             readahead::find_cache_image(g_cache_index.data(), g_cache_index.size(), g_cache.base, dep);
+@@ -1664,6 +1697,12 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
+               for (uint32_t i : *candidates) {
+                 if (rewrite_thread_read(w[i])) flush_word(w + i);
+               }
++            } else if (pieces) {
++              struct Seg { uint64_t vmaddr, fileoff; } seg{vmaddr, base + fileoff};
++              lazy::each_data(host, base + fileoff, filesize, [](uint64_t o, uint64_t n, void* ctx) {
++                auto* s = static_cast<Seg*>(ctx);
++                rewrite_tpidrro(s->vmaddr + (o - s->fileoff), n & ~3ull);
++              }, &seg);
+             } else {
+               rewrite_tpidrro(vmaddr, filesize);
+             }
+@@ -1704,7 +1743,8 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
+           }
+           mprotect(r, mapped, prot);
+           if (seq_scan) (void)madvise(r, mapped, MADV_NORMAL);
+-          if (filetype == 2 && !(initprot & 4) && (initprot & 1) &&
++          if (pieces) lazy::map_code(vmaddr, filesize, base + fileoff, prot, initprot & 4, host);
++          if (!pieces && !lazy::enabled() && filetype == 2 && !(initprot & 4) && (initprot & 1) &&
+               prefetched_ro < kMaxPrefetchRo) {
+             const uint64_t take = readahead::advise_willneed_chunked(
+                 reinterpret_cast<uint64_t>(r), mapped, kMaxPrefetchRo - prefetched_ro,
+@@ -1747,7 +1787,10 @@ int map_executable(const char* guest_path, Image* out) { return map_macho(guest_
+ int map_dylinker(const char* guest_path, Image* out) { return map_macho(guest_path, 7, out); }
+ 
+ void start_cache_prefetch() {
+-  if (!g_cache_ready || g_prefetch.count == 0) return;
++  // Streamed/lazy roots map unfetched dyld_shared_cache pages PROT_NONE.
++  // prefetch_worker_main runs on a host pthread (no ThreadHost/sigaltstack),
++  // so dereferencing cold Mach-O headers there causes a fatal recursive SIGSEGV.
++  if (!g_cache_ready || g_prefetch.count == 0 || lazy::enabled()) return;
+   uint32_t expected = CachePrefetchState::kIdle;
+   if (!g_prefetch.state.compare_exchange_strong(expected, CachePrefetchState::kRunning,
+                                                 std::memory_order_acq_rel))
+diff --git a/kernel/log.cpp b/kernel/log.cpp
+index 4cc0f19da..7752889fa 100644
+--- a/kernel/log.cpp
++++ b/kernel/log.cpp
+@@ -2,8 +2,11 @@
+ 
+ #include "log.h"
+ 
++#include <linux/falloc.h>
+ #include <sys/stat.h>
+ 
++#include <atomic>
++#include <cerrno>
+ #include <cstring>
+ 
+ #include <cstdio>
+@@ -66,6 +69,31 @@ bool is_log_file(int fd, const char* path) {
+   return r == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+ }
+ 
++namespace {
++// Keep the first kHead bytes and at least the last kTail bytes of ikernel.log
++// (LogShare.java reads both ends); punch a sparse hole between them so long
++// per-app recordings stay bounded to ~55 MiB on disk.
++constexpr off_t kHead = 16 << 20, kTail = 32 << 20, kStep = 4 << 20;
++std::atomic<uint32_t> g_written{0};
++std::atomic<off_t> g_hole_end{kHead};
++
++void trim_log(uint32_t bytes) {
++  constexpr uint32_t kLook = 1 << 20;
++  if (g_written.fetch_add(bytes, std::memory_order_relaxed) + bytes < kLook) return;
++  g_written.store(0, std::memory_order_relaxed);
++  const int before = errno;
++  struct stat st;
++  if (fstat(kLogFd, &st) == 0 && S_ISREG(st.st_mode)) {
++    const off_t end = (st.st_size - kTail) & ~off_t{0xffff};
++    const off_t from = g_hole_end.load(std::memory_order_relaxed);
++    if (end >= from + kStep &&
++        fallocate(kLogFd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, from, end - from) == 0)
++      g_hole_end.store(end, std::memory_order_relaxed);
++  }
++  errno = before;
++}
++}  // namespace
++
+ void vlogf(const char* fmt, va_list ap) {
+   char buf[4608];
+   int n = vsnprintf(buf, sizeof buf - 1, fmt, ap);
+@@ -74,6 +102,7 @@ void vlogf(const char* fmt, va_list ap) {
+   if (n == 0 || buf[n - 1] != '\n') buf[n++] = '\n';
+   ssize_t ignored = write(kLogFd, buf, n);
+   (void)ignored;
++  trim_log(static_cast<uint32_t>(n));
+ }
+ 
+ void logf(const char* fmt, ...) {
+diff --git a/kernel/main.cpp b/kernel/main.cpp
+index 68a801da9..1b247aa90 100644
+--- a/kernel/main.cpp
++++ b/kernel/main.cpp
+@@ -294,7 +294,10 @@ int main(int argc, char** argv) {
+                 !strcmp(program, "/sbin/launchd");
+     if (g_carplay) bluetooth::wireless_iap = true;
+   }
+-  if (device_model && !identity::configure_device_model(device_model)) usage();
++  if (device_model) {
++    if (!identity::configure_device_model(device_model)) usage();
++    commpage::set_cpu_family(identity::get().cpu_family);
++  }
+   if (display) {
+     if (!identity::configure_display(display)) usage();
+     // 和 --panel 共用显示时序更新，避免缩放后仍上报固件的原始尺寸。
+@@ -365,6 +368,7 @@ int main(int argc, char** argv) {
+   if (bluetooth::socket_path) bluetooth::audio::init();
+   trap::init_status_lock();  // serialize file status flag updates across guest processes
+   hostlink::init_brightness();  // before fork: guest backlight publishes into shm for the panel
++  hostlink::init_panel_visibility();  // before fork: panel client attachment state for guests
+   hostlink::init();
+   trap::init_ino_cache();  // before the first fork: shared fsgetpath/openbyid inode cache
+   // The disk images' volumes an earlier boot left: gone. Only by the macOS system's own boot
+diff --git a/kernel/memobj.cpp b/kernel/memobj.cpp
+index 51b3c52e4..11146980e 100644
+--- a/kernel/memobj.cpp
++++ b/kernel/memobj.cpp
+@@ -29,6 +29,7 @@
+ 
+ #include "entry_maps.h"
+ #include "fileport.h"
++#include "flush.h"
+ #include "ipc.h"
+ #include "isa_compat.h"
+ #include "lock.h"
+@@ -36,10 +37,12 @@
+ #include "maps_reader.h"
+ #include "open_guard.h"
+ #include "path.h"
++#include "plain_pages.h"
+ #include "proc.h"
+ #include "region_notes.h"
+ #include "shm.h"
+ #include "signals.h"
++#include "lazy.h"
+ #include "vm.h"
+ 
+ namespace idroid::memobj {
+@@ -131,7 +134,7 @@ struct LocalMap {
+   bool immutable;     // true => entry_id is an immutable CoW snapshot
+ };
+ 
+-RegionNotes g_regions;
++Notes g_regions;
+ // The same kind of notes for what vm::map_anon has just made readable and writable, which only
+ // make_entry reads: Core Animation shares each new buffer it allocates (VM_SHARE), and a share
+ // of memory noted here needs no walk of /proc/self/maps for its protections. Kept apart from
+@@ -969,6 +972,7 @@ int read_guest_bytes(void* dst, uint64_t src, uint64_t len, Fault fault) {
+       off += static_cast<uint64_t>(got);
+       continue;
+     }
++    if (lazy::fill(src + off, 1)) continue;  // a part of the dyld cache not fetched yet
+     if (int kr = fault(src + off, got < 0 ? errno : EFAULT); kr) return kr;
+     const uint64_t skip = std::min(len - off, kHostPage - ((src + off) & (kHostPage - 1)));
+     memset(static_cast<uint8_t*>(dst) + off, 0, skip);
+@@ -1969,8 +1973,10 @@ bool handle_write_fault(int sig, int si_code, uint64_t pc, uint64_t addr) {
+ 
+ bool prepare_write(uint64_t addr, uint64_t len) {
+   if (!len) return false;
++  // A buffer in a part of the dyld cache not fetched yet: the host's kernel saw EFAULT.
++  const bool fetched = lazy::fill(addr, len);
+   bool changed = gpu::prepare_write(addr, len);
+-  if (g_cow_count.load(std::memory_order_relaxed) == 0) return changed;
++  if (g_cow_count.load(std::memory_order_relaxed) == 0) return changed || fetched;
+   uint64_t hi = addr + len;
+   if (hi < addr) return changed;
+   LocalGuard lg;
+@@ -1986,7 +1992,7 @@ bool prepare_write(uint64_t addr, uint64_t len) {
+     }
+   }
+   if (changed) bump_maps_gen();
+-  return changed;
++  return changed || fetched;
+ }
+ 
+ void note_region(uint64_t addr, uint64_t len) { g_regions.add(addr, addr + vm::round_up(len)); }
+@@ -2415,7 +2421,7 @@ int make_entry(uint64_t* size, uint64_t offset, uint32_t permission, uint32_t pa
+     bool fresh = false;
+     if (!want_copy) {
+       uint64_t flo = 0, fhi = 0;
+-      if (g_fresh.find(addr, &flo, &fhi) && addr + len <= fhi) {
++      if (g_plain.all(addr, addr + len) || (g_fresh.find(addr, &flo, &fhi) && addr + len <= fhi)) {
+         fresh = true;
+         if (g_local_count.load(std::memory_order_relaxed)) {
+           LocalGuard lg;
+@@ -3000,8 +3006,10 @@ int remap(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t flags, uint6
+       return 2;  // KERN_PROTECTION_FAILURE
+     }
+   }
+-  if (dst_prot & PROT_EXEC)
+-    clear_code_cache(addr, len);
++  if (dst_prot & PROT_EXEC) {
++    if (shared) flush::present(addr, addr + len);
++    else clear_code_cache(addr, len);
++  }
+   if (!shared) bump_maps_gen();
+   *addr_io = addr + off_in_page;
+   *cur = dst_prot;
+diff --git a/kernel/path.cpp b/kernel/path.cpp
+index 8c433b1c0..486cf9449 100644
+--- a/kernel/path.cpp
++++ b/kernel/path.cpp
+@@ -276,6 +276,19 @@ void fork_child() {
+   t_cwd.clear();
+ }
+ 
++namespace {
++bool (*g_make_name)(const char*);
++bool (*g_more_names)(const char*);
++}  // namespace
++
++void set_names(bool (*make)(const char*), bool (*more)(const char*)) {
++  g_make_name = make;
++  g_more_names = more;
++}
++
++bool more_names(const char* host_dir) { return g_more_names && g_more_names(host_dir); }
++
++
+ // Use only on hosts known to allow openat2 (some Android syscall filters
+ // predate it). Check the entire spelling on every lookup. In particular, no
+ // cached assumption about a writable directory survives a rename or symlink
+@@ -283,7 +296,7 @@ void fork_child() {
+ static bool direct_lookup(const char* path, size_t n, bool follow_last, char* host,
+                           struct stat* st_out, bool* have_st) {
+ #if defined(SYS_openat2) && defined(RESOLVE_NO_SYMLINKS)
+-  if (!darwin::g_macos_ssv || path[0] != '/' || n < 10 || path[n - 1] == '/') return false;
++  if (g_make_name || !darwin::g_macos_ssv || path[0] != '/' || n < 10 || path[n - 1] == '/') return false;
+   if (strncmp(path, "/Users/", 7) && strncmp(path, "/Applications/", 14) &&
+       strncmp(path, "/Library/", 9) && strncmp(path, "/private/var/", 13)) return false;
+   for (size_t i = 0; i < n; ++i) {
+@@ -385,6 +398,7 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
+   }
+   int links = 0;
+   size_t pos = 0;
++  bool lazy_gone = false;  // a component was not there: nothing under it is
+   while (true) {
+     while (pending[pos] == '/') ++pos;
+     if (!pending[pos]) break;
+@@ -409,7 +423,10 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
+     if (!append(out, &olen, pending + pos, n)) return darwin::ENAMETOOLONG_;
+     pos = end;
+     const bool firmlink = is_data_firmlink(out);
+-    if (last && !follow_last && !firmlink) break;
++    if (last && !follow_last && !firmlink) {
++      if (g_make_name && !lazy_gone && to_host(out, tmp)) g_make_name(tmp);
++      break;
++    }
+     // A lookup that may pass through no link is left to the walk below, which answers it.
+     const bool cacheable = !prefixed && !no_link_anywhere && is_cacheable_system_path(out, olen);
+     uint64_t ch = 0;
+@@ -435,12 +452,15 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
+     }
+     if (!to_host(out, tmp)) return darwin::ENAMETOOLONG_;
+     struct stat st;
+-    if (gone || lstat(tmp, &st) != 0) {
++    if (gone || (lstat(tmp, &st) != 0 &&
++                 (lazy_gone || errno != ENOENT || !g_make_name || !g_make_name(tmp) || lstat(tmp, &st) != 0))) {
++      lazy_gone = true;
+       // Nothing can appear on a Mac's sealed volume, so what is missing there stays so: dyld
+       // asks for every library of the shared cache by name, at each launch.
+       if (!gone && errno == ENOENT) {
+         gone = true;
+-        if (cacheable && darwin::g_macos_ssv) sys_cache_insert(out, olen, ch, cgen, 3, nullptr, 0);
++        if (cacheable && darwin::g_macos_ssv && !g_make_name)
++          sys_cache_insert(out, olen, ch, cgen, 3, nullptr, 0);
+       }
+       if (last && missing) *missing = gone;
+       // Once an intermediate component does not exist (ENOENT), none of its
+diff --git a/kernel/path.h b/kernel/path.h
+index 60466b804..ba378af1a 100644
+--- a/kernel/path.h
++++ b/kernel/path.h
+@@ -189,6 +189,11 @@ int resolve_stat(const char* guest, bool follow_last, char* host_out, struct sta
+ // the sealed macOS system volume. Zero for a miss, a link or a mutable path.
+ uint64_t cached_sealed_directory_inode(const char* guest);
+ 
++// Lazy names (names.h): make has a host path that is not there made if it is listed; more says
++// whether entries of a host folder are not made yet. Null when there are none.
++void set_names(bool (*make)(const char*), bool (*more)(const char*));
++bool more_names(const char* host_dir);
++
+ // Resolved host paths. After link fails, return the Linux errno or zero for
+ // a shared WebKit cache body (NetworkCache on iOS, WebKitCache on macOS),
+ // /private/var/jb backups, or same-directory target-derived `.tmp` staged
+diff --git a/kernel/proc.cpp b/kernel/proc.cpp
+index 0b390c85b..91466ed97 100644
+--- a/kernel/proc.cpp
++++ b/kernel/proc.cpp
+@@ -47,6 +47,9 @@
+ #include <vector>
+ 
+ #include "commpage.h"
++#include "crypto_check.h"
++#include "lazy.h"
++#include "names.h"
+ #include "diskimage.h"
+ #include "cred.h"
+ #include "cpu_topo.h"
+@@ -638,6 +641,43 @@ void exec_affinity(const char* path) {
+ // The strings added to a program's environment, into `out` (room for 20): the --system-env
+ // ones, the --guest-env ones unless --only names other programs (some daemons do not survive
+ // a changed environment), and the panel's, which every program gets. Returns how many.
++bool user_app_executable(const char* gpath, size_t* app_prefix_len = nullptr) {
++  if (!gpath) return false;
++  const bool user_bundle = strncmp(gpath, "/var/containers/Bundle/Application/", 35) == 0 ||
++                           strncmp(gpath, "/private/var/containers/Bundle/Application/", 43) == 0;
++  if (!user_bundle || strstr(gpath, ".appex/") != nullptr || strstr(gpath, "/Frameworks/") != nullptr)
++    return false;
++  const char* app_dir = strstr(gpath, ".app/");
++  if (!app_dir) return false;
++  const size_t prefix_len = static_cast<size_t>((app_dir - gpath) + 5);
++  if (strchr(gpath + prefix_len, '/') != nullptr) return false;
++  if (app_prefix_len) *app_prefix_len = prefix_len;
++  return true;
++}
++
++bool system_ui_app_executable(const char* gpath) {
++  if (!gpath) return false;
++  if (strncmp(gpath, "/Applications/", 14) != 0) return false;
++  if (strstr(gpath, ".appex/") != nullptr || strstr(gpath, "/Frameworks/") != nullptr) return false;
++  const char* app_dir = strstr(gpath, ".app/");
++  if (!app_dir) return false;
++  const size_t prefix_len = static_cast<size_t>((app_dir - gpath) + 5);
++  return strchr(gpath + prefix_len, '/') == nullptr;
++}
++
++bool flutter_app_executable(const char* gpath) {
++  size_t prefix_len = 0;
++  if (!user_app_executable(gpath, &prefix_len)) return false;
++  char opt_out[path::kMax];
++  if (path::resolve("/private/var/idroid/allow-wide-gamut", true, opt_out) == 0 && access(opt_out, F_OK) == 0)
++    return false;
++  char fw_guest[path::kMax], fw_host[path::kMax];
++  const int written = snprintf(fw_guest, sizeof fw_guest, "%.*sFrameworks/Flutter.framework/Flutter",
++                               static_cast<int>(prefix_len), gpath);
++  if (written <= 0 || static_cast<size_t>(written) >= sizeof fw_guest) return false;
++  return path::resolve(fw_guest, true, fw_host) == 0 && access(fw_host, R_OK) == 0;
++}
++
+ int guest_env(const char* gpath, const char** out) {
+   int n = 0;
+   const bool traced = only_matches(gpath);
+@@ -722,6 +762,41 @@ int guest_env(const char* gpath, const char** out) {
+     if (path::resolve("/usr/libexec/idroid-sensors.dylib", true, host) == 0 && access(host, R_OK) == 0)
+       out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-sensors.dylib";
+   }
++  if (!strcmp(gpath, "/usr/libexec/idroid-daemon")) {
++    char host[path::kMax];
++    if (path::resolve("/usr/libexec/ipa-register.dylib", true, host) == 0 && access(host, R_OK) == 0)
++      out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/ipa-register.dylib";
++  }
++  const bool is_user_app = user_app_executable(gpath);
++  const bool is_ui_app = is_user_app || system_ui_app_executable(gpath);
++  if (is_ui_app) {
++    int sensors_idx = -1;
++    for (int i = 0; i < n; ++i) {
++      if (strcmp(out[i], "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-sensors.dylib") == 0) {
++        sensors_idx = i;
++      } else if (std::string_view(out[i]).starts_with("DYLD_INSERT_LIBRARIES=")) {
++        return n;
++      }
++    }
++    char no_back[path::kMax], no_clip[path::kMax], host[path::kMax];
++    const bool back_enabled =
++        !(path::resolve("/private/var/idroid/no-back-bridge", true, no_back) == 0 && access(no_back, F_OK) == 0);
++    const bool clip_enabled =
++        !(path::resolve("/private/var/idroid/no-clipboard-sync", true, no_clip) == 0 && access(no_clip, F_OK) == 0);
++    if ((back_enabled || clip_enabled) &&
++        path::resolve("/usr/libexec/ipabox-back.dylib", true, host) == 0 && access(host, R_OK) == 0) {
++      if (sensors_idx >= 0)
++        out[sensors_idx] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-sensors.dylib:/usr/libexec/ipabox-back.dylib";
++      else
++        out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/ipabox-back.dylib";
++    } else if (is_user_app && flutter_app_executable(gpath) &&
++               path::resolve("/usr/libexec/ipabox-flutter.dylib", true, host) == 0 && access(host, R_OK) == 0) {
++      if (sensors_idx >= 0)
++        out[sensors_idx] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-sensors.dylib:/usr/libexec/ipabox-flutter.dylib";
++      else
++        out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/ipabox-flutter.dylib";
++    }
++  }
+   return n;
+ }
+ 
+@@ -1520,6 +1595,7 @@ static void clear_assumed_identity();
+     auto dir_has_dylib = [](const char* gdir) -> bool {
+       char hp[path::kMax];
+       if (path::resolve(gdir, true, hp) != 0) return false;
++      names::listing(hp);
+       DIR* dir = opendir(hp);
+       if (!dir) return false;
+       bool found = false;
+@@ -1704,6 +1780,7 @@ static void clear_assumed_identity();
+   trap::end_open_exec();
+   trap::reset_darwin_proc_prio();
+   ILOG(kLoad, "exec %s: fd0 %s", resolved, fcntl(0, F_GETFD) >= 0 ? "open" : "closed");
++  lazy::exec(resolved);
+   bsd_aio::reset();
+   gpu::reset();
+   loader::stop_cache_prefetch();
+@@ -1712,6 +1789,7 @@ static void clear_assumed_identity();
+   sysv_shm::release(self_pid());
+   iosurface::reset();
+   commpage::install();
++  crypto_check::exec(resolved, argc, argv);
+   loader::Image exe;
+   if (int e = loader::map_executable(resolved, &exe)) {
+     logf("ikernel: cannot load %s: errno %d", resolved, e);
+@@ -1866,11 +1944,12 @@ static void clear_assumed_identity();
+ 
+   ILOG(kLoad, "exec %s: dyld %#llx sp %#llx", resolved, (unsigned long long)dyld.entry,
+        (unsigned long long)sp);
++  lazy::record_cache();
+   threads::GuestRegs r{};
+   r.pc = dyld.entry;
+   r.sp = sp;
+   wait_task_hold();  // pid_suspend while this process was being made
+-  if (readahead::should_prefetch_app(resolved, spawned_as_app())) {
++  if (!lazy::enabled() && readahead::should_prefetch_app(resolved, spawned_as_app())) {
+     readahead::begin_launch_window();
+     loader::start_cache_prefetch();
+   }
+@@ -1936,6 +2015,7 @@ void on_exit(int status) {
+   if (g) {
+     if (self().pid == 1 || log_on(Log::kLoad))
+       logf("ikernel: pid %d (%s) exits, status %#x", self().pid, self().path, status);
++    crypto_check::exit(status);
+     if (Table::TweakDaemon* daemon =
+             self().tweak_injected && self().tweak_daemon ? &g->tweak_daemons[self().tweak_daemon - 1] : nullptr) {
+       // launchd starts a crashed daemon again; one that crashes with tweaks every time
+diff --git a/kernel/signals.cpp b/kernel/signals.cpp
+index 276e0a8b7..bf86bfc6c 100644
+--- a/kernel/signals.cpp
++++ b/kernel/signals.cpp
+@@ -45,6 +45,7 @@
+ #include "loader.h"
+ #include "lock.h"
+ #include "log.h"
++#include "lazy.h"
+ #include "memobj.h"
+ #include "proc.h"
+ #include "pthread_cancel.h"
+@@ -807,6 +808,19 @@ inline void call_leave(ThreadHost* th, ucontext_t* uc) {
+   if (__builtin_expect(work != 0, 0)) deliver_pending_guest_signal(th, uc);
+ }
+ 
++// lazy::on_fault, with the wait for the store counted as a system call: thread_suspend can take the
++// thread there, and the thread then stops before its access goes again.
++bool fetch_fault(ucontext_t* uc, uint64_t addr) {
++  ThreadHost* th = vm::in_guest(uc->uc_mcontext.pc) ? current_thread() : nullptr;
++  if (!th) return lazy::on_fault(addr);
++  call_enter(th, uc);
++  const bool fetched = lazy::on_fault(addr);
++  const int32_t was = __atomic_exchange_n(&th->call_state, 0, __ATOMIC_SEQ_CST);
++  if (was == 2 || load(&th->suspend_count) > 0) park(th, uc);
++  th->in_call = nullptr;
++  return fetched;
++}
++
+ }  // namespace
+ 
+ void stop_if_suspended(ThreadHost* th, ucontext_t* uc) {
+@@ -1618,6 +1632,33 @@ void log_guest_frames(uint64_t fp) {
+ 
+ namespace {
+ 
++// Async-signal-safe frame-pointer walk for host (libikernel.so) frames.
++void log_host_frames(const ucontext_t* uc) {
++  const uint64_t base = static_cast<uint64_t>(getauxval(AT_PHDR)) & ~0xfffull;
++  const uint64_t pc = uc->uc_mcontext.pc;
++  const uint64_t lr = uc->uc_mcontext.regs[30];
++  const uint64_t sp = uc->uc_mcontext.sp;
++  uint64_t fp = uc->uc_mcontext.regs[29];
++  auto off = [base](uint64_t a) -> uint64_t { return (base && a >= base) ? (a - base) : a; };
++  logf("  host pc %#llx (+%#llx) lr %#llx (+%#llx)",
++       (unsigned long long)pc, (unsigned long long)off(pc),
++       (unsigned long long)lr, (unsigned long long)off(lr));
++  const uint64_t stack_limit = sp + (256ull << 10);
++  if (stack_limit < sp) return;
++  for (int i = 0; i < 24 && (fp & 7) == 0 && fp >= sp && fp + 16 <= stack_limit && !vm::in_guest(fp); ++i) {
++    uint64_t pair[2];
++    memcpy(pair, reinterpret_cast<const void*>(fp), sizeof pair);
++    const uint64_t ret = pair[1] & 0x0000007FFFFFFFFFull;
++    logf("  host %2d %#llx (+%#llx)", i, (unsigned long long)ret, (unsigned long long)off(ret));
++    if (pair[0] <= fp || pair[0] + 16 > stack_limit) break;
++    fp = pair[0];
++  }
++}
++
++}  // namespace
++
++namespace {
++
+ // A C string of the guest's, for the log: up to cap - 1 bytes, as far as it can be read.
+ void read_guest_string(uint64_t addr, char* out, size_t cap) {
+   size_t n = 0;
+@@ -2031,6 +2072,10 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
+   int saved = errno;
+   int self = static_cast<int>(gettid());
+   if (si->si_code == SI_USER) {
++    const uint64_t host_base = static_cast<uint64_t>(getauxval(AT_PHDR)) & ~0xfffull;
++    logf("ikernel: thread dump (%s pid %d host_pid %d dsc_base %#llx host_base %#llx):",
++         g_exe_path, proc::self_pid(), static_cast<int>(getpid()),
++         (unsigned long long)loader::g_cache.base, (unsigned long long)host_base);
+     int fd = open("/proc/self/task", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+     char buf[4096];
+     for (long n; fd >= 0 && (n = syscall(SYS_getdents64, fd, buf, sizeof buf)) > 0;) {
+@@ -2056,6 +2101,7 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
+   ucontext_t* g = vm::in_guest(uc->uc_mcontext.pc) ? uc : th ? th->in_call : nullptr;
+   if (!g) {
+     logf("ikernel: thread %d (%s pid %d): not in guest code", self, g_exe_path, proc::self_pid());
++    log_host_frames(uc);
+   } else {
+     auto& m = g->uc_mcontext;
+     logf("ikernel: thread %d (%s pid %d): %s pc %#llx lr %#llx x16 %lld x0 %#llx x1 %#llx x2 %#llx", self,
+@@ -2063,6 +2109,7 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
+          (unsigned long long)m.regs[30], (long long)m.regs[16], (unsigned long long)m.regs[0],
+          (unsigned long long)m.regs[1], (unsigned long long)m.regs[2]);
+     log_guest_frames(m.regs[29]);
++    if (g != uc) log_host_frames(uc);
+   }
+   errno = saved;
+ }
+@@ -2246,6 +2293,13 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx, int fr
+     }
+     return;
+   }
++  // A part of the dyld cache not fetched yet: the store fetches it, and the access goes again.
++  if (sig == SIGSEGV || sig == SIGBUS) {
++    const int saved_errno = errno;
++    const bool fetched = fetch_fault(uc, reinterpret_cast<uint64_t>(si->si_addr));
++    errno = saved_errno;
++    if (fetched) return;
++  }
+   if (sig == SIGSEGV) {
+     // Preserve host errno if a synchronous fault happens inside a kernel syscall helper.
+     const int saved_errno = errno;
+diff --git a/kernel/trap.cpp b/kernel/trap.cpp
+index 41955c7c6..63e09b414 100644
+--- a/kernel/trap.cpp
++++ b/kernel/trap.cpp
+@@ -13,6 +13,7 @@
+ #include "darwin.h"
+ #include "gen/trap_names.inc"
+ #include "launch_boost.h"
++#include "lazy.h"
+ #include "log.h"
+ #include "pthread_cancel.h"
+ #include "signals.h"
+@@ -178,14 +179,21 @@ static void call(ucontext_t* uc) {
+   }
+   const bool cancelable = c.th != nullptr && is_cancelable_bsd(n, a[0]);
+   Sys r;
++  auto run_bsd = [&] {
++    Sys res = bsd(c, n, a);
++    // The host's kernel read a part of the dyld cache not fetched yet: fetch it, and again.
++    for (int i = 0; i < 4 && __builtin_expect(res.err == darwin::EFAULT_, 0) && lazy::fill_args(a, 6); ++i)
++      res = bsd(c, n, a);
++    return res;
++  };
+   if (__builtin_expect(cancelable, 0)) {
+     pthread_cancel::CancelPointGuard cancel_guard(&c.th->cancel_flags);
+     // XNU's __pthread_testcancel(1) calls unix_syscall_return(EINTR) directly (carry=1, x0=EINTR)
+     // even for ulock_wait/ulock_wait2 with ULF_NO_ERRNO, while mid-wait interruption goes through
+     // ulock_result (carry=0, x0=-EINTR); verified against XNU in tests/abi/expected/pthread_cancel.txt.
+-    r = cancel_guard.should_cancel_now() ? Sys::fail(darwin::EINTR_) : bsd(c, n, a);
++    r = cancel_guard.should_cancel_now() ? Sys::fail(darwin::EINTR_) : run_bsd();
+   } else {
+-    r = bsd(c, n, a);
++    r = run_bsd();
+   }
+   ILOG(kTrap, "[%d] %s(%#llx, %#llx, %#llx, %#llx) = %s%#llx", c.th ? c.th->host_tid : 0,
+        bsd_name(n), (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2],
+diff --git a/kernel/vm.cpp b/kernel/vm.cpp
+index 0e0ccb67a..b42e19bb3 100644
+--- a/kernel/vm.cpp
++++ b/kernel/vm.cpp
+@@ -19,10 +19,12 @@
+ 
+ #include "commpage.h"
+ #include "identity.h"
++#include "lazy.h"
+ #include "lock.h"
+ #include "log.h"
+ #include "maps_reader.h"
+ #include "memobj.h"
++#include "plain_pages.h"
+ #include "shm.h"
+ #include "signals.h"
+ 
+@@ -480,6 +482,7 @@ uint64_t allocate(uint64_t len, uint64_t hint, uint64_t align, bool heap) {
+ void release(uint64_t addr, uint64_t len) {
+   len = round_up(len);
+   memobj::on_unmap(addr, len);
++  lazy::forget(addr, len);
+   note_ro_cache_write(addr, len);
+   ILOG(kVm, "release %#llx+%#llx", (unsigned long long)addr, (unsigned long long)len);
+   mmap(reinterpret_cast<void*>(addr), len, PROT_NONE,
+@@ -719,6 +722,7 @@ static int map_region(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t
+     return 3;
+   }
+   if (!claimed) mark(addr, len, true);
++  if (!staged && prot == (PROT_READ | PROT_WRITE)) memobj::g_plain.add(addr, addr + len);
+   memobj::bump_maps_gen(addr, addr + len);
+   *addr_io = addr;
+   ILOG(kVm, "vm_map %s %#llx+%#llx flags %#x prot %d", staged ? "staged" : "anon", (unsigned long long)addr,
+@@ -777,14 +781,22 @@ int protect(uint64_t a, uint64_t size, int prot) {
+                            addr + len <= cur_reg.hi && !cur_reg.shared && (cur_reg.prot & PROT_EXEC);
+   memobj::on_protect(addr, len, prot);
+   struct BumpOnExit {
+-    ~BumpOnExit() { memobj::bump_maps_gen(); }
+-  } bump;
++    uint64_t addr, len;
++    int prot;
++    ~BumpOnExit() {
++      lazy::after_protect(addr, len, prot);  // the cache's holes stay PROT_NONE
++      memobj::bump_maps_gen();
++    }
++  } bump{addr, len, prot};
+   void* at = reinterpret_cast<void*>(addr);
+   if (was_exec_ro) {
+     // Keep PROT_EXEC intact while a live private dyld_shared_cache code page is made writable
+     // so concurrent threads executing in the same 16 KiB page do not fault.
+     int rwx = prot | PROT_EXEC;
+-    if (mprotect(at, len, rwx) == 0 || promote_private_exec_anon(at, addr, len, rwx)) return 0;
++    if (mprotect(at, len, rwx) == 0 || promote_private_exec_anon(at, addr, len, rwx)) {
++      bump.prot = rwx;  // what the lazy store gives a page back
++      return 0;
++    }
+   }
+   if (mprotect(at, len, prot) == 0) return 0;
+   // Recover from Android SELinux EACCES (FILE__EXECMOD) when restoring PROT_EXEC on a dirtied
+@@ -814,6 +826,7 @@ int deallocate(uint64_t a, uint64_t size) {
+ bool write_code(uint64_t addr, const void* bytes, size_t n, bool cache_kept) {
+   uint64_t page = round_down(addr), len = round_up(addr + n) - page;
+   memobj::prepare_write(page, len);
++  memobj::g_plain.forget(page, page + len);
+   if (!cache_kept) note_ro_cache_write(page, len);
+   void* at = reinterpret_cast<void*>(page);
+   if (mprotect(at, len, PROT_READ | PROT_WRITE | PROT_EXEC) == 0) {
+diff --git a/tests/host/identitytest.cpp b/tests/host/identitytest.cpp
+index b81611306..bc9982a13 100644
+--- a/tests/host/identitytest.cpp
++++ b/tests/host/identitytest.cpp
+@@ -251,21 +251,34 @@ int main() {
+   expect_model_refused("iPhone100,1");
+   expect_model_refused("iPhone19,2 ");
+ 
+-  for (const char* model : {"iPhone16,2", "iPhone19,2", "iPad17,3", "iPod9,1", "iPhone20,1"}) {
+-    if (!identity::configure_device_model(model)) {
+-      fprintf(stderr, "FAIL model %s: refused\n", model);
++  struct ExpectedModel {
++    const char* model;
++    const char* board;
++    const char* target;
++    const char* host;
++  };
++  const ExpectedModel kModels[] = {
++      {"iPhone16,2", "D84AP", "D84", "iPhone"},
++      {"iPhone19,2", "V63AP", "V63", "iPhone"},
++      {"iPad17,3", "J820AP", "J820", "iPad"},
++      {"iPod9,1", "D27AP", "D27", "iPod"},
++      {"iPhone20,1", "D27AP", "D27", "iPhone"},
++  };
++  for (const auto& exp : kModels) {
++    if (!identity::configure_device_model(exp.model)) {
++      fprintf(stderr, "FAIL model %s: refused\n", exp.model);
+       ++failures;
+       continue;
+     }
+     const auto& id = identity::get();
+-    if (strcmp(id.machine, model) != 0 || strcmp(id.board, "D27AP") != 0 ||
+-        strcmp(id.target_type, "D27") != 0 || strcmp(id.hostname, "iPhone") != 0 ||
++    if (strcmp(id.machine, exp.model) != 0 || strcmp(id.board, exp.board) != 0 ||
++        strcmp(id.target_type, exp.target) != 0 || strcmp(id.hostname, exp.host) != 0 ||
+         !identity::model_overridden()) {
+       fprintf(stderr, "FAIL model %s: got machine='%s' board='%s' target='%s' host='%s'\n",
+-              model, id.machine, id.board, id.target_type, id.hostname);
++              exp.model, id.machine, id.board, id.target_type, id.hostname);
+       ++failures;
+     } else {
+-      printf("ok model %s\n", model);
++      printf("ok model %s\n", exp.model);
+     }
+   }
+ 
+diff --git a/tests/host/panelvistest.cpp b/tests/host/panelvistest.cpp
+new file mode 100644
+index 000000000..6fde61ffa
+--- /dev/null
++++ b/tests/host/panelvistest.cpp
+@@ -0,0 +1,108 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++// Host unit test for panel attachment visibility tracking (hostlink::panel_visible /
++// wait_panel_visible) backed by the shared memory arena.
++#include <pthread.h>
++#include <unistd.h>
++
++#include <atomic>
++#include <cstdarg>
++#include <cstdio>
++#include <cstdlib>
++
++#include "../../kernel/hostlink.h"
++#include "../../kernel/shm.h"
++#include "../../kernel/signals.h"
++
++namespace idroid {
++void logf(const char*, ...) {}
++[[noreturn]] void fatal(const char* fmt, ...) {
++  va_list ap;
++  va_start(ap, fmt);
++  vfprintf(stderr, fmt, ap);
++  va_end(ap);
++  fputc('\n', stderr);
++  abort();
++}
++int create_host_thread(pthread_t* t, const pthread_attr_t* a, void* (*fn)(void*), void* arg) {
++  return pthread_create(t, a, fn, arg);
++}
++bool guest_signal_has_pending(ThreadHost* th) { return th && th->pending_sigs != 0; }
++}  // namespace idroid
++
++static int fail(const char* what) {
++  fprintf(stderr, "panelvistest: FAIL: %s\n", what);
++  return 1;
++}
++
++struct WaitArgs {
++  uint32_t seen_gen;
++  int timeout_ms;
++  bool ok;
++  bool vis;
++  uint32_t gen;
++};
++
++static void* waiter_thread(void* arg) {
++  auto* a = static_cast<WaitArgs*>(arg);
++  a->ok = idroid::hostlink::wait_panel_visible(a->seen_gen, a->timeout_ms, &a->vis, &a->gen);
++  return nullptr;
++}
++
++int main() {
++  idroid::shm::init();
++  idroid::hostlink::init_panel_visibility();
++
++  uint32_t gen = 0;
++  // Starts visible at boot (gen 1) before any panel client connects.
++  if (!idroid::hostlink::panel_visible(&gen) || gen != 1)
++    return fail("initial state not visible gen=1");
++
++  // Waiting with seen=0 returns immediately with the initial visible state.
++  bool vis = false;
++  uint32_t wgen = 0;
++  if (!idroid::hostlink::wait_panel_visible(0, 0, &vis, &wgen) || !vis || wgen != 1)
++    return fail("seen=0 did not return initial visible state");
++
++  // Waiting with seen=1 times out cleanly when nothing changes.
++  if (idroid::hostlink::wait_panel_visible(1, 20, &vis, &wgen))
++    return fail("seen=1 unexpectedly woke without a transition");
++
++  // First and second clients connect: stays visible, generation unchanged.
++  idroid::hostlink::panel_client_connected();
++  idroid::hostlink::panel_client_connected();
++  if (!idroid::hostlink::panel_visible(&gen) || gen != 1)
++    return fail("connecting clients changed visible state");
++
++  // One client leaves while another remains: still visible.
++  idroid::hostlink::panel_client_disconnected();
++  if (!idroid::hostlink::panel_visible(&gen) || gen != 1)
++    return fail("partial disconnect hid panel");
++
++  // Spawn a waiter before the last client disconnects; verify it wakes with visible=false.
++  WaitArgs w1{1, 2000, false, true, 0};
++  pthread_t t1;
++  if (pthread_create(&t1, nullptr, waiter_thread, &w1) != 0) return fail("pthread_create t1");
++  usleep(20000);
++  idroid::hostlink::panel_client_disconnected();
++  pthread_join(t1, nullptr);
++  if (!w1.ok || w1.vis || w1.gen != 2) return fail("last disconnect did not wake waiter with hidden");
++  if (idroid::hostlink::panel_visible(&gen) || gen != 2) return fail("state not hidden gen=2");
++
++  // Duplicate disconnect does not underflow or bump generation.
++  idroid::hostlink::panel_client_disconnected();
++  if (idroid::hostlink::panel_visible(&gen) || gen != 2) return fail("extra disconnect corrupted state");
++
++  // Spawn a waiter before a client reconnects; verify it wakes with visible=true.
++  WaitArgs w2{2, 2000, false, false, 0};
++  pthread_t t2;
++  if (pthread_create(&t2, nullptr, waiter_thread, &w2) != 0) return fail("pthread_create t2");
++  usleep(20000);
++  idroid::hostlink::panel_client_connected();
++  pthread_join(t2, nullptr);
++  if (!w2.ok || !w2.vis || w2.gen != 3) return fail("reconnect did not wake waiter with visible");
++  if (!idroid::hostlink::panel_visible(&gen) || gen != 3) return fail("state not visible gen=3");
++
++  printf("panelvistest: done\n");
++  return 0;
++}
+diff --git a/tests/host/test_gpu_block_return.py b/tests/host/test_gpu_block_return.py
+index e59d4d746..e12461297 100644
+--- a/tests/host/test_gpu_block_return.py
++++ b/tests/host/test_gpu_block_return.py
+@@ -63,6 +63,8 @@ struct Host {
+     assert(answered == posted);
+     cleared = offset;
+   }
++  std::vector<int> held_block_fds_;
++  bool release_dma_buf_block(uint64_t, uint64_t, int) { return true; }
+ ''' + methods('  struct BlockReturn {', '  void release_loop()') + r'''
+   std::array<BlockReturn, kReturnSlots> returns_{};
+   std::vector<PendingSurfaceBlock> pending_surface_blocks_;
+diff --git a/kernel/crypto_check.cpp b/kernel/crypto_check.cpp
+new file mode 100644
+index 000000000..a299fae0b
+--- /dev/null
++++ b/kernel/crypto_check.cpp
+@@ -0,0 +1,122 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++#include "crypto_check.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <sys/auxv.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++
++#include "log.h"
++#include "path.h"
++#include "vm.h"
++
++namespace idroid::crypto_check {
++namespace {
++
++constexpr const char* kProgram = "/usr/libexec/cc_fips_test";
++constexpr const char* kDir = "/private/var/idroid";
++constexpr const char* kPassed = "/private/var/idroid/crypto-check";
++constexpr const char* kPart = "/private/var/idroid/crypto-check.part";
++
++bool g_whole = false;
++
++bool key(char* out, size_t size) {
++  char exe[512];
++  const ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
++  struct stat st;
++  if (n <= 0 || stat("/proc/self/exe", &st) != 0) return false;
++  exe[n] = 0;
++  const auto* cache = reinterpret_cast<const uint8_t*>(vm::kSharedRegionBase);
++  if (vm::is_free(vm::kSharedRegionBase, vm::kPage) || memcmp(cache, "dyld_v1", 7) != 0) return false;
++  char uuid[33];
++  for (int i = 0; i < 16; ++i) snprintf(uuid + 2 * i, 3, "%02x", cache[0x58 + i]);
++  const int len = snprintf(out, size, "ikernel %s %lld %lld\ncache %s\nhwcap %lx %lx\n", exe,
++                           static_cast<long long>(st.st_size), static_cast<long long>(st.st_mtime), uuid,
++                           getauxval(AT_HWCAP), getauxval(AT_HWCAP2));
++  return len > 0 && static_cast<size_t>(len) < size;
++}
++
++bool passed(const char* want) {
++  char host[path::kMax], have[1024];
++  if (path::resolve(kPassed, true, host) != 0) return false;
++  const int fd = open(host, O_RDONLY | O_CLOEXEC);
++  if (fd < 0) return false;
++  ssize_t total = 0;
++  while (total < static_cast<ssize_t>(sizeof have)) {
++    const ssize_t n = read(fd, have + total, sizeof have - static_cast<size_t>(total));
++    if (n < 0) {
++      if (errno == EINTR) continue;
++      close(fd);
++      return false;
++    }
++    if (n == 0) break;
++    total += n;
++  }
++  close(fd);
++  return total == static_cast<ssize_t>(strlen(want)) && memcmp(have, want, static_cast<size_t>(total)) == 0;
++}
++
++}  // namespace
++
++void exec(const char* path, int& argc, char**& argv) {
++  g_whole = false;
++  if (strcmp(path, kProgram) != 0 || argc != 1 || !argv || !argv[0]) return;
++  char now[1024];
++  if (!key(now, sizeof now)) return;
++  if (!passed(now)) {
++    g_whole = true;
++    return;
++  }
++  char** next = static_cast<char**>(calloc(3, sizeof(char*)));
++  if (!next) return;
++  char* flag = strdup("--disable");
++  if (!flag) {
++    free(next);
++    return;
++  }
++  next[0] = argv[0];
++  next[1] = flag;
++  next[2] = nullptr;
++  free(argv);
++  argv = next;
++  argc = 2;
++  ILOG(kLoad, "crypto check: passed before, skipped");
++}
++
++void exit(int status) {
++  if (!g_whole || status != 0) return;
++  g_whole = false;
++  char now[1024], dir[path::kMax], part[path::kMax], file[path::kMax];
++  if (!key(now, sizeof now) || path::resolve(kDir, true, dir) != 0) return;
++  mkdir(dir, 0755);
++  if (path::resolve(kPart, false, part) != 0 || path::resolve(kPassed, false, file) != 0) return;
++  const int fd = open(part, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
++  if (fd < 0) return;
++  const size_t len = strlen(now);
++  size_t off = 0;
++  bool ok = true;
++  while (off < len) {
++    const ssize_t w = write(fd, now + off, len - off);
++    if (w < 0) {
++      if (errno == EINTR) continue;
++      ok = false;
++      break;
++    }
++    if (w == 0) {
++      ok = false;
++      break;
++    }
++    off += static_cast<size_t>(w);
++  }
++  if (close(fd) != 0 || !ok || rename(part, file) != 0) unlink(part);
++  else ILOG(kLoad, "crypto check: passed");
++}
++
++}  // namespace idroid::crypto_check
+diff --git a/kernel/crypto_check.h b/kernel/crypto_check.h
+new file mode 100644
+index 000000000..b478a2a5f
+--- /dev/null
++++ b/kernel/crypto_check.h
+@@ -0,0 +1,11 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Caches /usr/libexec/cc_fips_test pass state across boots for the same
++// ikernel binary, dyld shared cache UUID, and host ARM64 HWCAPs.
++#pragma once
++
++namespace idroid::crypto_check {
++
++void exec(const char* path, int& argc, char**& argv);
++void exit(int status);
++
++}  // namespace idroid::crypto_check
+diff --git a/kernel/flush.cpp b/kernel/flush.cpp
+new file mode 100644
+index 000000000..031509d48
+--- /dev/null
++++ b/kernel/flush.cpp
+@@ -0,0 +1,37 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++#include "flush.h"
++
++#include <sys/mman.h>
++#include <unistd.h>
++
++#include <algorithm>
++
++namespace idroid::flush {
++
++void present(uint64_t lo, uint64_t hi) {
++  static const uint64_t page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
++  auto flush = [](uint64_t a, uint64_t b) {
++    if (a < b) __builtin___clear_cache(reinterpret_cast<char*>(a), reinterpret_cast<char*>(b));
++  };
++  unsigned char in[1024];
++  for (uint64_t at = lo & ~(page - 1); at < hi;) {
++    const uint64_t end = std::min(at + sizeof in * page, (hi + page - 1) & ~(page - 1));
++    if (mincore(reinterpret_cast<void*>(at), end - at, in) != 0) {
++      flush(std::max(at, lo), std::min(end, hi));  // not known: all of it
++      at = end;
++      continue;
++    }
++    const size_t n = (end - at) / page;
++    for (size_t i = 0; i < n;) {
++      if (!(in[i] & 1)) { ++i; continue; }
++      size_t j = i;
++      while (j < n && (in[j] & 1)) ++j;
++      flush(std::max(at + i * page, lo), std::min(at + j * page, hi));
++      i = j;
++    }
++    at = end;
++  }
++}
++
++}  // namespace idroid::flush
+diff --git a/kernel/flush.h b/kernel/flush.h
+new file mode 100644
+index 000000000..02a8bdb9c
+--- /dev/null
++++ b/kernel/flush.h
+@@ -0,0 +1,15 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++// Makes the processor see new code. A flush of a page that is not in memory yet brings it there, so a
++// large area with little code in it (WebKit's 512 MB for JavaScript) would take memory for all of it.
++#pragma once
++
++#include <cstdint>
++
++namespace idroid::flush {
++
++// Flushes the code of [lo, hi), a shared mapping: only its pages that are in memory. A page that comes
++// later is flushed by Linux.
++void present(uint64_t lo, uint64_t hi);
++
++}  // namespace idroid::flush
+diff --git a/kernel/lazy.cpp b/kernel/lazy.cpp
+new file mode 100644
+index 000000000..cd1952d7c
+--- /dev/null
++++ b/kernel/lazy.cpp
+@@ -0,0 +1,836 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++#include "lazy.h"
++
++#include <fcntl.h>
++#include <sched.h>
++#include <sys/mman.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/syscall.h>
++#include <sys/un.h>
++#include <time.h>
++#include <unistd.h>
++
++#include <atomic>
++#include <cerrno>
++#include <cstdio>
++#include <cstring>
++#include <vector>
++
++#include "loader.h"
++#include "log.h"
++#include "memobj.h"
++#include "names.h"
++#include "path.h"
++#include "vm.h"
++
++namespace idroid::lazy {
++namespace {
++
++constexpr uint64_t kPiece = 64 << 10;       // what a fault in a mapping asks the store for
++constexpr uint64_t kCachePiece = 16 << 10;  // the same in the dyld cache: a page, as profiles record
++constexpr uint64_t kFilePiece = 256 << 10;  // what a read asks for
++constexpr uint64_t kWhole = 1 << 20;        // files up to this size are fetched whole at open
++constexpr int kMaxMaps = 4096;
++constexpr uint32_t kPool = 4u << 20;        // page states, for 64 GiB of mappings
++constexpr int kMaxFiles = 1024;
++
++// A mapping kept track of: its pages' states are g_pool[page0 ...].
++struct Map {
++  uint64_t addr, size, off;
++  uint32_t page0;
++  int16_t file;
++  bool cache, shared;
++  bool tsd;  // code the loader rewrites (rewrite_tpidrro): each fetched piece is rewritten too
++  uint8_t prot;  // as mapped
++};
++
++bool g_on;
++char g_sock[108];
++// Record mode (store.record beside the root): every page of the root's files and the cache is
++// covered, holes or not, and the first use of each 16 KB page is logged to store-use.log
++// ("MS\tNAME\tOFFSET\tLENGTH\tLENGTH\t0", the fetch log's columns: slim profile reads it).
++// store-use.table, shared by all processes, has each page logged once.
++bool g_record;
++constexpr uint64_t kUsePage = 16 << 10;
++constexpr uint64_t kSeen = 1ull << 22;  // slots of store-use.table (32 MB, mostly never touched)
++uint64_t* g_seen;
++char g_use_log[path::kMax];
++// The cache's pages with data are covered once the first program is about to run
++// (record_cache): a fault before that, on a thread without its signal stack, is not handled.
++bool g_cache_covered;
++// Per page: 0, or 0x80 | the protection a hole gets once it is fetched. Record mode covers
++// pages with data too: 0xC0 | the protection, given back without mapping again (the page
++// keeps what ikernel wrote into it, as the cache's patches).
++constexpr uint8_t kKept = 0x40;
++uint8_t g_pool[kPool];
++// Record mode: per page, 0x80 | the protection the guest last gave it.
++uint8_t g_want[kPool];
++uint32_t g_pool_used;
++Map g_maps[kMaxMaps];  // by address, not overlapping
++int g_nmaps;
++char g_files[kMaxFiles][path::kMax];  // only added to (until reset): read without a lock
++int g_nfiles;
++
++int tid() { return static_cast<int>(syscall(SYS_gettid)); }
++
++// One fetch at a time in a process: a second thread at the same piece waits, then finds it.
++std::atomic_flag g_busy = ATOMIC_FLAG_INIT;
++std::atomic<int> g_owner{0};
++
++struct Hold {
++  Hold() {
++    while (g_busy.test_and_set(std::memory_order_acquire)) sched_yield();
++    g_owner.store(tid(), std::memory_order_relaxed);
++  }
++  ~Hold() {
++    g_owner.store(0, std::memory_order_relaxed);
++    g_busy.clear(std::memory_order_release);
++  }
++};
++
++// A fault while this thread fetches (a signal handler's): waiting would never end.
++bool held_here() { return g_owner.load(std::memory_order_relaxed) == tid(); }
++
++// The table of mappings changes under g_table (a writer at a time) with g_seq odd; the fault
++// handler reads it without a lock and reads again when g_seq changed.
++std::atomic_flag g_table = ATOMIC_FLAG_INIT;
++std::atomic<int> g_table_owner{0};
++std::atomic<uint32_t> g_seq{0};
++
++struct TableWrite {
++  TableWrite() {
++    while (g_table.test_and_set(std::memory_order_acquire)) sched_yield();
++    g_table_owner.store(tid(), std::memory_order_relaxed);
++    g_seq.fetch_add(1, std::memory_order_acq_rel);
++  }
++  ~TableWrite() {
++    g_seq.fetch_add(1, std::memory_order_acq_rel);
++    g_table_owner.store(0, std::memory_order_relaxed);
++    g_table.clear(std::memory_order_release);
++  }
++};
++
++bool table_held_here() { return g_table_owner.load(std::memory_order_relaxed) == tid(); }
++
++// The first mapping ending after addr (g_nmaps if none).
++int lower(uint64_t addr) {
++  int lo = 0, hi = g_nmaps;
++  while (lo < hi) {
++    int mid = (lo + hi) / 2;
++    if (g_maps[mid].addr + g_maps[mid].size <= addr) lo = mid + 1;
++    else hi = mid;
++  }
++  return lo;
++}
++
++int find(uint64_t addr) {
++  int i = lower(addr);
++  return i < g_nmaps && g_maps[i].addr <= addr ? i : -1;
++}
++
++// A copy of the mapping at addr, read without the lock.
++bool lookup(uint64_t addr, Map* out) {
++  for (;;) {
++    uint32_t s = g_seq.load(std::memory_order_acquire);
++    if (s & 1) {
++      sched_yield();
++      continue;
++    }
++    int i = find(addr);
++    if (i >= 0) *out = g_maps[i];
++    std::atomic_thread_fence(std::memory_order_acquire);
++    if (g_seq.load(std::memory_order_relaxed) == s) return i >= 0;
++  }
++}
++
++uint8_t* state(const Map& m, uint64_t a) { return &g_pool[m.page0 + (a - m.addr) / vm::kPage]; }
++uint8_t* want(const Map& m, uint64_t a) { return &g_want[m.page0 + (a - m.addr) / vm::kPage]; }
++
++// The end of the mapping's file bytes, to a host page: a guest page past it can be another
++// mapping's (a segment's zero fill), left alone.
++uint64_t file_end(const Map& m) { return m.addr + ((m.size + 4095) & ~4095ull); }
++
++// Gives [a, a + len) protection prot back without mapping it again. Code ikernel patched (an
++// anonymous copy, vm::write_code) is not made executable again in place: a new copy goes there.
++bool give_back(uint64_t a, uint64_t len, int prot) {
++  void* at = reinterpret_cast<void*>(a);
++  if (mprotect(at, len, prot) == 0) return true;
++  void* copy = mmap(nullptr, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++  if (copy == MAP_FAILED || mprotect(at, len, PROT_READ) != 0) {
++    logf("ikernel: lazy: protect %#llx: %s", (unsigned long long)a, strerror(errno));
++    if (copy != MAP_FAILED) munmap(copy, len);
++    return false;
++  }
++  memcpy(copy, at, len);
++  if (mprotect(copy, len, prot) != 0 || mremap(copy, len, len, MREMAP_MAYMOVE | MREMAP_FIXED, at) == MAP_FAILED) {
++    logf("ikernel: lazy: copy %#llx: %s", (unsigned long long)a, strerror(errno));
++    munmap(copy, len);
++    return false;
++  }
++  return true;
++}
++
++// Whether the page can be read now. (/dev/null opened each time: guest fds share the host's
++// numbers.)
++bool readable(uint64_t page) {
++  int fd = open("/dev/null", O_WRONLY | O_CLOEXEC);
++  if (fd < 0) return false;
++  const bool ok = write(fd, reinterpret_cast<void*>(page), 1) == 1;
++  close(fd);
++  return ok;
++}
++
++// Record mode: a cache page no longer tracked yet still PROT_NONE, while the guest gave it
++// access, gets that access back. Only system calls: it runs in the fault handler.
++bool unblock(const Map& m, uint64_t page) {
++  const uint8_t w = *want(m, page);
++  if (!m.cache || !(w & 0x80) || !(w & 7)) return false;
++  if (readable(page)) return false;  // the fault is the guest's own
++  const uint64_t fe = file_end(m), to = page + vm::kPage < fe ? page + vm::kPage : fe;
++  if (page >= to || !give_back(page, to - page, w & 7)) return false;
++  static int told;
++  if (told++ < 20) logf("ikernel: lazy: %#llx was left PROT_NONE; given back %d", (unsigned long long)page, w & 7);
++  memobj::bump_maps_gen();
++  return true;
++}
++
++
++char* put(char* p, const char* s) {
++  while (*s) *p++ = *s++;
++  return p;
++}
++
++char* put_dec(char* p, uint64_t v) {
++  char t[24];
++  int n = 0;
++  do t[n++] = static_cast<char>('0' + v % 10); while (v /= 10);
++  while (n) *p++ = t[--n];
++  return p;
++}
++
++uint64_t now_ms() {
++  timespec ts;
++  clock_gettime(CLOCK_MONOTONIC, &ts);
++  return static_cast<uint64_t>(ts.tv_sec) * 1000 + static_cast<uint64_t>(ts.tv_nsec) / 1000000;
++}
++
++// The beside-the-root path NAME ("store.record" ...) in out.
++bool beside(const char* name, char* out, size_t cap) {
++  const char* root = path::root();
++  const char* slash = strrchr(root, '/');
++  if (!slash) return false;
++  size_t dir = static_cast<size_t>(slash - root), n = strlen(name);
++  if (dir + 1 + n + 1 > cap) return false;
++  memcpy(out, root, dir);
++  out[dir] = '/';
++  memcpy(out + dir + 1, name, n + 1);
++  return true;
++}
++
++// True the first time any process asks for this key.
++bool first_use(uint64_t key) {
++  if (!g_seen) {
++    char t[path::kMax];
++    if (!beside("store-use.table", t, sizeof t)) return false;
++    int fd = open(t, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
++    if (fd < 0) return false;
++    if (ftruncate(fd, static_cast<off_t>(kSeen * 8)) != 0) {
++      close(fd);
++      return false;
++    }
++    void* m = mmap(nullptr, kSeen * 8, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++    close(fd);
++    if (m == MAP_FAILED) return false;
++    g_seen = static_cast<uint64_t*>(m);
++  }
++  key |= 1;
++  for (uint64_t i = key & (kSeen - 1), n = 0; n < kSeen; ++n, i = (i + 1) & (kSeen - 1)) {
++    uint64_t cur = __atomic_load_n(&g_seen[i], __ATOMIC_ACQUIRE);
++    if (cur == key) return false;
++    if (cur) continue;
++    uint64_t expected = 0;
++    if (__atomic_compare_exchange_n(&g_seen[i], &expected, key, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
++      return true;
++    if (expected == key) return false;
++  }
++  return false;
++}
++
++// Record mode: [off, off + len) of host_path (size bytes) used. Only system calls: it runs in
++// the fault handler.
++void note_use(const char* host_path, uint64_t off, uint64_t len, uint64_t size) {
++  if (!g_record || !len) return;
++  const char* name = strstr(host_path, "/files/root/");
++  if (!name) return;
++  name += 7;  // "root/..."
++  uint64_t h = 1469598103934665603ull;
++  for (const char* c = name; *c; ++c) h = (h ^ static_cast<uint8_t>(*c)) * 1099511628211ull;
++  // Opened for each write: guest fds share the host's numbers, a kept one could be closed.
++  int fd = -1;
++  for (uint64_t pg = off / kUsePage, last = (off + len - 1) / kUsePage; pg <= last; ++pg) {
++    if (!first_use(h ^ (pg * 0x9E3779B97F4A7C15ull))) continue;
++    uint64_t at = pg * kUsePage, n = size > at ? size - at : 0;
++    if (n > kUsePage) n = kUsePage;
++    if (!n) break;
++    char line[path::kMax + 96];
++    timespec ts;
++    clock_gettime(CLOCK_REALTIME, &ts);  // the fetch log's clock
++    char* q = put_dec(line, static_cast<uint64_t>(ts.tv_sec) * 1000 + static_cast<uint64_t>(ts.tv_nsec) / 1000000);
++    *q++ = '\t';
++    q = put(q, name);
++    *q++ = '\t';
++    q = put_dec(q, at);
++    *q++ = '\t';
++    q = put_dec(q, n);
++    *q++ = '\t';
++    q = put_dec(q, n);
++    q = put(q, "\t0\n");
++    if (fd < 0 && (fd = open(g_use_log, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600)) < 0) return;
++    ssize_t w = write(fd, line, static_cast<size_t>(q - line));
++    (void)w;
++  }
++  if (fd >= 0) close(fd);
++}
++
++// Asks the store for [off, off + len) of the file, and waits for it. Only system calls: it
++// runs in the fault handler. Called with g_busy held (the request's buffer is shared).
++bool need(const char* host_path, uint64_t off, uint64_t len) {
++  static char req[path::kMax + 64];
++  char* p = put(req, "need ");
++  p = put_dec(p, off);
++  *p++ = ' ';
++  p = put_dec(p, len);
++  *p++ = ' ';
++  p = put(p, host_path);
++  *p++ = '\n';
++  char reply[64];
++  const long got = names::ask(g_sock, req, static_cast<size_t>(p - req), reply, sizeof reply);
++  if (got < 0) {
++    logf("ikernel: no store at %s for %s: %s", g_sock, host_path, strerror(errno));
++    return false;
++  }
++  if (got >= 3 && memcmp(reply, "ok\n", 3) == 0) return true;
++  logf("ikernel: the store did not fetch %s @%llu+%llu: %s", host_path, (unsigned long long)off,
++       (unsigned long long)len, got ? reply : "no answer");
++  return false;
++}
++
++// The root's file p, other than the cache's and the Data volume's: the files fetched lazily.
++bool lazy_file(const char* p) {
++  const char* rel = names::in_root(p);
++  return rel && strncmp(rel, "/private/var/", 13) != 0 && !strstr(rel, "/com.apple.dyld/dyld_shared_cache");
++}
++
++bool fd_path(int fd, char* out) {
++  char link[32];
++  snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
++  ssize_t n = readlink(link, out, path::kMax - 1);
++  if (n <= 0) return false;
++  out[n] = 0;
++  return true;
++}
++
++// Whether the file has a hole in [lo, hi), on a descriptor of its own (not to move another's
++// position).
++bool has_hole(const char* p, uint64_t lo, uint64_t hi) {
++  int fd = open(p, O_RDONLY | O_CLOEXEC);
++  if (fd < 0) return false;
++  off_t h = lseek(fd, static_cast<off_t>(lo), SEEK_HOLE);
++  close(fd);
++  return h >= 0 && static_cast<uint64_t>(h) < hi;
++}
++
++// Makes the holes of mapping m PROT_NONE, each page remembering prot. Under TableWrite.
++void cover(const Map& m, int prot, int fd) {
++  const uint64_t end = m.off + m.size, map_hi = file_end(m);
++  if (g_record)
++    for (uint64_t a = m.addr; a < m.addr + vm::round_up(m.size); a += vm::kPage) *want(m, a) = static_cast<uint8_t>(0x80 | prot);
++  if (g_record && (!m.cache || g_cache_covered)) {
++    for (uint64_t a = m.addr; a < m.addr + vm::round_up(m.size); a += vm::kPage)
++      *state(m, a) = static_cast<uint8_t>(0x80 | kKept | prot);
++    mprotect(reinterpret_cast<void*>(m.addr), map_hi - m.addr, PROT_NONE);
++  }
++  uint64_t holes = 0;
++  for (uint64_t pos = m.off; pos < end;) {
++    off_t h = lseek(fd, static_cast<off_t>(pos), SEEK_HOLE);
++    if (h < 0 || static_cast<uint64_t>(h) >= end) break;
++    off_t d = lseek(fd, h, SEEK_DATA);
++    uint64_t data = d < 0 || static_cast<uint64_t>(d) > end ? end : static_cast<uint64_t>(d);
++    uint64_t lo = vm::round_down(m.addr + (static_cast<uint64_t>(h) - m.off));
++    uint64_t hi = vm::round_up(m.addr + (data - m.off));
++    for (uint64_t a = lo; a < hi; a += vm::kPage) *state(m, a) = static_cast<uint8_t>(0x80 | prot);
++    if (hi > map_hi) hi = map_hi;
++    if (lo < hi) {
++      mprotect(reinterpret_cast<void*>(lo), hi - lo, PROT_NONE);
++      holes += hi - lo;
++    }
++    pos = data > pos ? data : end;
++  }
++  if (holes && m.cache)
++    ILOG(kLoad, "lazy: %#llx+%#llx: %llu KB to fetch", (unsigned long long)m.addr, (unsigned long long)m.size,
++         (unsigned long long)(holes >> 10));
++}
++
++void remove_at(int i) {
++  memmove(&g_maps[i], &g_maps[i + 1], sizeof(Map) * static_cast<size_t>(g_nmaps - i - 1));
++  --g_nmaps;
++}
++
++bool insert_at(int i, const Map& m) {
++  if (g_nmaps == kMaxMaps) return false;
++  memmove(&g_maps[i + 1], &g_maps[i], sizeof(Map) * static_cast<size_t>(g_nmaps - i));
++  g_maps[i] = m;
++  ++g_nmaps;
++  return true;
++}
++
++// Takes [lo, hi) out of every mapping (a new mapping there, or none). Under TableWrite.
++void carve(uint64_t lo, uint64_t hi) {
++  for (int i = lower(lo); i < g_nmaps && g_maps[i].addr < hi;) {
++    Map& m = g_maps[i];
++    const uint64_t end = m.addr + m.size;
++    for (uint64_t a = vm::round_down(lo > m.addr ? lo : m.addr), e = hi < end ? hi : end; a < e; a += vm::kPage)
++      *state(m, a) = 0;
++    if (m.addr >= lo && end <= hi) {
++      remove_at(i);
++      continue;
++    }
++    if (m.addr < lo && end > hi) {
++      Map right = m;
++      const uint64_t d = hi - m.addr;
++      right.addr = hi, right.size = end - hi, right.off += d, right.page0 += static_cast<uint32_t>(d / vm::kPage);
++      m.size = lo - m.addr;
++      if (!insert_at(i + 1, right))
++        logf("ikernel: lazy: too many mappings: %#llx+%#llx is no longer fetched", (unsigned long long)hi,
++             (unsigned long long)(end - hi));
++      return;
++    }
++    if (m.addr < lo) {
++      m.size = lo - m.addr;
++    } else {
++      const uint64_t d = hi - m.addr;
++      m.addr = hi, m.size = end - hi, m.off += d, m.page0 += static_cast<uint32_t>(d / vm::kPage);
++    }
++    ++i;
++  }
++}
++
++int file_index(const char* host_path) {
++  for (int f = 0; f < g_nfiles; ++f)
++    if (!strcmp(g_files[f], host_path)) return f;
++  if (g_nfiles == kMaxFiles) return -1;
++  snprintf(g_files[g_nfiles], sizeof g_files[0], "%s", host_path);
++  return g_nfiles++;
++}
++
++// Keeps track of a mapping of fd, host_path's file, made at addr. Under TableWrite. False when
++// the tables are full.
++bool add(uint64_t addr, uint64_t size, uint64_t off, int prot, bool shared, bool cache, int fd,
++         const char* host_path, bool tsd = false) {
++  carve(addr, addr + vm::round_up(size));
++  const int file = file_index(host_path);
++  const uint32_t pages = static_cast<uint32_t>(vm::round_up(size) / vm::kPage);
++  if (file < 0 || g_nmaps == kMaxMaps || kPool - g_pool_used < pages) return false;
++  Map m{addr, size, off, g_pool_used, static_cast<int16_t>(file), cache, shared, tsd, static_cast<uint8_t>(prot)};
++  memset(&g_pool[g_pool_used], 0, pages);
++  memset(&g_want[g_pool_used], 0, pages);
++  g_pool_used += pages;
++  insert_at(lower(addr), m);
++  cover(m, prot, fd);
++  return true;
++}
++
++// Asks the store for the holes of the root's file p in [off, off + len), in whole pieces.
++void fetch_range(const char* p, uint64_t off, uint64_t len, uint64_t size) {
++  uint64_t lo = off & ~(kFilePiece - 1), hi = (off + len + kFilePiece - 1) & ~(kFilePiece - 1);
++  if (hi > size) hi = size;
++  if (lo >= hi || !has_hole(p, lo, hi) || held_here()) return;
++  Hold hold;
++  uint64_t t0 = now_ms();
++  if (need(p, lo, hi - lo))
++    ILOG(kLoad, "lazy: fetched %s @%llu+%llu in %llu ms", p, (unsigned long long)lo, (unsigned long long)(hi - lo),
++         (unsigned long long)(now_ms() - t0));
++}
++
++// The root's lazily fetched file open at fd, with holes: its path and size.
++bool lazy_fd(int fd, char* p, uint64_t* size) {
++  struct stat st;
++  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size == 0 ||
++      (!g_record && static_cast<uint64_t>(st.st_blocks) * 512 >= static_cast<uint64_t>(st.st_size)))
++    return false;
++  *size = static_cast<uint64_t>(st.st_size);
++  return fd_path(fd, p) && lazy_file(p);
++}
++
++}  // namespace
++
++void start() {
++  g_on = false;
++  const char* root = path::root();
++  const char* slash = strrchr(root, '/');
++  if (!slash) return;
++  size_t dir = static_cast<size_t>(slash - root);
++  static const char kName[] = "/store.sock";
++  if (dir + sizeof kName > sizeof g_sock) return;
++  memcpy(g_sock, root, dir);
++  memcpy(g_sock + dir, kName, sizeof kName);
++  int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
++  if (s < 0) return;
++  sockaddr_un a{};
++  a.sun_family = AF_UNIX;
++  memcpy(a.sun_path, g_sock, sizeof g_sock);
++  g_on = connect(s, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0;
++  close(s);
++  char rec[path::kMax];
++  g_record = g_on && beside("store.record", rec, sizeof rec) && access(rec, F_OK) == 0 &&
++             beside("store-use.log", g_use_log, sizeof g_use_log);
++  if (g_on) names::start(g_sock);
++  if (g_on) logf("ikernel: lazy store at %s%s", g_sock, g_record ? " (recording uses)" : "");
++}
++
++bool enabled() { return g_on; }
++
++void exec(const char* path) {
++  if (!g_on || !strstr(path, "/com.apple.WebKit.")) return;
++  static const char kReq[] = "ahead web\n";
++  char reply[32];
++  names::ask(g_sock, kReq, sizeof kReq - 1, reply, sizeof reply);  // without the list it goes on as before
++}
++
++void record_cache() {
++  if (!g_record || g_cache_covered) return;
++  TableWrite w;
++  g_cache_covered = true;
++  for (int i = 0; i < g_nmaps; ++i) {
++    const Map& m = g_maps[i];
++    if (!m.cache) continue;
++    const uint64_t fe = file_end(m);
++    for (uint64_t a = m.addr; a < m.addr + vm::round_up(m.size); a += vm::kPage) {
++      uint8_t* st = state(m, a);
++      if (*st) continue;
++      *st = static_cast<uint8_t>(0x80 | kKept | m.prot);
++      if (a < fe) mprotect(reinterpret_cast<void*>(a), (a + vm::kPage < fe ? a + vm::kPage : fe) - a, PROT_NONE);
++    }
++  }
++}
++
++void reset() {
++  TableWrite w;
++  g_nmaps = 0;
++  g_nfiles = 0;
++  g_pool_used = 0;
++}
++
++void drop_files() {
++  if (!g_on) return;
++  TableWrite w;
++  for (int i = 0; i < g_nmaps;) {
++    if (g_maps[i].cache) ++i;
++    else remove_at(i);
++  }
++}
++
++void after_fork() {
++  g_owner.store(0, std::memory_order_relaxed);
++  g_busy.clear(std::memory_order_release);
++  g_table_owner.store(0, std::memory_order_relaxed);
++  g_table.clear(std::memory_order_release);
++  if (g_seq.load(std::memory_order_relaxed) & 1) g_seq.fetch_add(1, std::memory_order_relaxed);
++}
++
++void add_mapping(uint64_t addr, uint64_t size, uint64_t file_off, int prot, int fd, const char* host_path) {
++  if (!g_on || !size) return;
++  TableWrite w;
++  if (!add(addr, size, file_off, prot, false, true, fd, host_path)) fatal("lazy: too many cache mappings");
++}
++
++void remap(uint64_t addr, uint64_t size, uint64_t file_off, int prot, int fd) {
++  if (!g_on) return;
++  TableWrite w;
++  int i = find(addr);
++  if (i < 0) return;
++  Map& m = g_maps[i];
++  for (uint64_t a = addr, hi = vm::round_up(addr + size); a < hi && a < m.addr + vm::round_up(m.size); a += vm::kPage)
++    *state(m, a) = 0;
++  (void)file_off;
++  cover(m, prot, fd);
++}
++
++void map_file(uint64_t addr, uint64_t len, uint64_t off, int prot, bool shared, int fd) {
++  if (!g_on) return;
++  char p[path::kMax];
++  uint64_t size;
++  if (!lazy_fd(fd, p, &size) || off >= size) return;
++  const uint64_t in_file = size - off < len ? size - off : len;
++  int own = open(p, O_RDONLY | O_CLOEXEC);
++  if (own < 0) return;
++  bool ok;
++  {
++    TableWrite w;
++    ok = add(addr, in_file, off, prot, shared, false, own, p);
++  }
++  close(own);
++  if (!ok) fetch_range(p, off, in_file, size);  // the tables are full: fetched now
++}
++
++void before_read(int fd, int64_t off, uint64_t len) {
++  if (!g_on || !len) return;
++  char p[path::kMax];
++  uint64_t size;
++  if (!lazy_fd(fd, p, &size)) return;
++  if (off < 0 && (off = lseek(fd, 0, SEEK_CUR)) < 0) return;
++  if (static_cast<uint64_t>(off) >= size) return;
++  fetch_range(p, static_cast<uint64_t>(off), len, size);
++  note_use(p, static_cast<uint64_t>(off), len, size);
++}
++
++bool partial(const char* host_path) {
++  struct stat st;
++  // Record mode: a large one comes in pieces when it is played back, so its pages are covered.
++  if (g_record)
++    return lazy_file(host_path) && stat(host_path, &st) == 0 && S_ISREG(st.st_mode) &&
++           static_cast<uint64_t>(st.st_size) > kWhole;
++  return g_on && lazy_file(host_path) && stat(host_path, &st) == 0 && S_ISREG(st.st_mode) &&
++         static_cast<uint64_t>(st.st_size) > kWhole &&
++         static_cast<uint64_t>(st.st_blocks) * 512 < static_cast<uint64_t>(st.st_size) &&
++         has_hole(host_path, 0, static_cast<uint64_t>(st.st_size));
++}
++
++void fetch(const char* host_path, uint64_t off, uint64_t len) {
++  struct stat st;
++  if (g_on && len && stat(host_path, &st) == 0 && off < static_cast<uint64_t>(st.st_size)) {
++    fetch_range(host_path, off, len, static_cast<uint64_t>(st.st_size));
++    if (lazy_file(host_path)) note_use(host_path, off, len, static_cast<uint64_t>(st.st_size));
++  }
++}
++
++void each_data(const char* host_path, uint64_t off, uint64_t len, void (*fn)(uint64_t, uint64_t, void*), void* ctx) {
++  int fd = open(host_path, O_RDONLY | O_CLOEXEC);
++  if (fd < 0) return;
++  for (uint64_t pos = off, end = off + len; pos < end;) {
++    off_t d = lseek(fd, static_cast<off_t>(pos), SEEK_DATA);
++    if (d < 0 || static_cast<uint64_t>(d) >= end) break;
++    off_t h = lseek(fd, d, SEEK_HOLE);
++    uint64_t stop = h < 0 || static_cast<uint64_t>(h) > end ? end : static_cast<uint64_t>(h);
++    fn(static_cast<uint64_t>(d), stop - static_cast<uint64_t>(d), ctx);
++    pos = stop > pos ? stop : end;
++  }
++  close(fd);
++}
++
++void map_code(uint64_t addr, uint64_t size, uint64_t off, int prot, bool tsd, const char* host_path) {
++  if (!g_on || !size) return;
++  int own = open(host_path, O_RDONLY | O_CLOEXEC);
++  if (own < 0) return;
++  bool ok;
++  {
++    TableWrite w;
++    ok = add(addr, size, off, prot, false, false, own, host_path, tsd);
++  }
++  close(own);
++  if (!ok && !g_record) fatal("lazy: too many mappings for %s", host_path);
++}
++
++void complete_signature(const char* host_path) {
++  if (!partial(host_path)) {
++    complete(host_path);
++    return;
++  }
++  // The header, the load commands and the signature: what codesign_parse reads.
++  fetch(host_path, 0, 32);
++  int fd = open(host_path, O_RDONLY | O_CLOEXEC);
++  if (fd < 0) return;
++  uint8_t h[32];
++  bool done = false;
++  if (pread(fd, h, sizeof h, 0) == static_cast<ssize_t>(sizeof h)) {
++    uint32_t magic, ncmds, sizeofcmds;
++    memcpy(&magic, h, 4);
++    memcpy(&ncmds, h + 16, 4);
++    memcpy(&sizeofcmds, h + 20, 4);
++    if (magic == 0xFEEDFACF && sizeofcmds && sizeofcmds < (16u << 20)) {
++      fetch(host_path, 32, sizeofcmds);
++      std::vector<uint8_t> cmds(sizeofcmds);
++      if (pread(fd, cmds.data(), sizeofcmds, 32) == static_cast<ssize_t>(sizeofcmds)) {
++        done = true;
++        for (uint32_t i = 0, at = 0; i < ncmds && at + 8 <= sizeofcmds; ++i) {
++          uint32_t cmd, csize;
++          memcpy(&cmd, &cmds[at], 4);
++          memcpy(&csize, &cmds[at + 4], 4);
++          if (csize < 8 || at + csize > sizeofcmds) break;
++          if (cmd == 0x1D /* LC_CODE_SIGNATURE */ && csize >= 16) {
++            uint32_t dataoff, datasize;
++            memcpy(&dataoff, &cmds[at + 8], 4);
++            memcpy(&datasize, &cmds[at + 12], 4);
++            fetch(host_path, dataoff, datasize);
++          }
++          at += csize;
++        }
++      }
++    }
++  }
++  close(fd);
++  if (!done) complete(host_path);  // a universal binary, or one not understood: all of it
++}
++
++bool on_fault(uint64_t addr) {
++  if (!g_on || held_here() || table_held_here()) return false;
++  const uint64_t page = vm::round_down(addr);
++  Map m{};
++  if (!lookup(page, &m)) return false;
++  if (!*state(m, page)) {
++    // Another thread fetched the page, or gave it back, between this fault and this look: the
++    // access goes again, once.
++    static __thread uint64_t t_retried;
++    if (t_retried != page && readable(page)) {
++      t_retried = page;
++      return true;
++    }
++    t_retried = 0;
++    return g_record && unblock(m, page);
++  }
++  Hold hold;
++  if (!lookup(page, &m)) return false;
++  if (!*state(m, page)) return true;  // another thread fetched it while this one waited
++  const uint64_t piece = m.cache ? kCachePiece : kPiece;
++  const uint64_t foff = m.off + (page - m.addr), mend = m.off + m.size;
++  uint64_t lo = foff & ~(piece - 1), hi = lo + piece;
++  if (lo < m.off) lo = m.off;
++  if (hi > mend) hi = mend;
++  const char* file = g_files[m.file];
++  uint64_t t0 = now_ms();
++  // Record mode: the page alone is opened (the piece's others log their own first use).
++  const uint64_t plo = foff & ~(kUsePage - 1), phi = plo + kUsePage < mend ? plo + kUsePage : mend;
++  if (!g_record || has_hole(file, plo > m.off ? plo : m.off, phi)) {
++    if (!need(file, lo, hi - lo)) return false;
++  }
++  if (g_record) {
++    lo = plo > m.off ? plo : m.off;
++    hi = phi;
++  }
++  int fd = open(file, O_RDONLY | O_CLOEXEC);
++  if (fd < 0) {
++    logf("ikernel: lazy: open %s: %s", file, strerror(errno));
++    return false;
++  }
++  {
++    TableWrite w;
++    // The mapping as it is now: the guest may have unmapped it while the piece came.
++    int i = find(page);
++    if (i < 0 || g_maps[i].file != m.file || g_maps[i].off + (page - g_maps[i].addr) != foff) {
++      close(fd);
++      return true;
++    }
++    m = g_maps[i];
++    // The piece's pages that are still holes here, in runs of one protection.
++    uint64_t alo = vm::round_down(m.addr + (lo - m.off)), ahi = vm::round_up(m.addr + (hi - m.off));
++    if (alo < m.addr) alo = m.addr;
++    if (ahi > m.addr + vm::round_up(m.size)) ahi = m.addr + vm::round_up(m.size);
++    for (uint64_t a = alo; a < ahi;) {
++      const uint8_t mark = *state(m, a);
++      if (!mark) {
++        a += vm::kPage;
++        continue;
++      }
++      uint64_t b = a;
++      while (b < ahi && *state(m, b) == mark) b += vm::kPage;
++      const int prot = mark & 0x3F;
++      const uint64_t end = m.addr + m.size, fe = file_end(m), to = b < fe ? b : fe;
++      // Bytes past the mapping's own in its last page: zeros, as the loader left them.
++      const bool tail = !m.shared && to > end;
++      if (a < to && (mark & kKept)) {
++        if (!give_back(a, to - a, prot)) break;
++      } else if (a < to) {
++        void* r = mmap(reinterpret_cast<void*>(a), to - a, m.tsd || tail ? prot | PROT_READ | PROT_WRITE : prot,
++                       (m.shared ? MAP_SHARED : MAP_PRIVATE) | MAP_FIXED, fd, static_cast<off_t>(m.off + (a - m.addr)));
++        if (r == MAP_FAILED) {
++          logf("ikernel: lazy: map %s @%#llx: %s", file, (unsigned long long)a, strerror(errno));
++          break;
++        }
++        if (tail) memset(reinterpret_cast<void*>(end > a ? end : a), 0, to - (end > a ? end : a));
++        if (m.tsd && a < end) loader::rewrite_tpidrro(a, ((to < end ? to : end) - a) & ~3ull);
++        if (m.tsd || tail) mprotect(r, to - a, prot);
++      }
++      for (uint64_t c = a; c < b; c += vm::kPage) *state(m, c) = 0;
++      a = b;
++    }
++  }
++  close(fd);
++  memobj::bump_maps_gen();
++  if (g_record) note_use(file, lo, hi - lo, m.off + m.size);
++  ILOG(kLoad, "lazy: fetched %s @%llu+%llu for %#llx in %llu ms", file, (unsigned long long)lo,
++       (unsigned long long)(hi - lo), (unsigned long long)addr, (unsigned long long)(now_ms() - t0));
++  return true;
++}
++
++bool fill(uint64_t addr, uint64_t len) {
++  if (!g_on || !len) return false;
++  bool any = false;
++  Map m{};
++  for (uint64_t a = vm::round_down(addr), hi = vm::round_up(addr + len); a < hi; a += vm::kPage)
++    if (lookup(a, &m) && *state(m, a) && on_fault(a)) any = true;
++  return any;
++}
++
++bool fill_args(const uint64_t* a, int n) {
++  if (!g_on) return false;
++  bool any = false;
++  Map m{};
++  for (int i = 0; i < n; ++i) {
++    if (!lookup(a[i], &m)) continue;
++    // A pointer is often followed by its length.
++    uint64_t len = i + 1 < n && a[i + 1] && a[i + 1] <= (16ull << 20) ? a[i + 1] : 1;
++    if (fill(a[i], len)) any = true;
++  }
++  return any;
++}
++
++void after_protect(uint64_t addr, uint64_t len, int prot) {
++  if (!g_on) return;
++  TableWrite w;
++  const uint64_t lo = vm::round_down(addr), hi = vm::round_up(addr + len);
++  for (int i = lower(lo); i < g_nmaps && g_maps[i].addr < hi; ++i) {
++    const Map& m = g_maps[i];
++    const uint64_t end = m.addr + vm::round_up(m.size), fe = file_end(m);
++    for (uint64_t a = lo > m.addr ? lo : m.addr; a < hi && a < end; a += vm::kPage) {
++      if (g_record) *want(m, a) = static_cast<uint8_t>(0x80 | prot);
++      uint8_t* s = state(m, a);
++      if (!*s) continue;
++      *s = static_cast<uint8_t>(0x80 | (*s & kKept) | prot);
++      mprotect(reinterpret_cast<void*>(a), (a + vm::kPage < fe ? a + vm::kPage : fe) - a, PROT_NONE);
++    }
++  }
++}
++
++void forget(uint64_t addr, uint64_t len) {
++  if (!g_on || !len) return;
++  TableWrite w;
++  carve(vm::round_down(addr), vm::round_up(addr + len));
++}
++
++void complete(const char* host_path) {
++  if (!g_on || !lazy_file(host_path)) return;
++  struct stat st;
++  // Fetched whole: all of it is used.
++  if (g_record && stat(host_path, &st) == 0 && S_ISREG(st.st_mode))
++    note_use(host_path, 0, static_cast<uint64_t>(st.st_size), static_cast<uint64_t>(st.st_size));
++  // A file with all its blocks has no hole: no need to look.
++  if (stat(host_path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size == 0 ||
++      static_cast<uint64_t>(st.st_blocks) * 512 >= static_cast<uint64_t>(st.st_size))
++    return;
++  if (!has_hole(host_path, 0, static_cast<uint64_t>(st.st_size)) || held_here()) return;
++  Hold hold;
++  uint64_t t0 = now_ms();
++  if (need(host_path, 0, static_cast<uint64_t>(st.st_size)))
++    ILOG(kLoad, "lazy: fetched %s (%lld bytes) in %llu ms", host_path, (long long)st.st_size,
++         (unsigned long long)(now_ms() - t0));
++}
++
++void opened(const char* host_path) {
++  if (!g_on) return;
++  struct stat st;
++  if (stat(host_path, &st) == 0 && static_cast<uint64_t>(st.st_size) <= kWhole) complete(host_path);
++}
++
++}  // namespace idroid::lazy
+diff --git a/kernel/lazy.h b/kernel/lazy.h
+new file mode 100644
+index 000000000..862c14693
+--- /dev/null
++++ b/kernel/lazy.h
+@@ -0,0 +1,76 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++// Lazy store (docs/lazy-store.md in IpaEngine): the root's files may have holes, parts not
++// fetched yet. When the store's socket (store.sock beside the root) is there at boot, the dyld
++// cache's holes are mapped PROT_NONE; a fault in one asks the store for the piece around it,
++// waits, and maps the piece from the file. Other files of the root: one up to 1 MiB is fetched
++// whole when it is opened; a larger one in pieces, as it is read or as its mapping's holes are
++// touched (as the cache's). Without the socket all of this does nothing.
++//
++// Record mode (store.record beside the root): the first use of each 16 KB page of the root's
++// files and the cache is logged to store-use.log, a prefetch profile of what iOS used.
++//
++// The store's protocol, one request a connection: "need OFFSET LENGTH HOSTPATH\n" (decimal),
++// answered "ok\n" once the file has data in that range, or "err ERRNO\n". "ahead NAME\n" starts
++// fetching what a kind of program uses (NAME.profile beside the root), answered at once.
++#pragma once
++#include <cstdint>
++
++namespace idroid::lazy {
++
++// Checks for the store's socket; called before the cache is mapped.
++void start();
++bool enabled();
++// This process becomes the program: a web view's process has the store fetch what web pages use.
++void exec(const char* path);
++// Record mode: the cache's pages with data are covered too. Called before the first program
++// runs, once its thread can take faults.
++void record_cache();
++
++// A cache mapping was just made from fd: its holes become PROT_NONE until fetched.
++void add_mapping(uint64_t addr, uint64_t size, uint64_t file_off, int prot, int fd, const char* host_path);
++// The same mapping made again (a new process image): its holes are looked for again.
++void remap(uint64_t addr, uint64_t size, uint64_t file_off, int prot, int fd);
++// Before the cache is mapped again from scratch.
++void reset();
++// A new process image keeping the cache: the mappings of other files are gone.
++void drop_files();
++// In a forked child: no other thread is fetching.
++void after_fork();
++
++// A fault at addr: true if it was a hole, now fetched and mapped (the access goes again).
++bool on_fault(uint64_t addr);
++// Fetches every hole in [addr, addr + len) (a system call's buffer): true if any.
++bool fill(uint64_t addr, uint64_t len);
++// fill for a system call's arguments that point into the cache (a pointer's length is taken
++// from the next argument when it looks like one): true when something was fetched.
++bool fill_args(const uint64_t* a, int n);
++
++// The guest changes protection or unmaps: holes keep PROT_NONE and remember the protection
++// they get once fetched; unmapped ones are forgotten.
++void after_protect(uint64_t addr, uint64_t len, int prot);
++void forget(uint64_t addr, uint64_t len);
++
++// A file of the root with holes is fetched whole. Dyld cache files and the Data volume
++// (private/var) are left as they are.
++void complete(const char* host_path);
++// Before a file of the root is opened: complete when it is small.
++void opened(const char* host_path);
++// Before a read of len bytes from fd at off (-1: its position): the pieces it covers.
++void before_read(int fd, int64_t off, uint64_t len);
++// A mapping of fd at addr was just made: its holes become PROT_NONE until touched.
++void map_file(uint64_t addr, uint64_t len, uint64_t off, int prot, bool shared, int fd);
++
++// Executables. partial: a file of the root fetched in pieces (over 1 MiB, with holes).
++bool partial(const char* host_path);
++// The pieces of host_path covering [off, off + len).
++void fetch(const char* host_path, uint64_t off, uint64_t len);
++// fn(off, len, ctx) for each run of data in [off, off + len) of the file.
++void each_data(const char* host_path, uint64_t off, uint64_t len, void (*fn)(uint64_t, uint64_t, void*), void* ctx);
++// The loader mapped a segment at addr: its holes become PROT_NONE until touched; with tsd,
++// each fetched piece gets rewrite_tpidrro.
++void map_code(uint64_t addr, uint64_t size, uint64_t off, int prot, bool tsd, const char* host_path);
++// What reading a program's code signature needs: its header, load commands and signature.
++void complete_signature(const char* host_path);
++
++}  // namespace idroid::lazy
+diff --git a/kernel/names.cpp b/kernel/names.cpp
+new file mode 100644
+index 000000000..fbe997258
+--- /dev/null
++++ b/kernel/names.cpp
+@@ -0,0 +1,166 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++#include "names.h"
++
++#include <fcntl.h>
++#include <sys/mman.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/un.h>
++#include <unistd.h>
++
++#include <cerrno>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++
++#include "log.h"
++#include "path.h"
++
++namespace idroid::names {
++namespace {
++
++// root.names.idx, as names.go writes it: four words (the magic, the number of slots, two of the
++// store's own), then the slots, each a path's hash with its low two bits kMissing and kMore.
++constexpr uint64_t kMagic = 0x3153454d414e5049ull;  // "IPNAMES1"
++constexpr size_t kHeader = 4;
++constexpr uint64_t kMissing = 1;  // not made yet
++constexpr uint64_t kMore = 2;     // a folder: entries in it are not made yet
++
++const uint64_t* g_slots;
++uint64_t g_mask;
++char g_sock[sizeof(sockaddr_un::sun_path)];
++
++// The bits of a path, 0 when it is not listed. The store clears them as it makes the entries.
++uint64_t bits(const char* rel) {
++  uint64_t h = 14695981039346656037ull;
++  for (const char* c = rel; *c; ++c) h = (h ^ static_cast<uint8_t>(*c)) * 1099511628211ull;
++  h &= ~3ull;
++  if (!h) h = 4;
++  for (uint64_t i = (h >> 2) & g_mask, n = 0; n <= g_mask; ++n, i = (i + 1) & g_mask) {
++    uint64_t v = __atomic_load_n(&g_slots[i], __ATOMIC_ACQUIRE);
++    if (!v) return 0;
++    if ((v & ~3ull) == h) return v & 3;
++  }
++  return 0;
++}
++
++bool request(const char* verb, const char* host_path) {
++  char req[path::kMax + 8], reply[64];
++  int n = snprintf(req, sizeof req, "%s %s\n", verb, host_path);
++  if (n < 0 || static_cast<size_t>(n) >= sizeof req) return false;
++  long got = ask(g_sock, req, static_cast<size_t>(n), reply, sizeof reply);
++  if (got >= 3 && !memcmp(reply, "ok\n", 3)) return true;
++  logf("ikernel: the store did not make %s (%s): %s", host_path, verb, got < 0 ? "no store" : got ? reply : "no answer");
++  return false;
++}
++
++// Whether entries of the folder are not made yet.
++bool more(const char* host_dir) {
++  const char* rel = in_root(host_dir);
++  return rel && *rel && (bits(rel) & kMore);
++}
++
++}  // namespace
++
++const char* in_root(const char* p) {
++  const char* root = path::root();
++  size_t n = strlen(root);
++  if (!strncmp(p, root, n) && p[n] == '/') return p + n;
++  static const char kData[] = "/data/data/", kUser[] = "/data/user/0/";
++  const char* other = nullptr;
++  size_t skip = 0;
++  if (!strncmp(root, kData, sizeof kData - 1)) other = kUser, skip = sizeof kData - 1;
++  else if (!strncmp(root, kUser, sizeof kUser - 1)) other = kData, skip = sizeof kUser - 1;
++  else return nullptr;
++  size_t on = strlen(other), rest = n - skip;
++  if (!strncmp(p, other, on) && !strncmp(p + on, root + skip, rest) && p[on + rest] == '/') return p + on + rest;
++  return nullptr;
++}
++
++long ask(const char* sock, const char* req, size_t n, char* reply, size_t cap) {
++  int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
++  if (s < 0) return -1;
++  sockaddr_un a{};
++  a.sun_family = AF_UNIX;
++  memcpy(a.sun_path, sock, strlen(sock) + 1);
++  timeval wait{300, 0};
++  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
++  int c;
++  while ((c = connect(s, reinterpret_cast<sockaddr*>(&a), sizeof a)) != 0 && errno == EINTR) {}
++  if (c != 0 && errno != EISCONN) {
++    int e = errno;
++    close(s);
++    errno = e;
++    return -1;
++  }
++  size_t sent = 0, got = 0;
++  while (sent < n) {
++    ssize_t w = send(s, req + sent, n - sent, MSG_NOSIGNAL);
++    if (w <= 0 && errno != EINTR) break;
++    if (w > 0) sent += static_cast<size_t>(w);
++  }
++  while (sent == n && got < cap - 1) {
++    ssize_t r = read(s, reply + got, cap - 1 - got);
++    if (r < 0 && errno == EINTR) continue;
++    if (r <= 0) break;
++    got += static_cast<size_t>(r);
++    if (memchr(reply, '\n', got)) break;
++  }
++  reply[got] = 0;
++  close(s);
++  return static_cast<long>(got);
++}
++
++void start(const char* sock) {
++  if (strlen(sock) >= sizeof g_sock) return;
++  strcpy(g_sock, sock);
++  if (g_slots) return;
++  const char* slash = strrchr(path::root(), '/');
++  char file[path::kMax];
++  int len = slash ? snprintf(file, sizeof file, "%.*s/root.names.idx", static_cast<int>(slash - path::root()), path::root()) : -1;
++  if (len < 0 || static_cast<size_t>(len) >= sizeof file) return;
++  int fd = open(file, O_RDONLY | O_CLOEXEC);
++  if (fd < 0) return;
++  struct stat st;
++  void* m = MAP_FAILED;
++  size_t size = 0;
++  if (fstat(fd, &st) == 0 && st.st_size > static_cast<off_t>(kHeader * 8)) {
++    size = static_cast<size_t>(st.st_size);
++    m = mmap(nullptr, size, PROT_READ, MAP_SHARED, fd, 0);
++  }
++  close(fd);
++  if (m == MAP_FAILED) return;
++  auto* w = static_cast<const uint64_t*>(m);
++  const uint64_t count = w[1];
++  if (w[0] != kMagic || !count || (count & (count - 1)) || size != (kHeader + count) * 8) {
++    logf("ikernel: %s is not a table of names", file);
++    munmap(m, size);
++    return;
++  }
++  g_mask = count - 1;
++  g_slots = w + kHeader;
++  path::set_names(make, more);
++}
++
++bool make(const char* host_path) {
++  if (!g_slots) return false;
++  const char* rel = in_root(host_path);
++  return rel && (bits(rel) & kMissing) && request("name", host_path);
++}
++
++void listing(const char* host_dir) {
++  if (g_slots && more(host_dir)) request("list", host_dir);
++}
++
++void listing_fd(int fd) {
++  if (!g_slots || lseek(fd, 0, SEEK_CUR) != 0) return;
++  char link[32], dir[path::kMax];
++  snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
++  ssize_t n = readlink(link, dir, sizeof dir - 1);
++  if (n <= 0) return;
++  dir[n] = 0;
++  listing(dir);
++}
++
++}  // namespace idroid::names
+diff --git a/kernel/names.h b/kernel/names.h
+new file mode 100644
+index 000000000..9995e306f
+--- /dev/null
++++ b/kernel/names.h
+@@ -0,0 +1,30 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++// Lazy names (docs/lazy-store.md in IpaEngine): files, links and folders of the root that are
++// not on the phone, not even empty. The store lists them in root.names.idx beside the root
++// (overlay/tools/fwprep/names.go), which every process maps: a path that is not there is looked
++// up in it, without a system call, and only a listed one is asked for.
++#pragma once
++#include <cstddef>
++
++namespace idroid::names {
++
++// The store at the socket sock runs: maps the table, if there is one.
++void start(const char* sock);
++
++// The host path is not there, or may not be: true if it was listed and the store made it.
++bool make(const char* host_path);
++// Before a folder is read: the store makes what is listed in it.
++void listing(const char* host_dir);
++// The same for a descriptor of it, at its start.
++void listing_fd(int fd);
++
++// A path of the root without the root ("/System/..."), or null for any other. An app's folder
++// is both /data/data/PKG and /data/user/0/PKG.
++const char* in_root(const char* host_path);
++
++// Sends a request line to the store and waits for the answer, NUL-terminated in reply: its
++// length, or -1 when there is no store. Only system calls.
++long ask(const char* sock, const char* req, size_t n, char* reply, size_t cap);
++
++}  // namespace idroid::names
+diff --git a/kernel/plain_pages.h b/kernel/plain_pages.h
+new file mode 100644
+index 000000000..ff38e6fd7
+--- /dev/null
++++ b/kernel/plain_pages.h
+@@ -0,0 +1,98 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++// Which of the guest's pages are private anonymous memory as vm_allocate made it: readable, writable
++// and shared with nobody. memobj::make_entry (mach_make_memory_entry) asks here before it reads
++// /proc/self/maps, whose text up to the address the host writes out each time.
++//
++// A mark has the rule of region_notes.h: whatever changes the memory, its protection or its mapping
++// takes the mark away first. Where a page has none, the host's map answers.
++#pragma once
++
++#include <atomic>
++#include <cstdint>
++
++#include "region_notes.h"
++#include "vm.h"
++
++namespace idroid::memobj {
++
++class PlainPages {
++ public:
++  // [lo, hi), whole pages, was just made.
++  void add(uint64_t lo, uint64_t hi) {
++    if (!clip(&lo, &hi)) return;
++    // The marks' bounds first, for a forget() that runs meanwhile.
++    for (uint64_t v = not_lo_.load(); ~lo > v && !not_lo_.compare_exchange_weak(v, ~lo);) {}
++    for (uint64_t v = hi_.load(); hi > v && !hi_.compare_exchange_weak(v, hi);) {}
++    each(lo, hi, [&](std::atomic<uint64_t>& w, uint64_t mask) {
++      w.fetch_or(mask, std::memory_order_release);
++      return true;
++    });
++  }
++  // [lo, hi) goes, or becomes something else.
++  void forget(uint64_t lo, uint64_t hi) {
++    if (!clip(&lo, &hi)) return;
++    const uint64_t from = ~not_lo_.load(), to = hi_.load();
++    if (lo < from) lo = from;
++    if (hi > to) hi = to;
++    if (lo >= hi) return;
++    each(lo, hi, [&](std::atomic<uint64_t>& w, uint64_t mask) {
++      if (w.load(std::memory_order_relaxed) & mask) w.fetch_and(~mask, std::memory_order_acq_rel);
++      return true;
++    });
++  }
++  // Is all of [lo, hi) marked?
++  bool all(uint64_t lo, uint64_t hi) const {
++    const uint64_t a = lo, b = hi;
++    if (!clip(&lo, &hi) || lo != a || hi != b) return false;
++    return each(lo, hi, [&](const std::atomic<uint64_t>& w, uint64_t mask) {
++      return (w.load(std::memory_order_acquire) & mask) == mask;
++    });
++  }
++
++ private:
++  static constexpr uint64_t kPages = (vm::kGuestHiMax - vm::kGuestLo) / vm::kPage;
++
++  // The part of [lo, hi) the marks are for, out to whole pages. False: none.
++  static bool clip(uint64_t* lo, uint64_t* hi) {
++    if (*lo < vm::kGuestLo) *lo = vm::kGuestLo;
++    if (*hi > vm::kGuestHiMax) *hi = vm::kGuestHiMax;
++    if (*lo >= *hi) return false;
++    *lo = vm::round_down(*lo);
++    *hi = vm::round_up(*hi);
++    return true;
++  }
++  // Goes over the words of [lo, hi), each with its pages' bits, until visit says false.
++  template <typename Visit>
++  bool each(uint64_t lo, uint64_t hi, Visit visit) const {
++    uint64_t p = (lo - vm::kGuestLo) / vm::kPage;
++    const uint64_t end = (hi - vm::kGuestLo) / vm::kPage;
++    while (p < end) {
++      const uint64_t bit = p & 63, n = 64 - bit < end - p ? 64 - bit : end - p;
++      if (!visit(bits_[p >> 6], (n == 64 ? ~0ull : (1ull << n) - 1) << bit)) return false;
++      p += n;
++    }
++    return true;
++  }
++
++  mutable std::atomic<uint64_t> bits_[kPages / 64 + 1] = {};
++  // No mark is outside [~not_lo_, hi_). All zero at the start, for the marks to take no room in the file.
++  std::atomic<uint64_t> not_lo_{0}, hi_{0};
++};
++
++inline PlainPages g_plain;
++
++// The notes of region_notes.h, whose callers also take the marks away.
++class Notes : public RegionNotes {
++ public:
++  void forget(uint64_t lo, uint64_t hi) {
++    g_plain.forget(lo, hi);
++    RegionNotes::forget(lo, hi);
++  }
++  void reset(bool keep) {
++    if (!keep) g_plain.forget(vm::kGuestLo, vm::kGuestHiMax);
++    RegionNotes::reset(keep);
++  }
++};
++
++}  // namespace idroid::memobj
+diff --git a/kernel/prealloc.cpp b/kernel/prealloc.cpp
+new file mode 100644
+index 000000000..0927bfb4c
+--- /dev/null
++++ b/kernel/prealloc.cpp
+@@ -0,0 +1,58 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++#include "prealloc.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++namespace idroid::prealloc {
++
++namespace {
++
++constexpr int32_t kFromEnd = 3;     // F_PEOFPOSMODE
++constexpr int32_t kFromVolume = 4;  // F_VOLPOSMODE: at a place on the disk, which only a hint can be here
++constexpr int64_t kBlock = 4096;    // the guest volume's (fill_statfs)
++
++constexpr char kAudioModels[] = "/private/var/mobile/tmp/com.apple.audiomxd/Cache/";
++
++bool audio_model(int fd) {
++  char link[32], path[4096];
++  snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
++  const ssize_t n = readlink(link, path, sizeof path - 1);
++  if (n <= 0) return false;
++  path[n] = 0;
++  return strstr(path, kAudioModels) != nullptr;
++}
++
++}  // namespace
++
++int reserve(int fd, Store* store) {
++  store->allocated = 0;
++  const int flags = fcntl(fd, F_GETFL);
++  if (flags < 0) return errno;
++  struct stat st;
++  if (fstat(fd, &st) != 0) return errno;
++  if (!S_ISREG(st.st_mode) || (flags & O_ACCMODE) == O_RDONLY) return EBADF;
++  const bool placed = store->posmode == kFromEnd      ? store->offset == 0
++                      : store->posmode == kFromVolume ? store->offset > 0
++                                                      : false;
++  if (!placed || store->length < 0) return EINVAL;
++  if (audio_model(fd)) return EINVAL;
++  if (store->length == 0) return 0;
++  if (store->length > INT64_MAX - kBlock - st.st_size) return EFBIG;
++  const int64_t length = (store->length + kBlock - 1) / kBlock * kBlock;
++  // From the file's end, not from the end of what it has reserved: iOS gives unused space back at the
++  // close, Linux does not, so asking again must not add to it.
++  int r;
++  do r = fallocate(fd, FALLOC_FL_KEEP_SIZE, st.st_size, length);
++  while (r != 0 && errno == EINTR);
++  if (r != 0) return errno;
++  store->allocated = length;
++  return 0;
++}
++
++}  // namespace idroid::prealloc
+diff --git a/kernel/prealloc.h b/kernel/prealloc.h
+new file mode 100644
+index 000000000..dd1c0847f
+--- /dev/null
++++ b/kernel/prealloc.h
+@@ -0,0 +1,25 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++// fcntl's F_PREALLOCATE: reserves disk space for a file beyond its end. Core ML makes its files this way.
++#pragma once
++
++#include <cstdint>
++
++namespace idroid::prealloc {
++
++constexpr int kCommand = 42;  // F_PREALLOCATE
++
++// fstore_t from Darwin sys/fcntl.h.
++struct Store {
++  uint32_t flags;
++  int32_t posmode;
++  int64_t offset, length, allocated;
++};
++static_assert(sizeof(Store) == 32);
++
++// Does what `store` asks for fd's file, whose size stays the same, and sets `allocated`. Gives 0 or a
++// Linux errno. EINVAL for a file of audiomxd's models: with these made, it loads all of iOS's audio models
++// (70 MB to download, 100 MB on the disk) at the first sound after each start of iOS.
++int reserve(int fd, Store* store);
++
++}  // namespace idroid::prealloc
+diff --git a/tests/host/plainpagestest.cpp b/tests/host/plainpagestest.cpp
+new file mode 100644
+index 000000000..6de51a1ba
+--- /dev/null
++++ b/tests/host/plainpagestest.cpp
+@@ -0,0 +1,89 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++// kernel/plain_pages.h against a model that keeps every page, and with threads that mark and
++// unmark pages of the same words.
++#include <cstdio>
++#include <random>
++#include <set>
++#include <thread>
++#include <vector>
++
++#include "../../kernel/plain_pages.h"
++
++using namespace idroid;
++using memobj::PlainPages;
++
++static int fails;
++static void check(bool ok, const char* what) {
++  printf("  %-60s %s\n", what, ok ? "ok" : "FAIL");
++  if (!ok) ++fails;
++}
++
++int main() {
++  constexpr uint64_t P = vm::kPage;
++  {
++    static PlainPages p;
++    const uint64_t a = vm::kHeapRangeLo;
++    check(!p.all(a, a + P), "nothing is marked at the start");
++    p.add(a, a + 3 * P);
++    check(p.all(a, a + 3 * P) && p.all(a + P, a + 2 * P) && !p.all(a, a + 4 * P) && !p.all(a - P, a + P),
++          "all of a range, not more");
++    check(!p.all(a, a), "an empty range is not marked");
++    p.forget(a + P + 5, a + P + 6);
++    check(p.all(a, a + P) && !p.all(a + P, a + 2 * P) && p.all(a + 2 * P, a + 3 * P), "a byte takes its page's mark");
++    p.add(vm::kGuestHiMax - P, vm::kGuestHiMax);
++    check(p.all(vm::kGuestHiMax - P, vm::kGuestHiMax) && !p.all(vm::kGuestHiMax - P, vm::kGuestHiMax + P) &&
++          !p.all(0, P), "the ends of the guest's memory");
++    p.forget(0, ~0ull);
++    check(!p.all(a, a + P) && !p.all(vm::kGuestHiMax - P, vm::kGuestHiMax), "everything forgotten");
++  }
++  {
++    static PlainPages p;
++    std::mt19937_64 r(7);
++    std::set<uint64_t> model;
++    constexpr uint64_t kSpan = 300;
++    const uint64_t base = vm::kGuestLo + 1000 * P;
++    bool same = true;
++    int yes = 0;
++    for (int i = 0; i < 200000 && same; ++i) {
++      const uint64_t lo = r() % kSpan, hi = lo + 1 + r() % (r() % 8 ? 6 : 200);
++      switch (r() % 3) {
++        case 0:
++          p.add(base + lo * P, base + hi * P);
++          for (uint64_t k = lo; k < hi; ++k) model.insert(k);
++          break;
++        case 1:
++          // To anywhere in the last page, and from anywhere in the first if that is another.
++          p.forget(base + lo * P + (hi - lo > 1 ? r() % P : 0), base + (hi - 1) * P + 1 + r() % P);
++          for (uint64_t k = lo; k < hi; ++k) model.erase(k);
++          break;
++        default: {
++          bool want = true;
++          for (uint64_t k = lo; k < hi && want; ++k) want = model.count(k) != 0;
++          yes += want;
++          same = p.all(base + lo * P, base + hi * P) == want;
++        }
++      }
++    }
++    check(same && yes > 1000, "200,000 changes and questions, as the model");
++  }
++  {
++    static PlainPages p;
++    std::vector<std::thread> threads;
++    std::atomic<int> bad{0};
++    for (uint64_t t = 0; t < 8; ++t)
++      threads.emplace_back([&, t] {  // each has every eighth page
++        for (int i = 0; i < 20000; ++i) {
++          const uint64_t at = vm::kHeapRangeLo + (t + 8 * static_cast<uint64_t>(i % 40)) * P;
++          p.add(at, at + P);
++          if (!p.all(at, at + P)) ++bad;
++          p.forget(at, at + P);
++          if (p.all(at, at + P)) ++bad;
++        }
++      });
++    for (auto& t : threads) t.join();
++    check(bad == 0, "eight threads in the same words");
++  }
++  printf("%s\n", fails ? "FAILED" : "ALL OK");
++  return fails != 0;
++}
