@@ -140,6 +140,7 @@ final class ClipboardLink {
     }
 
     private final ClipboardManager.OnPrimaryClipChangedListener listener = this::syncHostToGuest;
+    private final Runnable focusSync = this::syncHostToGuest;
 
     private final Runnable poll = new Runnable() {
         @Override
@@ -171,7 +172,9 @@ final class ClipboardLink {
 
     void onFocusGained() {
         if (!ContainerSettings.isClipboardSyncEnabled(appContext)) return;
-        main.post(this::syncHostToGuest);
+        main.removeCallbacks(focusSync);
+        main.post(focusSync);
+        main.postDelayed(focusSync, 180L);
     }
 
     void stop() {
@@ -185,6 +188,7 @@ final class ClipboardLink {
     private void stopPollingOnly() {
         running = false;
         main.removeCallbacks(poll);
+        main.removeCallbacks(focusSync);
         if (registered && clipboard != null) {
             try {
                 clipboard.removePrimaryClipChangedListener(listener);
@@ -217,7 +221,11 @@ final class ClipboardLink {
         lastHash = h;
         hasHash = true;
         final File targetDir = dir();
-        IO.execute(() -> writeAtomic(targetDir, CLIP_TO_IOS, packet));
+        final int byteLen = body.length;
+        IO.execute(() -> {
+            writeAtomic(targetDir, CLIP_TO_IOS, packet);
+            Log.i(TAG, "clipboard: android -> ios (" + byteLen + " B)");
+        });
     }
 
     private void pollFromIosOnce() {
@@ -243,6 +251,7 @@ final class ClipboardLink {
             if (hasHash && pkt.hash == lastHash) return;
             lastHash = pkt.hash;
             hasHash = true;
+            Log.i(TAG, "clipboard: ios -> android (" + pkt.text.length() + " chars)");
             main.post(() -> {
                 ClipboardManager cm = manager();
                 if (cm == null) return;

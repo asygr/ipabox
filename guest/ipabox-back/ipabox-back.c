@@ -72,6 +72,7 @@ static const char kClipFromIos[] = "/private/var/idroid/clip-from-ios";
 static const char kClipFromIosTmp[] = "/private/var/idroid/clip-from-ios.tmp";
 
 static id (*getClass)(const char *);
+static Class (*getObjectClass)(id);
 static SEL (*selector)(const char *);
 static void *msgSend;
 static Method (*instanceMethod)(Class, SEL);
@@ -406,8 +407,15 @@ static id (*g_pbGetItems)(id, SEL);
 static id (*g_pbGetItemProviders)(id, SEL);
 static id (*g_pbGetTypes)(id, SEL);
 static long (*g_pbGetChangeCount)(id, SEL);
+static long (*g_pbGetNumberOfItems)(id, SEL);
 static id (*g_pbValueForType)(id, SEL, id);
 static id (*g_pbDataForType)(id, SEL, id);
+static BOOL (*g_pbContainsTypes)(id, SEL, id);
+static BOOL (*g_pbContainsTypesInSet)(id, SEL, id, id);
+static id (*g_pbValuesForTypeInSet)(id, SEL, id, id);
+static id (*g_pbDataForTypeInSet)(id, SEL, id, id);
+static id (*g_pbItemCollection)(id, SEL);
+static id (*g_pbPrivItemCollection)(id, SEL);
 
 static void (*g_pbSetString)(id, SEL, id);
 static void (*g_pbSetStrings)(id, SEL, id);
@@ -509,7 +517,11 @@ static void pullHostClipboard(id pb) {
                      : 0;
       if (nsStr) {
         g_clip_applying = 1;
-        g_pbSetString(pb, selector("setString:"), nsStr);
+        if (g_pbSetString) {
+          g_pbSetString(pb, selector("setString:"), nsStr);
+        } else {
+          M1(void, pb, "setString:", id, nsStr);
+        }
         g_last_clip_hash = h;
         g_has_clip_hash = 1;
         g_clip_applying = 0;
@@ -677,6 +689,41 @@ static id pbDataForType(id self, SEL cmd, id typeStr) {
   return g_pbDataForType(self, cmd, typeStr);
 }
 
+static long pbGetNumberOfItems(id self, SEL cmd) {
+  pullHostClipboard(self);
+  return g_pbGetNumberOfItems(self, cmd);
+}
+
+static BOOL pbContainsTypes(id self, SEL cmd, id types) {
+  pullHostClipboard(self);
+  return g_pbContainsTypes(self, cmd, types);
+}
+
+static BOOL pbContainsTypesInSet(id self, SEL cmd, id types, id itemSet) {
+  pullHostClipboard(self);
+  return g_pbContainsTypesInSet(self, cmd, types, itemSet);
+}
+
+static id pbValuesForTypeInSet(id self, SEL cmd, id typeStr, id itemSet) {
+  pullHostClipboard(self);
+  return g_pbValuesForTypeInSet(self, cmd, typeStr, itemSet);
+}
+
+static id pbDataForTypeInSet(id self, SEL cmd, id typeStr, id itemSet) {
+  pullHostClipboard(self);
+  return g_pbDataForTypeInSet(self, cmd, typeStr, itemSet);
+}
+
+static id pbItemCollection(id self, SEL cmd) {
+  pullHostClipboard(self);
+  return g_pbItemCollection(self, cmd);
+}
+
+static id pbPrivItemCollection(id self, SEL cmd) {
+  pullHostClipboard(self);
+  return g_pbPrivItemCollection(self, cmd);
+}
+
 static void pbSetString(id self, SEL cmd, id str) {
   g_pbSetString(self, cmd, str);
   if (!g_clip_applying && isGeneralPasteboard(self)) pushNSString(str);
@@ -731,8 +778,12 @@ static void hookPB(Class cls, const char *selName, IMP replacement, IMP *origOut
 static void installClipboardHooks(void) {
   static int installed;
   if (installed) return;
-  Class pb = getClass("UIPasteboard");
-  if (!pb) return;
+  Class base = getClass("UIPasteboard");
+  if (!base) return;
+  id gen = M0(id, (id)base, "generalPasteboard");
+  Class pb = (gen && getObjectClass) ? getObjectClass(gen) : 0;
+  if (!pb) pb = getClass("_UIConcretePasteboard");
+  if (!pb) pb = base;
   installed = 1;
   hookPB(pb, "setString:", (IMP)pbSetString, (IMP *)&g_pbSetString);
   hookPB(pb, "setStrings:", (IMP)pbSetStrings, (IMP *)&g_pbSetStrings);
@@ -753,8 +804,43 @@ static void installClipboardHooks(void) {
   hookPB(pb, "itemProviders", (IMP)pbGetItemProviders, (IMP *)&g_pbGetItemProviders);
   hookPB(pb, "pasteboardTypes", (IMP)pbGetTypes, (IMP *)&g_pbGetTypes);
   hookPB(pb, "changeCount", (IMP)pbGetChangeCount, (IMP *)&g_pbGetChangeCount);
+  hookPB(pb, "numberOfItems", (IMP)pbGetNumberOfItems, (IMP *)&g_pbGetNumberOfItems);
   hookPB(pb, "valueForPasteboardType:", (IMP)pbValueForType, (IMP *)&g_pbValueForType);
   hookPB(pb, "dataForPasteboardType:", (IMP)pbDataForType, (IMP *)&g_pbDataForType);
+  hookPB(pb, "containsPasteboardTypes:", (IMP)pbContainsTypes, (IMP *)&g_pbContainsTypes);
+  hookPB(pb, "containsPasteboardTypes:inItemSet:", (IMP)pbContainsTypesInSet, (IMP *)&g_pbContainsTypesInSet);
+  hookPB(pb, "valuesForPasteboardType:inItemSet:", (IMP)pbValuesForTypeInSet, (IMP *)&g_pbValuesForTypeInSet);
+  hookPB(pb, "dataForPasteboardType:inItemSet:", (IMP)pbDataForTypeInSet, (IMP *)&g_pbDataForTypeInSet);
+  hookPB(pb, "itemCollection", (IMP)pbItemCollection, (IMP *)&g_pbItemCollection);
+  hookPB(pb, "_itemCollection", (IMP)pbPrivItemCollection, (IMP *)&g_pbPrivItemCollection);
+
+  if (gen && g_nsStringClass) {
+    id center = M0(id, getClass("NSNotificationCenter"), "defaultCenter");
+    id changedName = M1(id, (id)g_nsStringClass, "stringWithUTF8String:", const char *,
+                        "UIPasteboardChangedNotification");
+    if (center && changedName) {
+      ((id(*)(id, SEL, id, id, id, id))msgSend)(
+          center, selector("addObserverForName:object:queue:usingBlock:"), changedName, gen, 0,
+          (id)^(id note) {
+            (void)note;
+            if (g_clip_applying || !clipEnabled()) return;
+            id appCls = getClass("UIApplication");
+            id app = appCls ? M0(id, appCls, "sharedApplication") : 0;
+            if (!app || M0(long, app, "applicationState") != 0 /*UIApplicationStateActive*/) return;
+            Class pbCls = getClass("UIPasteboard");
+            id board = pbCls ? M0(id, (id)pbCls, "generalPasteboard") : 0;
+            if (!board) return;
+            g_clip_applying = 1;
+            id text = g_pbGetString ? g_pbGetString(board, selector("string")) : get(board, "string");
+            if (!text) {
+              id url = g_pbGetURL ? g_pbGetURL(board, selector("URL")) : get(board, "URL");
+              text = url ? get(url, "absoluteString") : 0;
+            }
+            g_clip_applying = 0;
+            if (text) pushNSString(text);
+          });
+    }
+  }
 }
 
 static void startBackObserver(void *arg) {
@@ -792,6 +878,7 @@ static id infoValue(id self, SEL cmd, id key) {
 
 __attribute__((constructor)) static void initIpaBoxBack(void) {
   getClass = (id(*)(const char *))dlsym(RTLD_DEFAULT, "objc_getClass");
+  getObjectClass = (Class(*)(id))dlsym(RTLD_DEFAULT, "object_getClass");
   selector = (SEL(*)(const char *))dlsym(RTLD_DEFAULT, "sel_registerName");
   msgSend = dlsym(RTLD_DEFAULT, "objc_msgSend");
   instanceMethod = (Method(*)(Class, SEL))dlsym(RTLD_DEFAULT, "class_getInstanceMethod");
