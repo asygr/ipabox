@@ -67,6 +67,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -165,21 +166,34 @@ fun AppleActivityIndicator(
     }
 }
 
+/** True while the launcher is displaying the iPadOS-style left sidebar instead of a bottom tab bar. */
+val LocalSideNavActive = compositionLocalOf { false }
+
 /**
  * Safe-area-aware bottom clearance for scrollable content sitting behind the tab bar.
  */
 @Composable
-fun appleTabBarBottomPadding(liquidGlass: Boolean): Dp =
-    WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
-        if (liquidGlass) 96.dp else 66.dp
+fun appleTabBarBottomPadding(liquidGlass: Boolean): Dp {
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    return navBottom + when {
+        LocalSideNavActive.current -> 20.dp
+        liquidGlass -> 96.dp
+        else -> 66.dp
+    }
+}
 
 /**
  * Safe-area-aware vertical offset for floating banners positioned above the tab bar.
  */
 @Composable
-fun appleTabBarBannerOffset(liquidGlass: Boolean): Dp =
-    WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
-        if (liquidGlass) 84.dp else 58.dp
+fun appleTabBarBannerOffset(liquidGlass: Boolean): Dp {
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    return navBottom + when {
+        LocalSideNavActive.current -> 16.dp
+        liquidGlass -> 84.dp
+        else -> 58.dp
+    }
+}
 
 /**
  * Compact sticky top bar overlay for top-level Large Title tabs.
@@ -663,72 +677,185 @@ fun AppleTabBar(
                 .background(apple.barBackground),
         ) {
             HorizontalDivider(thickness = 0.5.dp, color = apple.separator)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .height(54.dp),
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                items.forEachIndexed { index, item ->
-                    val selected = index == selectedIndex
-                    val color = if (selected) apple.accentText else apple.secondaryLabel
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .selectable(
-                                selected = selected,
-                                role = Role.Tab,
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = { onSelect(index) },
-                            ),
-                    ) {
-                        Box {
-                            Icon(
-                                imageVector = if (selected) item.selectedIcon else item.icon,
-                                contentDescription = item.label,
-                                tint = color,
-                                modifier = Modifier.size(23.dp),
-                            )
-                            if (item.badgeCount > 0) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .offset(x = 8.dp, y = (-3).dp)
-                                        .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
-                                        .clip(RoundedCornerShape(50))
-                                        .background(apple.redFill)
-                                        .padding(horizontal = 4.dp),
-                                ) {
-                                    Text(
-                                        text = if (item.badgeCount > 99) "99+" else item.badgeCount.toString(),
-                                        color = Color.White,
-                                        fontSize = 11.sp,
-                                        lineHeight = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .widthIn(max = 560.dp)
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .height(54.dp),
+                ) {
+                    items.forEachIndexed { index, item ->
+                        val selected = index == selectedIndex
+                        val color = if (selected) apple.accentText else apple.secondaryLabel
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .selectable(
+                                    selected = selected,
+                                    role = Role.Tab,
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = { onSelect(index) },
+                                ),
+                        ) {
+                            Box {
+                                Icon(
+                                    imageVector = if (selected) item.selectedIcon else item.icon,
+                                    contentDescription = item.label,
+                                    tint = color,
+                                    modifier = Modifier.size(23.dp),
+                                )
+                                if (item.badgeCount > 0) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .offset(x = 8.dp, y = (-3).dp)
+                                            .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
+                                            .clip(RoundedCornerShape(50))
+                                            .background(apple.redFill)
+                                            .padding(horizontal = 4.dp),
+                                    ) {
+                                        Text(
+                                            text = if (item.badgeCount > 99) "99+" else item.badgeCount.toString(),
+                                            color = Color.White,
+                                            fontSize = 11.sp,
+                                            lineHeight = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
                                 }
                             }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = item.label,
+                                fontSize = 11.sp,
+                                lineHeight = 13.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = color,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = item.label,
-                            fontSize = 11.sp,
-                            lineHeight = 13.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = color,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
                 }
             }
         }
+    }
+}
+
+/**
+ * iPadOS-style translucent left sidebar navigation for landscape tablets and expanded windows.
+ */
+@Composable
+fun AppleSidebarNav(
+    title: String,
+    items: List<AppleTabItem>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val apple = IpaBoxThemeTokens.apple
+    Row(
+        modifier = modifier
+            .fillMaxHeight()
+            .width(224.dp)
+            .background(apple.barBackground),
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 14.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                color = apple.label,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            items.forEachIndexed { index, item ->
+                val selected = index == selectedIndex
+                val rowBg = if (selected) {
+                    apple.accentFill.copy(alpha = if (apple.isDark) 0.22f else 0.14f)
+                } else {
+                    Color.Transparent
+                }
+                val contentColor = if (selected) apple.accentText else apple.label
+                val iconColor = if (selected) apple.accentText else apple.secondaryLabel
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(rowBg)
+                        .selectable(
+                            selected = selected,
+                            role = Role.Tab,
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { onSelect(index) },
+                        )
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                ) {
+                    Icon(
+                        imageVector = if (selected) item.selectedIcon else item.icon,
+                        contentDescription = item.label,
+                        tint = iconColor,
+                        modifier = Modifier.size(21.dp),
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = item.label,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = contentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (item.badgeCount > 0) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(apple.redFill)
+                                .padding(horizontal = 5.dp),
+                        ) {
+                            Text(
+                                text = if (item.badgeCount > 99) "99+" else item.badgeCount.toString(),
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                lineHeight = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .width(0.5.dp)
+                .background(apple.separator),
+        )
     }
 }
 

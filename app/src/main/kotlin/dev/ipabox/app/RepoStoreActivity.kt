@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -141,6 +142,7 @@ class RepoStoreActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AdaptiveLayout.applyActivityOrientation(this)
         enableEdgeToEdge()
         setContent {
             IpaBoxTheme {
@@ -395,12 +397,18 @@ internal fun RepoStoreScreen(
             }
         },
     ) { innerPadding ->
-        Column(
+        Box(
+            contentAlignment = Alignment.TopCenter,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .then(if (embedded) Modifier.statusBarsPadding() else Modifier),
+                .padding(innerPadding),
         ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 880.dp)
+                    .fillMaxSize()
+                    .then(if (embedded) Modifier.statusBarsPadding() else Modifier),
+            ) {
             if (embedded) {
                 AppleLargeTitleHeader(
                     title = stringResource(R.string.repo_store_title),
@@ -581,6 +589,7 @@ internal fun RepoStoreScreen(
                 }
             }
         }
+    }
     }
 
     val sheetApp = detailTarget

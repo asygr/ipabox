@@ -112,6 +112,7 @@ class MockLocationActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AdaptiveLayout.applyActivityOrientation(this)
         enableEdgeToEdge()
         setContent {
             IpaBoxTheme {

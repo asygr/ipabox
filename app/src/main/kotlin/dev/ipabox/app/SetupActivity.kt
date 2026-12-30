@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -129,6 +130,7 @@ class SetupActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AdaptiveLayout.applyActivityOrientation(this)
         enableEdgeToEdge()
         currentStep.value = resolveInitialStep(savedInstanceState)
         Setup.saveStep(this, currentStep.value.name)
@@ -586,14 +588,19 @@ private fun SetupScreen(
             Surface(color = apple.groupedBackground) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     AppleHairlineDivider(startIndent = 0.dp)
-                    Row(
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
+                        Row(
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .widthIn(max = 760.dp)
+                                .fillMaxWidth()
+                                .navigationBarsPadding()
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                        ) {
                         if (stepIndex > 0) {
                             TextButton(
                                 enabled = !firstBootRunning,
@@ -628,19 +635,26 @@ private fun SetupScreen(
                         ) {
                             Text(nextLabel)
                         }
+                        }
                     }
                 }
             }
         },
     ) { innerPadding ->
-        Column(
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        Box(
+            contentAlignment = Alignment.TopCenter,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .verticalScroll(scrollState)
-                .padding(horizontal = 20.dp, vertical = 16.dp),
+                .verticalScroll(scrollState),
         ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .widthIn(max = 760.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+            ) {
             when (step) {
                 SetupActivity.Step.WELCOME -> {
                     val dlTotal = FirmwareDownload.total(appContext)
@@ -920,6 +934,7 @@ private fun SetupScreen(
                         }
                     }
                 }
+            }
             }
         }
     }

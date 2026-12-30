@@ -261,6 +261,7 @@ class SettingsActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AdaptiveLayout.applyActivityOrientation(this)
         enableEdgeToEdge()
         if (savedInstanceState != null) {
             currentPage.value = runCatching {
@@ -764,26 +765,32 @@ internal fun SettingsScreen(
                             onBack = { if (page == activePage) handleBack() },
                         )
                     }
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    Box(
+                        contentAlignment = Alignment.TopCenter,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .verticalScroll(pageScroll)
-                            .then(
-                                if (activeIsEmbeddedMain) {
-                                    Modifier.statusBarsPadding()
-                                } else {
-                                    Modifier.navigationBarsPadding()
-                                },
-                            )
-                            .padding(
-                                start = 16.dp,
-                                end = 16.dp,
-                                top = if (activePage == SettingsActivity.Page.MAIN) 10.dp else 12.dp,
-                                bottom = (if (activeIsEmbeddedMain) tabBarBottomPad else 28.dp) + restartExtraBottom,
-                            ),
+                            .verticalScroll(pageScroll),
                     ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .widthIn(max = 760.dp)
+                                .fillMaxWidth()
+                                .then(
+                                    if (activeIsEmbeddedMain) {
+                                        Modifier.statusBarsPadding()
+                                    } else {
+                                        Modifier.navigationBarsPadding()
+                                    },
+                                )
+                                .padding(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = if (activePage == SettingsActivity.Page.MAIN) 10.dp else 12.dp,
+                                    bottom = (if (activeIsEmbeddedMain) tabBarBottomPad else 28.dp) + restartExtraBottom,
+                                ),
+                        ) {
                         if (activePage == SettingsActivity.Page.MAIN) {
                             AppleLargeTitleHeader(
                                 title = activeTitle,
@@ -2273,6 +2280,7 @@ internal fun SettingsScreen(
                 }
                     }
                 }
+                    }
                 if (activeIsEmbeddedMain) {
                     AppleScrollTopBarOverlay(
                         title = activeTitle,

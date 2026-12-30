@@ -43,6 +43,7 @@ public final class UpstreamSyncTestSuite {
         testDevBridgeLanIpSelection();
         testSetupInitialStepPhantomRouting();
         testRecordLogAndSparseLogEnds();
+        testAdaptiveLayout();
         System.out.println("PASS: UpstreamSyncTestSuite (f9e0bf30 + PR #4001 verified)");
     }
 
@@ -1345,6 +1346,19 @@ public final class UpstreamSyncTestSuite {
         } finally {
             deleteRec(tmp);
         }
+    }
+
+    private static void testAdaptiveLayout() {
+        assertTrue(!AdaptiveLayout.shouldUseSideNav(390, 844), "phone portrait uses bottom bar");
+        assertTrue(!AdaptiveLayout.shouldUseSideNav(760, 1130), "tablet portrait uses bottom bar");
+        assertTrue(AdaptiveLayout.shouldUseSideNav(1130, 760), "OnePlus Pad 2 Pro landscape uses sidebar");
+        assertTrue(AdaptiveLayout.shouldUseSideNav(800, 600), "compact tablet landscape uses sidebar");
+        assertTrue(!AdaptiveLayout.shouldUseSideNav(560, 800), "tablet split-screen uses bottom bar");
+
+        assertEq(4, AdaptiveLayout.adaptiveGridColumns(4, 390), "phone grid unchanged");
+        assertEq(8, AdaptiveLayout.adaptiveGridColumns(4, 906), "tablet landscape 4-col expands to 8");
+        assertEq(6, AdaptiveLayout.adaptiveGridColumns(3, 906), "tablet landscape 3-col expands to 6");
+        assertEq(8, AdaptiveLayout.adaptiveGridColumns(5, 1200), "wide screen capped at 8 columns");
     }
 
     private static String readSingleZipEntry(byte[] zipBytes, String expectedName) throws IOException {

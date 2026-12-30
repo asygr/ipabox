@@ -54,6 +54,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -197,6 +198,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -223,6 +225,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -252,6 +255,7 @@ import dev.ipabox.app.ui.theme.AppleProminentButton
 import dev.ipabox.app.ui.theme.AppleSegmentedControl
 import dev.ipabox.app.ui.theme.AppleSheetDragHandle
 import dev.ipabox.app.ui.theme.AppleSheetHeader
+import dev.ipabox.app.ui.theme.AppleSidebarNav
 import dev.ipabox.app.ui.theme.AppleStatusPill
 import dev.ipabox.app.ui.theme.AppleTabBar
 import dev.ipabox.app.ui.theme.AppleTabItem
@@ -260,6 +264,7 @@ import dev.ipabox.app.ui.theme.AppleTintedButton
 import dev.ipabox.app.ui.theme.AppleToolbarAddButton
 import dev.ipabox.app.ui.theme.IpaBoxTheme
 import dev.ipabox.app.ui.theme.IpaBoxThemeTokens
+import dev.ipabox.app.ui.theme.LocalSideNavActive
 import dev.ipabox.app.ui.theme.appleTabBarBottomPadding
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -292,6 +297,7 @@ class LauncherActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AdaptiveLayout.applyActivityOrientation(this)
         if (!isTaskRoot &&
             intent?.action == Intent.ACTION_MAIN &&
             intent.hasCategory(Intent.CATEGORY_LAUNCHER)
@@ -1043,8 +1049,20 @@ private fun LauncherScreen(
     }
 
     val apple = IpaBoxThemeTokens.apple
+    val configuration = LocalConfiguration.current
+    val useSideNav = AdaptiveLayout.shouldUseSideNav(configuration.screenWidthDp, configuration.screenHeightDp)
     val liquidGlassTabBar = AppThemeState.isLiquidGlassTabBar(context)
     val tabBarBottomPad = appleTabBarBottomPadding(liquidGlassTabBar)
+    val onSelectTab: (Int) -> Unit = { idx ->
+        val tab = MainTab.entries[idx]
+        val wasFromReturnTab = settingsReturnTab != null
+        settingsReturnTab = null
+        if (tab == MainTab.SETTINGS && (selectedTab == MainTab.SETTINGS || wasFromReturnTab)) {
+            settingsPage = SettingsActivity.Page.MAIN
+            settingsTextAsset = null
+        }
+        selectedTab = tab
+    }
     val tabItems = listOf(
         AppleTabItem(
             label = stringResource(R.string.tab_apps),
@@ -1068,11 +1086,7 @@ private fun LauncherScreen(
         ),
     )
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(apple.groupedBackground),
-    ) {
+    val pagerContent: @Composable () -> Unit = {
         HorizontalPager(
             state = pagerState,
             userScrollEnabled = false,
@@ -1175,10 +1189,17 @@ private fun LauncherScreen(
 
                     val showIndexBar = state.loaded && !state.setupNeeded && trimmedQuery.isEmpty() && filteredApps.isNotEmpty()
                     val shimmerBrush = if (!state.loaded) rememberSkeletonShimmerBrush() else null
-                    val gridCols = state.gridColumns.coerceIn(ContainerSettings.GRID_COLUMNS_MIN, ContainerSettings.GRID_COLUMNS_MAX)
-                    val gridHSpacing = when (gridCols) {
-                        3 -> 12.dp
-                        5 -> 4.dp
+                    val baseCols = state.gridColumns.coerceIn(ContainerSettings.GRID_COLUMNS_MIN, ContainerSettings.GRID_COLUMNS_MAX)
+                    val availableWidthDp = if (useSideNav) {
+                        (configuration.screenWidthDp - AdaptiveLayout.SIDEBAR_WIDTH_DP).coerceAtLeast(320)
+                    } else {
+                        configuration.screenWidthDp
+                    }
+                    val gridCols = AdaptiveLayout.adaptiveGridColumns(baseCols, availableWidthDp)
+                    val gridHSpacing = when {
+                        gridCols <= 3 -> 12.dp
+                        gridCols >= 6 -> 10.dp
+                        gridCols == 5 -> 4.dp
                         else -> 8.dp
                     }
 
@@ -1551,28 +1572,50 @@ private fun LauncherScreen(
                 }
             }
         }
+    }
 
-        AnimatedVisibility(
-            visible = showBottomBar,
-            enter = slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(180)),
-            exit = slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(140)),
-            modifier = Modifier.align(Alignment.BottomCenter),
+    if (useSideNav) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(apple.groupedBackground),
         ) {
-            AppleTabBar(
+            AppleSidebarNav(
+                title = stringResource(R.string.app_name),
                 items = tabItems,
                 selectedIndex = selectedTab.ordinal,
-                liquidGlass = liquidGlassTabBar,
-                onSelect = { idx ->
-                    val tab = MainTab.entries[idx]
-                    val wasFromReturnTab = settingsReturnTab != null
-                    settingsReturnTab = null
-                    if (tab == MainTab.SETTINGS && (selectedTab == MainTab.SETTINGS || wasFromReturnTab)) {
-                        settingsPage = SettingsActivity.Page.MAIN
-                        settingsTextAsset = null
-                    }
-                    selectedTab = tab
-                },
+                onSelect = onSelectTab,
             )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+            ) {
+                CompositionLocalProvider(LocalSideNavActive provides true) {
+                    pagerContent()
+                }
+            }
+        }
+    } else {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(apple.groupedBackground),
+        ) {
+            pagerContent()
+            AnimatedVisibility(
+                visible = showBottomBar,
+                enter = slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(180)),
+                exit = slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(140)),
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
+                AppleTabBar(
+                    items = tabItems,
+                    selectedIndex = selectedTab.ordinal,
+                    liquidGlass = liquidGlassTabBar,
+                    onSelect = onSelectTab,
+                )
+            }
         }
     }
 

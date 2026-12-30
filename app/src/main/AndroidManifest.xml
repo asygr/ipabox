@@ -47,6 +47,7 @@
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
         android:usesCleartextTraffic="true"
+        android:resizeableActivity="true"
         android:enableOnBackInvokedCallback="true"
         android:localeConfig="@xml/locales_config"
         android:theme="@style/LauncherTheme">
@@ -55,7 +56,6 @@
             android:exported="true"
             android:launchMode="singleTask"
             android:taskAffinity="dev.ipabox.app"
-            android:screenOrientation="portrait"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -88,43 +88,37 @@
             android:label="@string/settings_title"
             android:theme="@style/LauncherTheme"
             android:taskAffinity="dev.ipabox.app.settings"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
-            android:screenOrientation="portrait" />
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
         <activity
             android:name=".SetupActivity"
             android:exported="false"
             android:launchMode="singleTop"
             android:theme="@style/LauncherTheme"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
-            android:screenOrientation="portrait" />
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
         <activity
             android:name=".FilesActivity"
             android:exported="false"
             android:label="@string/files_title"
             android:theme="@style/LauncherTheme"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
-            android:screenOrientation="portrait" />
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
         <activity
             android:name=".MockLocationActivity"
             android:exported="false"
             android:label="@string/mock_loc_title"
             android:theme="@style/LauncherTheme"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
-            android:screenOrientation="portrait" />
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
         <activity
             android:name=".TweakManagerActivity"
             android:exported="false"
             android:label="@string/tweak_mgr_title"
             android:theme="@style/LauncherTheme"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
-            android:screenOrientation="portrait" />
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
         <activity
             android:name=".RepoStoreActivity"
             android:exported="false"
             android:label="@string/repo_store_title"
             android:theme="@style/LauncherTheme"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
-            android:screenOrientation="portrait" />
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden" />
         <provider
             android:name=".ContainerDocumentsProvider"
             android:authorities="dev.ipabox.app.documents"

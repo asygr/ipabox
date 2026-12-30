@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -135,6 +136,7 @@ class FilesActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AdaptiveLayout.applyActivityOrientation(this)
         enableEdgeToEdge()
         val targetBundleId = intent?.getStringExtra(EXTRA_BUNDLE_ID)
         val targetAppName = intent?.getStringExtra(EXTRA_APP_NAME)
@@ -720,11 +722,17 @@ private fun FilesScreen(
             )
         },
     ) { innerPadding ->
-        Column(
+        Box(
+            contentAlignment = Alignment.TopCenter,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 880.dp)
+                    .fillMaxSize(),
+            ) {
             if (busy) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
@@ -1046,6 +1054,7 @@ private fun FilesScreen(
                 @Suppress("UNUSED_EXPRESSION")
                 space to dir
             }
+        }
         }
     }
 

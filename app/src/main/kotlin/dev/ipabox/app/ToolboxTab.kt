@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -269,10 +270,16 @@ internal fun ToolboxTab(
             .fillMaxSize()
             .background(apple.groupedBackground),
     ) {
-        Column(
+        Box(
+            contentAlignment = Alignment.TopCenter,
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(toolboxScroll)
+                .verticalScroll(toolboxScroll),
+        ) {
+            Column(
+            modifier = Modifier
+                .widthIn(max = 760.dp)
+                .fillMaxWidth()
                 .statusBarsPadding()
                 .padding(
                     start = 16.dp,
@@ -549,6 +556,7 @@ internal fun ToolboxTab(
                     )
                 }
             }
+        }
         }
 
         AppleScrollTopBarOverlay(
