@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// ipabox-back.dylib: bridges Android system back gesture / button into iOS apps, and defaults
-// Flutter iOS apps to 8-bit sRGB rendering unless Info.plist explicitly sets FLTEnableWideGamut.
+// ipabox-back.dylib: bridges Android system back gesture / button into iOS apps, syncs
+// plain-text / URL clipboard bidirectionally with Android over /private/var/idroid/, and
+// defaults Flutter iOS apps to 8-bit sRGB rendering unless Info.plist explicitly sets
+// FLTEnableWideGamut.
 // Ported and adapted from IpaEngine (GPL-3.0-or-later) using zero-capture global blocks.
 //
 // Back navigation order:
@@ -20,6 +22,10 @@ typedef void *Class;
 typedef void *Method;
 typedef void (*IMP)(void);
 typedef signed char BOOL;
+typedef long ssize_t;
+typedef unsigned long size_t;
+typedef unsigned long uint64_t;
+typedef unsigned char uint8_t;
 
 extern int gettimeofday(void *tv, void *tz);
 extern void *dlsym(void *handle, const char *symbol);
@@ -32,12 +38,38 @@ extern void dispatch_after_f(unsigned long when, void *queue, void *arg, void (*
 extern void *dispatch_get_global_queue(long priority, unsigned long flags);
 extern char _dispatch_main_q[];
 
+extern int open(const char *path, int oflag, ...);
+extern ssize_t read(int fd, void *buf, size_t nbyte);
+extern ssize_t write(int fd, const void *buf, size_t nbyte);
+extern int close(int fd);
+extern int rename(const char *oldpath, const char *newpath);
+extern int unlink(const char *path);
+extern int access(const char *path, int mode);
+extern void *malloc(size_t size);
+extern void free(void *ptr);
+extern void *memcpy(void *dst, const void *src, size_t n);
+extern int memcmp(const void *s1, const void *s2, size_t n);
+extern size_t strlen(const char *s);
+
 #define RTLD_DEFAULT ((void *)-2)
+#define IPABOX_O_RDONLY 0
+#define IPABOX_O_WRONLY 1
+#define IPABOX_O_CREAT 0x0200
+#define IPABOX_O_TRUNC 0x0400
+#define IPABOX_F_OK 0
+#define CLIP_MAX_BYTES 524288UL
+#define CLIP_HEADER_BYTES 17UL
 
 static const char kAsk[] = "dev.ipabox.back";
 static const char kDone[] = "dev.ipabox.back.done";
 static const char kSwipe[] = "dev.ipabox.back.swipe";
 static const char kNone[] = "dev.ipabox.back.none";
+
+static const char kNoBack[] = "/private/var/idroid/no-back-bridge";
+static const char kNoClip[] = "/private/var/idroid/no-clipboard-sync";
+static const char kClipToIos[] = "/private/var/idroid/clip-to-ios";
+static const char kClipFromIos[] = "/private/var/idroid/clip-from-ios";
+static const char kClipFromIosTmp[] = "/private/var/idroid/clip-from-ios.tmp";
 
 static id (*getClass)(const char *);
 static SEL (*selector)(const char *);
@@ -50,6 +82,8 @@ static Class g_nsStringClass;
 #define M0(R, o, s) ((R(*)(id, SEL))msgSend)((id)(o), selector(s))
 #define M1(R, o, s, T1, a) ((R(*)(id, SEL, T1))msgSend)((id)(o), selector(s), a)
 #define M2(R, o, s, T1, a, T2, b) ((R(*)(id, SEL, T1, T2))msgSend)((id)(o), selector(s), a, b)
+#define M3(R, o, s, T1, a, T2, b, T3, c) \
+  ((R(*)(id, SEL, T1, T2, T3))msgSend)((id)(o), selector(s), a, b, c)
 
 static int can(id o, const char *s) {
   return o && M1(BOOL, o, "respondsToSelector:", SEL, selector(s));
@@ -65,6 +99,12 @@ static long count(id array) { return array ? M0(long, array, "count") : 0; }
 static id at(id array, long i) { return M1(id, array, "objectAtIndex:", long, i); }
 
 static volatile BOOL g_keyboard;
+
+static int same(const char *a, const char *b) {
+  if (!a || !b) return 0;
+  while (*a && *a == *b) ++a, ++b;
+  return *a == *b;
+}
 
 static id keyWindow(id app) {
   id scenes = M0(id, M0(id, app, "connectedScenes"), "allObjects"), found = 0;
@@ -349,9 +389,378 @@ static void turnsChanged(id self, SEL cmd, BOOL animated) {
   dispatch_after_f(dispatch_time(0, 700 * 1000000L), _dispatch_main_q, 0, sayTurns);
 }
 
+/* ==================== Bidirectional Clipboard Bridge ==================== */
+
+static volatile int g_clip_lock;
+static volatile int g_clip_applying;
+static volatile int g_has_clip_hash;
+static uint64_t g_last_clip_hash;
+
+static id (*g_pbGetString)(id, SEL);
+static id (*g_pbGetStrings)(id, SEL);
+static BOOL (*g_pbHasStrings)(id, SEL);
+static id (*g_pbGetURL)(id, SEL);
+static id (*g_pbGetURLs)(id, SEL);
+static BOOL (*g_pbHasURLs)(id, SEL);
+static id (*g_pbGetItems)(id, SEL);
+static id (*g_pbGetItemProviders)(id, SEL);
+static id (*g_pbGetTypes)(id, SEL);
+static long (*g_pbGetChangeCount)(id, SEL);
+static id (*g_pbValueForType)(id, SEL, id);
+static id (*g_pbDataForType)(id, SEL, id);
+
+static void (*g_pbSetString)(id, SEL, id);
+static void (*g_pbSetStrings)(id, SEL, id);
+static void (*g_pbSetURL)(id, SEL, id);
+static void (*g_pbSetURLs)(id, SEL, id);
+static void (*g_pbSetValueForType)(id, SEL, id, id);
+static void (*g_pbSetDataForType)(id, SEL, id, id);
+static void (*g_pbSetItems)(id, SEL, id);
+static void (*g_pbSetItemsOpts)(id, SEL, id, id);
+
+static uint64_t clipHash(const char *data, size_t len) {
+  uint64_t h = 0xcbf29ce484222325ULL;
+  for (size_t i = 0; i < len; i++) {
+    h ^= (uint8_t)data[i];
+    h *= 0x100000001b3ULL;
+  }
+  return h;
+}
+
+static void formatHex64(uint64_t h, char out[16]) {
+  static const char hex[] = "0123456789abcdef";
+  for (int i = 15; i >= 0; i--) {
+    out[i] = hex[h & 0xfU];
+    h >>= 4;
+  }
+}
+
+static int parseHex64(const char in[17], uint64_t *out) {
+  if (in[16] != '\n') return 0;
+  uint64_t v = 0;
+  for (int i = 0; i < 16; i++) {
+    char c = in[i];
+    uint64_t d;
+    if (c >= '0' && c <= '9') d = (uint64_t)(c - '0');
+    else if (c >= 'a' && c <= 'f') d = (uint64_t)(c - 'a' + 10);
+    else if (c >= 'A' && c <= 'F') d = (uint64_t)(c - 'A' + 10);
+    else return 0;
+    v = (v << 4) | d;
+  }
+  *out = v;
+  return 1;
+}
+
+static int clipEnabled(void) { return access(kNoClip, IPABOX_F_OK) != 0; }
+
+static int isGeneralPasteboard(id self) {
+  if (!self) return 0;
+  Class cls = getClass("UIPasteboard");
+  if (!cls) return 0;
+  id gen = M0(id, (id)cls, "generalPasteboard");
+  return gen && self == gen;
+}
+
+static int writeAllFd(int fd, const char *buf, size_t len) {
+  size_t off = 0;
+  while (off < len) {
+    ssize_t n = write(fd, buf + off, len - off);
+    if (n <= 0) return 0;
+    off += (size_t)n;
+  }
+  return 1;
+}
+
+static void pullHostClipboard(id pb) {
+  if (!pb || !g_pbSetString || g_clip_applying || !clipEnabled() || !isGeneralPasteboard(pb))
+    return;
+  int fd = open(kClipToIos, IPABOX_O_RDONLY, 0);
+  if (fd < 0) return;
+  if (__sync_lock_test_and_set(&g_clip_lock, 1) != 0) {
+    close(fd);
+    return;
+  }
+  size_t cap = CLIP_HEADER_BYTES + CLIP_MAX_BYTES + 1;
+  char *buf = (char *)malloc(cap);
+  if (!buf) {
+    close(fd);
+    __sync_lock_release(&g_clip_lock);
+    return;
+  }
+  size_t total = 0;
+  while (total < cap) {
+    ssize_t n = read(fd, buf + total, cap - total);
+    if (n <= 0) break;
+    total += (size_t)n;
+  }
+  close(fd);
+  unlink(kClipToIos);
+
+  uint64_t h = 0;
+  if (total > CLIP_HEADER_BYTES && total <= CLIP_HEADER_BYTES + CLIP_MAX_BYTES &&
+      parseHex64(buf, &h)) {
+    const char *text = buf + CLIP_HEADER_BYTES;
+    size_t textLen = total - CLIP_HEADER_BYTES;
+    if ((!g_has_clip_hash || h != g_last_clip_hash) && g_nsStringClass) {
+      id rawStr = M0(id, (id)g_nsStringClass, "alloc");
+      id nsStr = rawStr
+                     ? M3(id, rawStr, "initWithBytes:length:encoding:", const void *, text,
+                          size_t, textLen, unsigned long, 4UL /*NSUTF8StringEncoding*/)
+                     : 0;
+      if (nsStr) {
+        g_clip_applying = 1;
+        g_pbSetString(pb, selector("setString:"), nsStr);
+        g_last_clip_hash = h;
+        g_has_clip_hash = 1;
+        g_clip_applying = 0;
+        M0(void, nsStr, "release");
+      }
+    }
+  }
+  free(buf);
+  __sync_lock_release(&g_clip_lock);
+}
+
+static void pushGuestText(const char *utf8, size_t len) {
+  if (!utf8 || len == 0 || len > CLIP_MAX_BYTES || g_clip_applying || !clipEnabled()) return;
+  uint64_t h = clipHash(utf8, len);
+  if (__sync_lock_test_and_set(&g_clip_lock, 1) != 0) return;
+  if (g_has_clip_hash && h == g_last_clip_hash) {
+    __sync_lock_release(&g_clip_lock);
+    return;
+  }
+  unlink(kClipToIos);
+  char header[CLIP_HEADER_BYTES];
+  formatHex64(h, header);
+  header[16] = '\n';
+  int fd = open(kClipFromIosTmp, IPABOX_O_WRONLY | IPABOX_O_CREAT | IPABOX_O_TRUNC, 0644);
+  if (fd >= 0) {
+    int ok = writeAllFd(fd, header, CLIP_HEADER_BYTES) && writeAllFd(fd, utf8, len);
+    close(fd);
+    if (ok) {
+      rename(kClipFromIosTmp, kClipFromIos);
+      g_last_clip_hash = h;
+      g_has_clip_hash = 1;
+    } else {
+      unlink(kClipFromIosTmp);
+    }
+  }
+  __sync_lock_release(&g_clip_lock);
+}
+
+static void pushNSString(id s) {
+  if (!s || !g_nsStringClass || !M1(BOOL, s, "isKindOfClass:", id, (id)g_nsStringClass)) return;
+  const char *utf8 = M0(const char *, s, "UTF8String");
+  if (!utf8) return;
+  size_t len = strlen(utf8);
+  pushGuestText(utf8, len);
+}
+
+static void pushNSURL(id u) {
+  if (!u || !is(u, "NSURL")) return;
+  id abs = get(u, "absoluteString");
+  if (abs) pushNSString(abs);
+}
+
+static int isTextPasteboardType(const char *t) {
+  return t && (same(t, "public.utf8-plain-text") || same(t, "public.plain-text") ||
+               same(t, "public.text") || same(t, "public.url") ||
+               same(t, "NSStringPboardType") || same(t, "kUTTypeUTF8PlainText"));
+}
+
+static int pushValueIfText(id val, id typeStr) {
+  if (!val || !typeStr || !g_nsStringClass ||
+      !M1(BOOL, typeStr, "isKindOfClass:", id, (id)g_nsStringClass))
+    return 0;
+  const char *t = M0(const char *, typeStr, "UTF8String");
+  if (!isTextPasteboardType(t)) return 0;
+  if (M1(BOOL, val, "isKindOfClass:", id, (id)g_nsStringClass)) {
+    pushNSString(val);
+    return 1;
+  }
+  if (is(val, "NSURL")) {
+    pushNSURL(val);
+    return 1;
+  }
+  if (is(val, "NSData")) {
+    size_t len = (size_t)M0(unsigned long, val, "length");
+    const char *bytes = (const char *)M0(const void *, val, "bytes");
+    if (bytes && len > 0 && len <= CLIP_MAX_BYTES) {
+      pushGuestText(bytes, len);
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static void pushItemsArray(id items) {
+  if (!items || count(items) <= 0) return;
+  id first = at(items, 0);
+  if (!first || !is(first, "NSDictionary")) return;
+  static const char *const kPreferred[] = {
+      "public.utf8-plain-text", "public.plain-text", "public.text",
+      "public.url", "NSStringPboardType", 0};
+  if (g_nsStringClass) {
+    for (int i = 0; kPreferred[i]; i++) {
+      id key = M1(id, (id)g_nsStringClass, "stringWithUTF8String:", const char *, kPreferred[i]);
+      if (!key) continue;
+      id val = M1(id, first, "objectForKey:", id, key);
+      if (val && pushValueIfText(val, key)) return;
+    }
+  }
+  id keys = get(first, "allKeys");
+  long n = count(keys);
+  for (long i = 0; i < n; i++) {
+    id key = at(keys, i);
+    id val = M1(id, first, "objectForKey:", id, key);
+    if (val && pushValueIfText(val, key)) return;
+  }
+}
+
+static id pbGetString(id self, SEL cmd) {
+  pullHostClipboard(self);
+  return g_pbGetString(self, cmd);
+}
+
+static id pbGetStrings(id self, SEL cmd) {
+  pullHostClipboard(self);
+  return g_pbGetStrings(self, cmd);
+}
+
+static BOOL pbHasStrings(id self, SEL cmd) {
+  pullHostClipboard(self);
+  return g_pbHasStrings(self, cmd);
+}
+
+static id pbGetURL(id self, SEL cmd) {
+  pullHostClipboard(self);
+  return g_pbGetURL(self, cmd);
+}
+
+static id pbGetURLs(id self, SEL cmd) {
+  pullHostClipboard(self);
+  return g_pbGetURLs(self, cmd);
+}
+
+static BOOL pbHasURLs(id self, SEL cmd) {
+  pullHostClipboard(self);
+  return g_pbHasURLs(self, cmd);
+}
+
+static id pbGetItems(id self, SEL cmd) {
+  pullHostClipboard(self);
+  return g_pbGetItems(self, cmd);
+}
+
+static id pbGetItemProviders(id self, SEL cmd) {
+  pullHostClipboard(self);
+  return g_pbGetItemProviders(self, cmd);
+}
+
+static id pbGetTypes(id self, SEL cmd) {
+  pullHostClipboard(self);
+  return g_pbGetTypes(self, cmd);
+}
+
+static long pbGetChangeCount(id self, SEL cmd) {
+  pullHostClipboard(self);
+  return g_pbGetChangeCount(self, cmd);
+}
+
+static id pbValueForType(id self, SEL cmd, id typeStr) {
+  pullHostClipboard(self);
+  return g_pbValueForType(self, cmd, typeStr);
+}
+
+static id pbDataForType(id self, SEL cmd, id typeStr) {
+  pullHostClipboard(self);
+  return g_pbDataForType(self, cmd, typeStr);
+}
+
+static void pbSetString(id self, SEL cmd, id str) {
+  g_pbSetString(self, cmd, str);
+  if (!g_clip_applying && isGeneralPasteboard(self)) pushNSString(str);
+}
+
+static void pbSetStrings(id self, SEL cmd, id arr) {
+  g_pbSetStrings(self, cmd, arr);
+  if (!g_clip_applying && isGeneralPasteboard(self) && arr && count(arr) > 0)
+    pushNSString(at(arr, 0));
+}
+
+static void pbSetURL(id self, SEL cmd, id url) {
+  g_pbSetURL(self, cmd, url);
+  if (!g_clip_applying && isGeneralPasteboard(self)) pushNSURL(url);
+}
+
+static void pbSetURLs(id self, SEL cmd, id arr) {
+  g_pbSetURLs(self, cmd, arr);
+  if (!g_clip_applying && isGeneralPasteboard(self) && arr && count(arr) > 0)
+    pushNSURL(at(arr, 0));
+}
+
+static void pbSetValueForType(id self, SEL cmd, id val, id typeStr) {
+  g_pbSetValueForType(self, cmd, val, typeStr);
+  if (!g_clip_applying && isGeneralPasteboard(self)) pushValueIfText(val, typeStr);
+}
+
+static void pbSetDataForType(id self, SEL cmd, id data, id typeStr) {
+  g_pbSetDataForType(self, cmd, data, typeStr);
+  if (!g_clip_applying && isGeneralPasteboard(self)) pushValueIfText(data, typeStr);
+}
+
+static void pbSetItems(id self, SEL cmd, id items) {
+  g_pbSetItems(self, cmd, items);
+  if (!g_clip_applying && isGeneralPasteboard(self)) pushItemsArray(items);
+}
+
+static void pbSetItemsOpts(id self, SEL cmd, id items, id options) {
+  g_pbSetItemsOpts(self, cmd, items, options);
+  if (!g_clip_applying && isGeneralPasteboard(self)) pushItemsArray(items);
+}
+
+static void hookPB(Class cls, const char *selName, IMP replacement, IMP *origOut) {
+  Method m = instanceMethod(cls, selector(selName));
+  if (!m) return;
+  IMP orig = implementation(m);
+  if (!orig || orig == replacement) return;
+  *origOut = orig;
+  setImplementation(m, replacement);
+}
+
+static void installClipboardHooks(void) {
+  static int installed;
+  if (installed) return;
+  Class pb = getClass("UIPasteboard");
+  if (!pb) return;
+  installed = 1;
+  hookPB(pb, "setString:", (IMP)pbSetString, (IMP *)&g_pbSetString);
+  hookPB(pb, "setStrings:", (IMP)pbSetStrings, (IMP *)&g_pbSetStrings);
+  hookPB(pb, "setURL:", (IMP)pbSetURL, (IMP *)&g_pbSetURL);
+  hookPB(pb, "setURLs:", (IMP)pbSetURLs, (IMP *)&g_pbSetURLs);
+  hookPB(pb, "setValue:forPasteboardType:", (IMP)pbSetValueForType, (IMP *)&g_pbSetValueForType);
+  hookPB(pb, "setData:forPasteboardType:", (IMP)pbSetDataForType, (IMP *)&g_pbSetDataForType);
+  hookPB(pb, "setItems:", (IMP)pbSetItems, (IMP *)&g_pbSetItems);
+  hookPB(pb, "setItems:options:", (IMP)pbSetItemsOpts, (IMP *)&g_pbSetItemsOpts);
+
+  hookPB(pb, "string", (IMP)pbGetString, (IMP *)&g_pbGetString);
+  hookPB(pb, "strings", (IMP)pbGetStrings, (IMP *)&g_pbGetStrings);
+  hookPB(pb, "hasStrings", (IMP)pbHasStrings, (IMP *)&g_pbHasStrings);
+  hookPB(pb, "URL", (IMP)pbGetURL, (IMP *)&g_pbGetURL);
+  hookPB(pb, "URLs", (IMP)pbGetURLs, (IMP *)&g_pbGetURLs);
+  hookPB(pb, "hasURLs", (IMP)pbHasURLs, (IMP *)&g_pbHasURLs);
+  hookPB(pb, "items", (IMP)pbGetItems, (IMP *)&g_pbGetItems);
+  hookPB(pb, "itemProviders", (IMP)pbGetItemProviders, (IMP *)&g_pbGetItemProviders);
+  hookPB(pb, "pasteboardTypes", (IMP)pbGetTypes, (IMP *)&g_pbGetTypes);
+  hookPB(pb, "changeCount", (IMP)pbGetChangeCount, (IMP *)&g_pbGetChangeCount);
+  hookPB(pb, "valueForPasteboardType:", (IMP)pbValueForType, (IMP *)&g_pbValueForType);
+  hookPB(pb, "dataForPasteboardType:", (IMP)pbDataForType, (IMP *)&g_pbDataForType);
+}
+
 static void startBackObserver(void *arg) {
   (void)arg;
   if (!getClass("UIApplication") || !getClass("NSNotificationCenter")) return;
+  installClipboardHooks();
   observeKeyboard();
   Class windowCls = getClass("UIWindow");
   Method turnMethod = windowCls ? instanceMethod(windowCls, selector("_updateOrientationPreferencesAnimated:")) : 0;
@@ -360,20 +769,16 @@ static void startBackObserver(void *arg) {
     setImplementation(turnMethod, (IMP)turnsChanged);
   }
   dispatch_after_f(dispatch_time(0, 700 * 1000000L), _dispatch_main_q, 0, sayTurns);
-  int token = 0;
-  notify_register_dispatch(kAsk, &token, dispatch_get_global_queue(0, 0), ^(int t) {
-    (void)t;
-    dispatch_after_f(dispatch_time(0, 0), _dispatch_main_q, (void *)nowMs(), asked);
-  });
+  if (access(kNoBack, IPABOX_F_OK) != 0) {
+    int token = 0;
+    notify_register_dispatch(kAsk, &token, dispatch_get_global_queue(0, 0), ^(int t) {
+      (void)t;
+      dispatch_after_f(dispatch_time(0, 0), _dispatch_main_q, (void *)nowMs(), asked);
+    });
+  }
 }
 
 static id (*g_infoValue)(id, SEL, id);
-
-static int same(const char *a, const char *b) {
-  if (!a || !b) return 0;
-  while (*a && *a == *b) ++a, ++b;
-  return *a == *b;
-}
 
 static id infoValue(id self, SEL cmd, id key) {
   id value = g_infoValue(self, cmd, key);

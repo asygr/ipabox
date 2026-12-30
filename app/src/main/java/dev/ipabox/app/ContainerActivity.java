@@ -456,6 +456,7 @@ public class ContainerActivity extends Activity {
     private HapticLink haptics;
     private AskDialog askDialog;
     private LazyStore.Badge lazyBadge;
+    private ClipboardLink clipboardLink;
     private static CameraLink sharedCamera;
     private TextView overlayCameraBtn;
     private android.hardware.display.DisplayManager displayManager;
@@ -824,6 +825,7 @@ public class ContainerActivity extends Activity {
 
         askDialog = new AskDialog(this, this::leaveContainerOnBack);
         lazyBadge = new LazyStore.Badge(this);
+        clipboardLink = new ClipboardLink(this);
         appContextRef = getApplicationContext();
         syncSessionsFromAppTasks(this);
         handleIntent(getIntent());
@@ -1472,6 +1474,7 @@ public class ContainerActivity extends Activity {
         visible = new java.lang.ref.WeakReference<>(this);
         if (askDialog != null) askDialog.start();
         if (lazyBadge != null) lazyBadge.start();
+        if (clipboardLink != null) clipboardLink.start();
         pinAttemptedThisResume = false;
         refreshPowerState();
         bluetooth.focus(hasWindowFocus() && !isInPictureInPictureMode());
@@ -1508,6 +1511,7 @@ public class ContainerActivity extends Activity {
     protected void onPause() {
         if (askDialog != null) askDialog.stop();
         if (lazyBadge != null) lazyBadge.stop();
+        if (clipboardLink != null) clipboardLink.stop();
         fpsHandler.removeCallbacks(sampleDiag);
         if (mic != null) mic.focus(false);
         resumed = false;
@@ -1533,6 +1537,7 @@ public class ContainerActivity extends Activity {
         syncMic(resumed && hasFocus && !isInPictureInPictureMode());
         bluetooth.focus(resumed && hasFocus && !isInPictureInPictureMode());
         if (hasFocus) {
+            if (clipboardLink != null) clipboardLink.onFocusGained();
             if (panel != null) {
                 panel.applyBrightness(this);
                 panel.refreshGestureExclusion();

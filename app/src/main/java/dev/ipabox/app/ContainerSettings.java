@@ -75,6 +75,7 @@ public final class ContainerSettings {
     private static final String KEY_AUTO_PREWARM = "auto_prewarm";
     private static final String KEY_LITE_MODE = "container_lite_mode";
     private static final String KEY_BACK_BRIDGE = "android_back_bridge";
+    private static final String KEY_CLIPBOARD_SYNC = "clipboard_sync";
     private static final String KEY_SINGLE_APP_MODE = "fast_single_app_mode";
     private static final String KEY_FLOATING_BAR = "container_floating_bar";
     private static final String KEY_SHOW_SYSTEM_TOOLS = "show_system_tools";
@@ -382,6 +383,14 @@ public final class ContainerSettings {
 
     static void setBackBridgeEnabled(Context c, boolean enabled) {
         prefs(c).edit().putBoolean(KEY_BACK_BRIDGE, enabled).apply();
+    }
+
+    static boolean isClipboardSyncEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_CLIPBOARD_SYNC, true);
+    }
+
+    static void setClipboardSyncEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean(KEY_CLIPBOARD_SYNC, enabled).apply();
     }
 
     static boolean isSingleAppModeEnabled(Context c) {

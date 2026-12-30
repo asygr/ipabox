@@ -95,6 +95,7 @@ final class GuestFiles {
         LazyStore.start(c, root);
         timeZone(root);
         FastAppMode.syncBackBridgeMarker(c, root);
+        ClipboardLink.syncMarker(c, root);
         boolean cameraEnabled = allowCamera && ContainerSettings.isCameraEnabled(c);
         if (isUpToDate(c, root)) {
             if (cameraEnabled && !new File(root, "System/Library/MediaCapture/ISP.mediacapture").isFile()) {

@@ -529,6 +529,8 @@
     <string name="settings_lite_mode_detail">精简后台服务与透明度、禁止自动下载约 700 MB Siri 语音包并自动回收空闲进程；iPhone 容器下自动启用轻量宿主 ipa-board 替代桌面以大幅提速省内存（开启插件注入、CarPlay 或切换 iPad 时自动保留完整桌面；重启生效）</string>
     <string name="settings_back_bridge">智能返回手势桥接</string>
     <string name="settings_back_bridge_detail">侧滑返回或按返回键时，优先在 iOS 应用内执行收起键盘、关闭弹窗、网页后退、Flutter/导航栈返回，回到应用首页才退回安卓后台</string>
+    <string name="settings_clipboard_sync">剪贴板双向互通</string>
+    <string name="settings_clipboard_sync_detail">自动在 Android 与容器内 iOS 应用之间双向同步复制的文本和链接</string>
     <string name="lazy_fetch_percent">正在后台流式加载系统组件 %1$d%%</string>
     <string name="lazy_fetch_mb">正在按需拉取系统组件 %1$d MB</string>
     <string name="lazy_fetch_active">正在按需拉取系统组件…</string>

@@ -213,6 +213,7 @@ class SettingsActivity : ComponentActivity() {
                 .append(", LiteMode: ").append(if (ContainerSettings.isLiteModeEnabled(c)) "on" else "off")
                 .append(", SingleAppMode: ").append(if (ContainerSettings.isSingleAppModeEnabled(c)) "on" else "off")
                 .append(", BackBridge: ").append(if (ContainerSettings.isBackBridgeEnabled(c)) "on" else "off")
+                .append(", ClipboardSync: ").append(if (ContainerSettings.isClipboardSyncEnabled(c)) "on" else "off")
                 .append(", StreamedFw: ").append(
                     when {
                         !LazyStore.isStreamedRoot(c) -> "off"
@@ -341,6 +342,7 @@ internal fun SettingsScreen(
     var autoPrewarm by remember { mutableStateOf(ContainerSettings.isAutoPrewarmEnabled(context)) }
     var liteMode by remember { mutableStateOf(ContainerSettings.isLiteModeEnabled(context)) }
     var backBridge by remember { mutableStateOf(ContainerSettings.isBackBridgeEnabled(context)) }
+    var clipboardSync by remember { mutableStateOf(ContainerSettings.isClipboardSyncEnabled(context)) }
     var showSystemTools by remember { mutableStateOf(ContainerSettings.isShowSystemToolsEnabled(context)) }
     var storageStats by remember { mutableStateOf<AppRegistry.StorageStats?>(null) }
     var showDeleteSystemConfirm by remember { mutableStateOf(false) }
@@ -543,6 +545,7 @@ internal fun SettingsScreen(
                 devBridgeEnabled = ContainerSettings.isDevBridgeEnabled(context) || DevBridgeService.isRunning()
                 liteMode = ContainerSettings.isLiteModeEnabled(context)
                 backBridge = ContainerSettings.isBackBridgeEnabled(context)
+                clipboardSync = ContainerSettings.isClipboardSyncEnabled(context)
                 lazyIsStreamed = LazyStore.isStreamedRoot(appContext)
                 lazyIsLocal = LazyStore.isLocalIpswSource(appContext)
                 lazyLocalMissing = LazyStore.isLocalIpswMissing()
@@ -1424,6 +1427,20 @@ internal fun SettingsScreen(
                                     backBridge = on
                                     ContainerSettings.setBackBridgeEnabled(context, on)
                                     FastAppMode.syncBackBridgeMarker(
+                                        context,
+                                        java.io.File(Kernel.home(context), "root"),
+                                    )
+                                },
+                            )
+                            AppleHairlineDivider(startIndent = 16.dp)
+                            SettingsSwitchRow(
+                                title = stringResource(R.string.settings_clipboard_sync),
+                                detail = stringResource(R.string.settings_clipboard_sync_detail),
+                                checked = clipboardSync,
+                                onCheckedChange = { on ->
+                                    clipboardSync = on
+                                    ContainerSettings.setClipboardSyncEnabled(context, on)
+                                    ClipboardLink.syncMarker(
                                         context,
                                         java.io.File(Kernel.home(context), "root"),
                                     )

@@ -44,6 +44,7 @@ public final class UpstreamSyncTestSuite {
         testSetupInitialStepPhantomRouting();
         testRecordLogAndSparseLogEnds();
         testAdaptiveLayout();
+        testClipboardLinkProtocol();
         System.out.println("PASS: UpstreamSyncTestSuite (f9e0bf30 + PR #4001 verified)");
     }
 
@@ -1359,6 +1360,31 @@ public final class UpstreamSyncTestSuite {
         assertEq(8, AdaptiveLayout.adaptiveGridColumns(4, 906), "tablet landscape 4-col expands to 8");
         assertEq(6, AdaptiveLayout.adaptiveGridColumns(3, 906), "tablet landscape 3-col expands to 6");
         assertEq(8, AdaptiveLayout.adaptiveGridColumns(5, 1200), "wide screen capped at 8 columns");
+    }
+
+    private static void testClipboardLinkProtocol() {
+        assertEq("cbf29ce484222325", ClipboardLink.formatHex64(ClipboardLink.fnv1a64(new byte[0])),
+                "FNV-1a-64 empty vector");
+        assertEq("a430d84680aabd0b", ClipboardLink.formatHex64(
+                ClipboardLink.fnv1a64("hello".getBytes(StandardCharsets.UTF_8))),
+                "FNV-1a-64 hello vector");
+
+        String sample = "https://github.com/wkbin/IpaBox\n剪贴板互通测试 ✓";
+        byte[] pkt = ClipboardLink.encodePacket(sample);
+        assertTrue(pkt != null, "encodePacket produces bytes");
+        ClipboardLink.Packet decoded = ClipboardLink.decodePacket(pkt);
+        assertTrue(decoded != null, "decodePacket parses encoded packet");
+        assertEq(sample, decoded.text, "clipboard UTF-8 round-trip");
+        assertEq(ClipboardLink.fnv1a64(sample.getBytes(StandardCharsets.UTF_8)), decoded.hash,
+                "decoded hash matches UTF-8 payload");
+
+        assertEq(null, ClipboardLink.encodePacket(""), "empty text rejected");
+        assertEq(null, ClipboardLink.encodePacket("a".repeat(ClipboardLink.MAX_BYTES + 1)),
+                "oversized payload rejected");
+        assertEq(null, ClipboardLink.decodePacket("badheader\nhi".getBytes(StandardCharsets.UTF_8)),
+                "malformed header rejected");
+        assertEq(null, ClipboardLink.decodePacket("0123456789abcdef\n".getBytes(StandardCharsets.UTF_8)),
+                "empty body rejected");
     }
 
     private static String readSingleZipEntry(byte[] zipBytes, String expectedName) throws IOException {

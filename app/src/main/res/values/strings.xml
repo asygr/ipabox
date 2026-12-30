@@ -529,6 +529,8 @@
     <string name="settings_lite_mode_detail">Prune extra daemons, enable Reduce Transparency, block ~700 MB Siri model downloads, and reclaim idle helpers; automatically uses lightweight ipa-board host on iPhone for faster boot and lower RAM (keeps SpringBoard when Tweaks, CarPlay, or iPadOS is active; restart to apply)</string>
     <string name="settings_back_bridge">Smart Android Back Bridge</string>
     <string name="settings_back_bridge_detail">Route Android back gestures into the iOS app first (dismiss keyboard/alert, WebView back, Flutter popRoute, or navigation pop) before minimizing at the root screen</string>
+    <string name="settings_clipboard_sync">Shared clipboard</string>
+    <string name="settings_clipboard_sync_detail">Automatically sync copied text and links between Android and iOS apps in the container</string>
     <string name="lazy_fetch_percent">Streaming iOS runtime %1$d%%</string>
     <string name="lazy_fetch_mb">Fetching iOS components (%1$d MB)</string>
     <string name="lazy_fetch_active">Fetching iOS components…</string>
