@@ -794,6 +794,7 @@ public class ContainerActivity extends Activity {
         applyRequestedOrientation(orientationLock.initialRequestedOrientation());
         panel.onOrientationResynced(orientationLock::onOrientationSettled);
         link = new PanelLink(panel, this);
+        if (orientationLock != null) link.onPress(orientationLock::onUserPress);
         panel.setLink(link);
         if (!LocationLink.ask(this)) {
             MicLink.ask(this);
@@ -1993,6 +1994,7 @@ public class ContainerActivity extends Activity {
         if (sharedCamera != null) sharedCamera.pause();
         if (panel != null) {
             link = new PanelLink(panel, this);
+            if (orientationLock != null) link.onPress(orientationLock::onUserPress);
             panel.setLink(link);
         }
     }

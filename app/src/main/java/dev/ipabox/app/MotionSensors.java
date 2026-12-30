@@ -108,6 +108,7 @@ final class MotionSensors implements SensorEventListener {
     }
 
     private void rateOnHandler(int sensor, int us) {
+        if (us < 0) us = 0;
         if (sensor == AMBIENT_LIGHT) {
             if (light != null) light.rate(us);
             return;
@@ -159,8 +160,15 @@ final class MotionSensors implements SensorEventListener {
         } else {
             if (sensors[sensor] == null) return;
             if (micros[sensor] != 0) manager.unregisterListener(this, sensors[sensor]);
-            micros[sensor] = us;
-            if (us != 0) manager.registerListener(this, sensors[sensor], Math.max(us, FASTEST_US), handler);
+            if (us == 0) {
+                micros[sensor] = 0;
+                return;
+            }
+            if (manager.registerListener(this, sensors[sensor], Math.max(us, FASTEST_US), handler)) {
+                micros[sensor] = us;
+            } else {
+                micros[sensor] = 0;
+            }
         }
     }
 

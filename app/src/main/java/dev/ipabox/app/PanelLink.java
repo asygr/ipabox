@@ -33,6 +33,7 @@ final class PanelLink {
     private static final int STYLUS = 0x4E504449;         // 'IDPN'
 
     static final int DOWN = 0, MOVE = 1, UP = 2, CANCEL = 3;
+    private volatile Runnable onPress;
     static final int STYLUS_HOVER_ENTER = 0, STYLUS_HOVER_MOVE = 1, STYLUS_HOVER_EXIT = 2,
             STYLUS_DOWN = 3, STYLUS_MOVE = 4, STYLUS_UP = 5, STYLUS_CANCEL = 6;
     static final int STYLUS_FLAG_IN_RANGE = 1, STYLUS_FLAG_TOUCH = 2,
@@ -155,7 +156,17 @@ final class PanelLink {
         }
     }
 
+    void onPress(Runnable r) {
+        onPress = r;
+    }
+
+    private void pressed() {
+        Runnable r = onPress;
+        if (r != null) r.run();
+    }
+
     void touch(long nanos, int finger, int phase, float x, float y) {
+        if (phase == DOWN) pressed();
         if (firstTouch && phase == DOWN) {
             firstTouch = false;
             MotionSensors ms = sensors;
@@ -167,6 +178,7 @@ final class PanelLink {
     /** An Apple Pencil stylus pose and sample (hostlink.h), taken at `nanos` of the monotonic clock. */
     void stylus(long nanos, int phase, int flags, float x, float y,
                 float pressure, float tiltRad, float azimuthRad) {
+        if (phase == STYLUS_DOWN) pressed();
         ByteBuffer b = ByteBuffer.allocate(40).order(ByteOrder.LITTLE_ENDIAN)
                 .putInt(STYLUS_ATTR).putFloat(pressure).putFloat(tiltRad).putFloat(azimuthRad).putInt(flags)
                 .putInt(STYLUS).putInt(phase).putInt(flags).putFloat(x).putFloat(y);

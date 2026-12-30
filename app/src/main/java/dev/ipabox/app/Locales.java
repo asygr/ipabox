@@ -203,9 +203,24 @@ final class Locales {
             "en", "de", "fr", "es", "it", "pt", "nl", "sv", "da", "nb", "fi", "pl", "cs", "sk", "hu", "ro",
             "tr", "ru", "uk", "el", "hr", "ca", "id", "ms", "vi"));
 
+    /**
+     * ISO 639 code for iOS: older Android/JDK runtimes return legacy "in", "iw", and "ji"
+     * for Indonesian, Hebrew, and Yiddish.
+     */
+    static String iosLang(Locale l) {
+        String lang = l.getLanguage();
+        switch (lang) {
+            case "in": return "id";
+            case "iw": return "he";
+            case "ji": return "yi";
+            default: return lang;
+        }
+    }
+
     /** iOS's AppleLocale: language, script, region as en_US or zh-Hans_CN. */
     static String iosLocale(Locale l) {
-        String s = l.getLanguage().isEmpty() ? "en" : l.getLanguage();
+        String lang = iosLang(l);
+        String s = lang.isEmpty() ? "en" : lang;
         if (!l.getScript().isEmpty()) s += "-" + l.getScript();
         if (!l.getCountry().isEmpty()) s += "_" + l.getCountry();
         return s;

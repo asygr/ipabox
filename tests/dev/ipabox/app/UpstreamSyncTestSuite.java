@@ -46,6 +46,7 @@ public final class UpstreamSyncTestSuite {
         testAdaptiveLayout();
         testClipboardLinkProtocol();
         testUpstreamV0141Sync();
+        testUpstream61eae4bfSync();
         System.out.println("PASS: UpstreamSyncTestSuite (f9e0bf30 + PR #4001 verified)");
     }
 
@@ -1418,6 +1419,119 @@ public final class UpstreamSyncTestSuite {
         assertTrue(!DeviceTier.memorySupported(3900L << 20), "#5876 4 GB rejected");
         assertTrue(DeviceTier.memorySupported(5800L << 20), "#5876 6 GB supported");
         assertTrue(DeviceTier.memorySupported(7600L << 20), "#5876 8 GB supported");
+    }
+
+    private static void testUpstream61eae4bfSync() throws Exception {
+        // #5766: BootWait.logMarker finds marker past 64 KiB and spanning the 64 KiB boundary.
+        Path logTmp = Files.createTempDirectory("ipabox-logmarker-");
+        try {
+            java.io.File logFile = logTmp.resolve("gpu.log").toFile();
+            String marker = "GPU_READY_MARKER";
+            byte[] pad = new byte[65536 - 6];
+            Arrays.fill(pad, (byte) 'x');
+            Files.write(logFile.toPath(), pad);
+            java.util.function.BooleanSupplier before = BootWait.logMarker(logFile, 0L, marker);
+            assertTrue(!before.getAsBoolean(), "#5766 false before marker");
+            byte[] tail = new byte[pad.length + marker.length()];
+            System.arraycopy(pad, 0, tail, 0, pad.length);
+            System.arraycopy(marker.getBytes(StandardCharsets.ISO_8859_1), 0, tail, pad.length, marker.length());
+            Files.write(logFile.toPath(), tail);
+            java.util.function.BooleanSupplier watch = BootWait.logMarker(logFile, 0L, marker);
+            assertTrue(!watch.getAsBoolean(), "#5766 first 64 KiB chunk ends mid-marker");
+            assertTrue(watch.getAsBoolean(), "#5766 second chunk matches marker across 64 KiB boundary");
+            java.util.function.BooleanSupplier past = BootWait.logMarker(logFile, logFile.length(), marker);
+            assertTrue(!past.getAsBoolean(), "#5766 false when from is past marker");
+        } finally {
+            deleteRec(logTmp);
+        }
+
+        // #5201: Locales.iosLang normalizes legacy Java language codes.
+        assertEq("he", Locales.iosLang(new java.util.Locale("iw", "IL")), "#5201 iw->he");
+        assertEq("yi", Locales.iosLang(new java.util.Locale("ji")), "#5201 ji->yi");
+        assertEq("id", Locales.iosLang(new java.util.Locale("in", "ID")), "#5201 in->id");
+        assertEq("en", Locales.iosLang(new java.util.Locale("en", "US")), "#5201 en preserved");
+        assertEq("zh", Locales.iosLang(new java.util.Locale("zh", "CN")), "#5201 zh preserved");
+
+        // #5742: LocationLink accuracy, altitude, and vertical accuracy filtering.
+        assertTrue(!LocationLink.isValidAccuracy(false, 10f), "#5742 !hasAccuracy");
+        assertTrue(!LocationLink.isValidAccuracy(true, 0f), "#5742 0 accuracy");
+        assertTrue(!LocationLink.isValidAccuracy(true, -5f), "#5742 negative accuracy");
+        assertTrue(!LocationLink.isValidAccuracy(true, Float.NaN), "#5742 NaN accuracy");
+        assertTrue(!LocationLink.isValidAccuracy(true, Float.POSITIVE_INFINITY), "#5742 Inf accuracy");
+        assertTrue(LocationLink.isValidAccuracy(true, 12.5f), "#5742 valid accuracy");
+        assertTrue(Float.isNaN(LocationLink.filterAltitude(false, 100.0)), "#5742 !hasAltitude -> NaN");
+        assertTrue(Float.isNaN(LocationLink.filterAltitude(true, Double.NaN)), "#5742 NaN altitude -> NaN");
+        assertTrue(Float.isNaN(LocationLink.filterAltitude(true, Double.POSITIVE_INFINITY)), "#5742 Inf altitude -> NaN");
+        assertEq(42.5f, LocationLink.filterAltitude(true, 42.5), "#5742 finite altitude");
+        assertEq(-1f, LocationLink.filterVerticalAccuracy(false, 5f), "#5742 !hasVertAcc -> -1");
+        assertEq(-1f, LocationLink.filterVerticalAccuracy(true, -0.5f), "#5742 neg vertAcc -> -1");
+        assertEq(-1f, LocationLink.filterVerticalAccuracy(true, Float.NaN), "#5742 NaN vertAcc -> -1");
+        assertEq(0f, LocationLink.filterVerticalAccuracy(true, 0f), "#5742 zero vertAcc kept");
+        assertEq(3.5f, LocationLink.filterVerticalAccuracy(true, 3.5f), "#5742 valid vertAcc kept");
+
+        // #5646: LogShare.tail propagates ZipOutputStream write failure; missing source stays safe.
+        Path tailTmp = Files.createTempDirectory("ipabox-logtail-");
+        try {
+            java.io.File src = tailTmp.resolve("src.log").toFile();
+            Files.writeString(src.toPath(), "hello log line\n");
+            java.io.OutputStream failingOut = new java.io.OutputStream() {
+                @Override public void write(int b) throws IOException { throw new IOException("disk full"); }
+                @Override public void write(byte[] b, int off, int len) throws IOException { throw new IOException("disk full"); }
+            };
+            boolean propagated = false;
+            try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(failingOut)) {
+                LogShare.tail(zos, "src.log", src, 1024L);
+            } catch (IOException expected) {
+                propagated = true;
+            }
+            assertTrue(propagated, "#5646 ZipOutputStream write failure propagated");
+
+            ByteArrayOutputStream okBuf = new ByteArrayOutputStream();
+            try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(okBuf)) {
+                LogShare.tail(zos, "missing.log", tailTmp.resolve("missing.log").toFile(), 1024L);
+            }
+            assertTrue(okBuf.size() > 0, "#5646 missing source does not throw");
+        } finally {
+            deleteRec(tailTmp);
+        }
+
+        // #5496: OrientationLockSyncState boot restore window re-pushes lock unless onUserPress ran.
+        OrientationLockSyncState s1 = new OrientationLockSyncState(false, true);
+        OrientationLockSyncState.Decision home1 = s1.onHomeReady(true, 1000L);
+        assertTrue(home1.shouldPush && home1.pushLocked, "#5496 home ready pushes initial lock");
+        s1.onPushSent(1000L);
+        s1.onGuestReport(true, 1500L);
+        OrientationLockSyncState.Decision repush = s1.onGuestReport(false, 2000L);
+        assertTrue(repush.shouldPush && repush.pushLocked, "#5496 unsolicited unlock in boot window re-pushes lock");
+
+        OrientationLockSyncState s2 = new OrientationLockSyncState(false, true);
+        s2.onHomeReady(true, 1000L);
+        s2.onPushSent(1000L);
+        s2.onGuestReport(true, 1500L);
+        s2.onUserPress();
+        OrientationLockSyncState.Decision userUnlock = s2.onGuestReport(false, 2500L);
+        assertTrue(!userUnlock.shouldPush && !s2.effectiveLocked(), "#5496 unlock after onUserPress accepted");
+
+        // #5535: SileoBootstrap.moveEntryInto recursively merges nested directories.
+        Path mergeTmp = Files.createTempDirectory("ipabox-sileo-merge-");
+        try {
+            Path src = mergeTmp.resolve("src");
+            Path dst = mergeTmp.resolve("dst");
+            Files.createDirectories(src.resolve("sub/deep"));
+            Files.createDirectories(dst.resolve("sub/deep"));
+            Files.writeString(src.resolve("a.txt"), "from-src");
+            Files.writeString(src.resolve("sub/deep/new.txt"), "nested-src");
+            Files.writeString(dst.resolve("keep.txt"), "from-dst");
+            Files.writeString(dst.resolve("sub/deep/existing.txt"), "nested-dst");
+            SileoBootstrap.moveEntryInto(src, dst);
+            assertEq("from-src", Files.readString(dst.resolve("a.txt")), "#5535 moved top-level file");
+            assertEq("nested-src", Files.readString(dst.resolve("sub/deep/new.txt")), "#5535 merged nested file");
+            assertEq("from-dst", Files.readString(dst.resolve("keep.txt")), "#5535 kept existing top-level file");
+            assertEq("nested-dst", Files.readString(dst.resolve("sub/deep/existing.txt")), "#5535 kept existing nested file");
+            assertTrue(!Files.exists(src), "#5535 source directory removed after merge");
+        } finally {
+            deleteRec(mergeTmp);
+        }
     }
 
     private static String readSingleZipEntry(byte[] zipBytes, String expectedName) throws IOException {

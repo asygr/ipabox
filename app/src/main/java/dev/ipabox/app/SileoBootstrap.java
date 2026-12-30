@@ -207,6 +207,25 @@ final class SileoBootstrap {
         }
     }
 
+    static void moveEntryInto(Path src, Path dst) throws IOException {
+        if (Files.isDirectory(src, LinkOption.NOFOLLOW_LINKS)
+                && Files.exists(dst, LinkOption.NOFOLLOW_LINKS)) {
+            if (!Files.isDirectory(dst, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("cannot merge directory into non-directory " + dst);
+            }
+            File[] children = src.toFile().listFiles();
+            if (children == null) {
+                throw new IOException("cannot list " + src);
+            }
+            for (File child : children) {
+                moveEntryInto(child.toPath(), dst.resolve(child.getName()));
+            }
+            Files.delete(src);
+            return;
+        }
+        Files.move(src, dst, StandardCopyOption.REPLACE_EXISTING);
+    }
+
     static void ensureVirtualPackages(File statusFile) throws IOException {
         if (!statusFile.isFile()) return;
         String raw = new String(readAll(statusFile), StandardCharsets.UTF_8);

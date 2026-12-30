@@ -194,6 +194,16 @@ final class OrientationLockSync {
         applyDecision(state, decision, seq);
     }
 
+    /**
+     * The person pressed on iOS (PanelLink.onPress, any thread): a lock change from now on is
+     * not taken for SpringBoard's kept lock coming back.
+     */
+    void onUserPress() {
+        synchronized (STATE_LOCK) {
+            if (sharedState != null) sharedState.onUserPress();
+        }
+    }
+
     void onHomeReady() {
         boolean settled = orientationSettled.getAsBoolean();
         long now = SystemClock.uptimeMillis();

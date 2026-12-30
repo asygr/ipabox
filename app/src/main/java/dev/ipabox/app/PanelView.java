@@ -65,6 +65,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private static final long QUIET_MS = 100, MOVING_MS = 600, NO_FRAMES_MS = 3000;
 
     private final Object lock = new Object();
+    private int layerEpoch;
     private final Object drawLock = new Object();
     private Bitmap frame;
     private final Matrix frameMatrix = new Matrix();
@@ -225,6 +226,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         textPaint.setColor(Color.LTGRAY);
         textPaint.setTextAlign(Paint.Align.CENTER);
         islandPaint.setColor(Color.BLACK);
+        if (Build.VERSION.SDK_INT >= 26) setDefaultFocusHighlightEnabled(false);
         if (ContainerDevice.current(context).isPhone()) {
             cutoutPrefs = ContainerSettings.prefs(context);
             cutout = ContainerSettings.getCutoutStyle(context);
@@ -860,6 +862,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         if (!DisplayLink.onScreen(this)) return;
         boolean hadFrame;
         synchronized (lock) {
+            ++layerEpoch;
             if (link != null) link.releaseFrameBuffer();
             hadFrame = frame != null;
             frame = null;
@@ -976,13 +979,22 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         // Keep a bitmap immutable until the canvas that references it is posted.
         synchronized (drawLock) {
             if (skipLinkFrame()) return false; // GPU may have taken over while waiting
+            Bitmap next;
+            int epoch;
             synchronized (lock) {
-                if (frame == null || frame.getWidth() != width || frame.getHeight() != height) {
-                    frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-                    resized = true;
-                }
-                frame.copyPixelsFromBuffer(pixels);
+                next = frame;
+                epoch = layerEpoch;
+            }
+            // drawLock protects the pixels. Touch mapping only needs the published geometry.
+            if (next == null || next.getWidth() != width || next.getHeight() != height) {
+                next = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                resized = true;
+            }
+            next.copyPixelsFromBuffer(pixels);
+            synchronized (lock) {
                 ++linkFrames;
+                if (epoch != layerEpoch) return false; // the GPU took over during the copy
+                frame = next;
             }
         }
         if (resized) layoutScreen(getWidth(), getHeight());
