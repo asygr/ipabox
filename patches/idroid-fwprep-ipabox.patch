@@ -724,10 +724,10 @@ index 000000000..4a36b2004
 +	}
 +}
 diff --git a/tools/fwprep/cache.go b/tools/fwprep/cache.go
-index a88eee6c3..8f1570b64 100644
+index c2bef785e..f4ae1b8e8 100644
 --- a/tools/fwprep/cache.go
 +++ b/tools/fwprep/cache.go
-@@ -706,12 +706,18 @@ const (
+@@ -718,12 +718,18 @@ const (
  // back to hit, so one check does for both. An address read with no selector goes to miss as it
  // is, and _cache_getImp has such a check of its own. start and end are the section's.
  func emptySlotCheck(b []byte, off, start, end uint64) uint32 {
@@ -749,7 +749,7 @@ index a88eee6c3..8f1570b64 100644
  	if bne&branchCondMask != branchNE {
  		return 0
  	}
-@@ -719,7 +725,7 @@ func emptySlotCheck(b []byte, off, start, end uint64) uint32 {
+@@ -731,7 +737,7 @@ func emptySlotCheck(b []byte, off, start, end uint64) uint32 {
  	if next < start || next+4 > end {
  		return 0
  	}
@@ -758,7 +758,7 @@ index a88eee6c3..8f1570b64 100644
  	if cbz&branchCondMask != cbzX9 {
  		return 0
  	}
-@@ -1732,6 +1738,9 @@ func refreshCachePatches(root string) error {
+@@ -1786,6 +1792,9 @@ func refreshCachePatches(root string) error {
  	if b, err := os.ReadFile(stamp); err == nil && string(b) == version {
  		return nil
  	}
@@ -768,7 +768,7 @@ index a88eee6c3..8f1570b64 100644
  	if err := patchCache(dir); err != nil {
  		return err
  	}
-@@ -2150,23 +2159,62 @@ func cloneCache(src, dir string) error {
+@@ -2204,10 +2213,51 @@ func cloneCache(src, dir string) error {
  	return nil
  }
  
@@ -803,7 +803,12 @@ index a88eee6c3..8f1570b64 100644
 +			return fmt.Errorf("%s: %w", filepath.Base(p), err)
 +		}
 +	}
-+	fmt.Printf("rewrote %d instructions (ldar %v, nopauth %v, nolse2 %v, softpacga %v)\n", n, o.Ldar, o.NoPauth, o.NoLse2, o.SoftPacga)
++	if o.NoLse {
++		if err := rewriteLse(dir); err != nil {
++			return err
++		}
++	}
++	fmt.Printf("rewrote %d instructions (ldar %v, nopauth %v, nolse2 %v, nolse %v, softpacga %v)\n", n, o.Ldar, o.NoPauth, o.NoLse2, o.NoLse, o.SoftPacga)
 +	return nil
 +}
 +
@@ -815,16 +820,18 @@ index a88eee6c3..8f1570b64 100644
  	o := HostOptions()
  	fl.BoolVar(&o.Ldar, "ldar", o.Ldar, "rewrite LDAPR to LDAR, for a device without RCpc (the default on such a device)")
  	fl.BoolVar(&o.SoftPacga, "softpacga", o.SoftPacga, "have ikernel compute PACGA, for a device whose cores do not agree on it (the default on such a device)")
- 	fl.BoolVar(&o.NoPauth, "nopauth", o.NoPauth, "rewrite XPACI and the stubs' BRAA, for a device without PAuth (the default on such a device)")
+@@ -2215,7 +2265,7 @@ func cacheCmd(args []string) error {
  	fl.BoolVar(&o.NoLse2, "nolse2", o.NoLse2, "make objc_msgSend check for a method cache's entry read in halves, for a device without LSE2 (the default on such a device)")
+ 	fl.BoolVar(&o.NoLse, "nolse", o.NoLse, "give the atomics LL/SC loops, for a device without LSE (the default on such a device); also with -patch-only")
  	fl.Parse(args)
 -	if fl.NArg() != 1 || (*from != "" && *patchOnly) {
 +	if fl.NArg() != 1 || (*from != "" && (*patchOnly || *cpuOnly)) || (*patchOnly && *cpuOnly) {
  		usage()
  	}
  	dir := fl.Arg(0)
- 	if *patchOnly {
- 		return patchCache(dir)
+@@ -2225,6 +2275,9 @@ func cacheCmd(args []string) error {
+ 		}
+ 		return rewriteLse(dir)
  	}
 +	if *cpuOnly {
 +		return rewriteForCPU(dir, o)

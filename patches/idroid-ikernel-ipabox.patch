@@ -15,7 +15,7 @@ index f10b161cd..7995e41e7 100644
    kernel/path.cpp
    kernel/device_id.cpp
 diff --git a/gpu/patches/metal2vulkan/series b/gpu/patches/metal2vulkan/series
-index ab21730a6..0527ca113 100644
+index ba1a2c7bf..540a18129 100644
 --- a/gpu/patches/metal2vulkan/series
 +++ b/gpu/patches/metal2vulkan/series
 @@ -74,6 +74,7 @@ Use-in-place-XR-blending-past-the-dual-source-attach.patch
@@ -251,7 +251,7 @@ index eca51b724..4b682a077 100644
        BulkDirectory bulk{al, sealed ? dir_host : nullptr};
        const size_t hlen = strlen(dir_host);
 diff --git a/kernel/bsd_net.cpp b/kernel/bsd_net.cpp
-index ba8ce355a..229e2be37 100644
+index b4da9a33c..a0e78562e 100644
 --- a/kernel/bsd_net.cpp
 +++ b/kernel/bsd_net.cpp
 @@ -3876,6 +3876,32 @@ Sys connect_socket(int fd, Address& dst) {
@@ -287,7 +287,7 @@ index ba8ce355a..229e2be37 100644
    if (!lo_routed(dst) && global_ipv6_unreachable(fd, dst.ptr())) {
      kevent::socket_ready(fd);
      return Sys::fail(d::err(ENETUNREACH));
-@@ -6471,16 +6497,6 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
+@@ -6473,16 +6499,6 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
        Address dst, src;
        int e = dst.read(ep.dst, ep.dst_len);
        if (!e && dst.storage.ss_family == AF_INET && is_multipath_fd(fd)) map_ipv4(dst);
@@ -2845,7 +2845,7 @@ index 000000000..862c14693
 +
 +}  // namespace idroid::lazy
 diff --git a/kernel/loader.cpp b/kernel/loader.cpp
-index 0d19b2c88..7557a1371 100644
+index 899a5066c..541f333b2 100644
 --- a/kernel/loader.cpp
 +++ b/kernel/loader.cpp
 @@ -34,6 +34,7 @@
@@ -2893,7 +2893,7 @@ index 0d19b2c88..7557a1371 100644
    };
    bool known = true;
    for (uint64_t a : kSecondsPerTick) known = known && holds(a, 1 / kPhoneRate);
-@@ -847,6 +853,7 @@ bool read_tsd_index(int dir, int map, TSDSites& sites) {
+@@ -886,6 +892,7 @@ bool read_tsd_index(int dir, int map, TSDSites& sites) {
      const uint32_t reg = entry & 31;
      if (pc >= g_corecrypto.lo && pc < g_corecrypto.hi) continue;
      // Cache overlays may have replaced a site since preparation.
@@ -2901,7 +2901,7 @@ index 0d19b2c88..7557a1371 100644
      if (*reinterpret_cast<const uint32_t*>(pc) == (kMovFromX18 | reg)) sites.emplace_back(pc, reg);
    }
    return true;
-@@ -873,6 +880,7 @@ bool map_tsd_run(const TSDSites& patches, size_t begin, size_t end, vm::Range ma
+@@ -912,6 +919,7 @@ bool map_tsd_run(const TSDSites& patches, size_t begin, size_t end, vm::Range ma
    // leave the original mapping intact for the ordinary patch path.
    uint8_t buf[vm::kPage];
    for (uint64_t page = lo; page < hi; page += vm::kPage) {
@@ -2909,7 +2909,7 @@ index 0d19b2c88..7557a1371 100644
      memcpy(buf, reinterpret_cast<const void*>(page), sizeof buf);
      while (begin < end && patches[begin].first < page + vm::kPage) {
        memcpy(buf + (patches[begin].first - page), &patches[begin].second, 4);
-@@ -919,6 +927,7 @@ void patch_tsd_branches(TSDSites& patches, vm::Range mapping) {
+@@ -958,6 +966,7 @@ void patch_tsd_branches(TSDSites& patches, vm::Range mapping) {
        for (size_t k = i; k < j; ++k) patches[pending++] = patches[k];
      }
      i = j;
@@ -2917,7 +2917,7 @@ index 0d19b2c88..7557a1371 100644
    }
    patches.resize(pending);
    patch_pages_words(patches);
-@@ -948,6 +957,7 @@ void patch_tsd_reads(int dir, const std::vector<vm::Range>& legacy) {
+@@ -987,6 +996,7 @@ void patch_tsd_reads(int dir, const std::vector<vm::Range>& legacy) {
      for (auto text : legacy) {
        if (text.lo < r.lo || text.hi > r.hi) continue;
        sites.clear();
@@ -2925,7 +2925,7 @@ index 0d19b2c88..7557a1371 100644
        for (uint64_t pc = text.lo; pc + 4 <= text.hi; pc += 4) {
          const uint32_t insn = *reinterpret_cast<const uint32_t*>(pc);
          if (is_tsd_read(insn)) sites.emplace_back(pc, insn & 31);
-@@ -985,9 +995,13 @@ void patch_shared_cache_fast_svc(std::vector<vm::Range>& tsd_text, std::vector<T
+@@ -1024,9 +1034,13 @@ void patch_shared_cache_fast_svc(std::vector<vm::Range>& tsd_text, std::vector<T
                      strcmp(name, "/usr/lib/system/libdispatch.dylib") == 0;
      if (!do_tpidr && !do_tsd) continue;
  
@@ -2939,7 +2939,7 @@ index 0d19b2c88..7557a1371 100644
      const uint8_t* cmds = reinterpret_cast<const uint8_t*>(info.address + 32);
  
      std::vector<uint64_t> svc_sites;
-@@ -1020,6 +1034,7 @@ void patch_shared_cache_fast_svc(std::vector<vm::Range>& tsd_text, std::vector<T
+@@ -1059,6 +1073,7 @@ void patch_shared_cache_fast_svc(std::vector<vm::Range>& tsd_text, std::vector<T
                  tsd_text.push_back({saddr, saddr + ssize});
              }
              if (!do_tpidr) continue;
@@ -2947,7 +2947,7 @@ index 0d19b2c88..7557a1371 100644
              const auto* w = reinterpret_cast<const uint32_t*>(saddr);
              uint64_t nw = ssize / 4;
              for (uint64_t i = 0; i < nw; ++i) {
-@@ -1098,9 +1113,11 @@ vm::Range image_text(const char* name) {
+@@ -1137,9 +1152,11 @@ vm::Range image_text(const char* name) {
      struct { uint64_t address, mod_time, inode; uint32_t path_offset, pad; } info;
      memcpy(&info, reinterpret_cast<const void*>(base + images[0] + idx * sizeof info), sizeof info);
      if (strcmp(reinterpret_cast<const char*>(base + info.path_offset), name) != 0) continue;
@@ -2959,7 +2959,7 @@ index 0d19b2c88..7557a1371 100644
      const uint8_t* cmds = reinterpret_cast<const uint8_t*>(info.address + 32);
      for (uint32_t at = 0, k = 0; k < mh[4] && at + 8 <= mh[5]; ++k) {
        uint32_t cmd = rd<uint32_t>(cmds + at), len = rd<uint32_t>(cmds + at + 4);
-@@ -1155,6 +1172,7 @@ void reserve_pacga_regions() {
+@@ -1194,6 +1211,7 @@ void reserve_pacga_regions() {
  
  }  // namespace
  
@@ -2967,7 +2967,7 @@ index 0d19b2c88..7557a1371 100644
  namespace {
  struct KnownFile { uint64_t dev, ino; char path[path::kMax]; };
  
-@@ -1235,6 +1253,8 @@ void map_shared_cache(const char* guest_dir) {
+@@ -1274,6 +1292,8 @@ void map_shared_cache(const char* guest_dir) {
    g_cache_index.clear();
    g_nexec_maps = 0;
    snprintf(g_cache_dir, sizeof g_cache_dir, "%s", guest_dir);
@@ -2976,7 +2976,7 @@ index 0d19b2c88..7557a1371 100644
    char host[path::kMax];
    // Every process has the guest's cache mapped, whatever root chroot(2) gave it.
    if (path::resolve_real(guest_dir, true, host) != 0) fatal("cache dir %s", guest_dir);
-@@ -1480,13 +1500,14 @@ void reset_and_map_shared_cache(const char* guest_dir) {
+@@ -1520,13 +1540,14 @@ void reset_and_map_shared_cache(const char* guest_dir) {
      for (int i = 0; i < g_nro_ranges; ++i) kept[nkept++] = g_ro_ranges[i];
      for (int m = 0; m < g_nwr_maps; ++m) {
        const WrMap& wm = g_wr_maps[m];
@@ -2992,7 +2992,7 @@ index 0d19b2c88..7557a1371 100644
      g_nknown = 0;
      register_file(g_cache.dev, g_cache.ino, cache_guest_path());
      int remapped = 0;
-@@ -1498,10 +1519,12 @@ void reset_and_map_shared_cache(const char* guest_dir) {
+@@ -1538,10 +1559,12 @@ void reset_and_map_shared_cache(const char* guest_dir) {
          if (fd < 0) fatal("open %s: %s", g_wr_files[f], strerror(errno));
          ++remapped;
          const WrMap& wm = g_wr_maps[m];
@@ -3006,7 +3006,7 @@ index 0d19b2c88..7557a1371 100644
          vm::mark(wm.addr, wm.size, true);
        }
        if (fd >= 0) close(fd);
-@@ -1750,6 +1773,11 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
+@@ -1790,6 +1813,11 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
    constexpr uint32_t kDylinker = 7;
    if (int e = filetype == kDylinker ? path::resolve(guest_path, true, host, canonical)
                                      : path::resolve_real(guest_path, true, host, canonical)) return e;
@@ -3018,7 +3018,7 @@ index 0d19b2c88..7557a1371 100644
    trap::VolumeAccess opening(host);
    if (!opening) return darwin::EBUSY_;
    int fd = open(host, O_RDONLY | O_CLOEXEC);
-@@ -1762,6 +1790,11 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
+@@ -1802,6 +1830,11 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
      close(fd);
      return 8;  // ENOEXEC
    }
@@ -3030,7 +3030,7 @@ index 0d19b2c88..7557a1371 100644
    const macho::Header header = macho::parse_header(hdr);
    if (header.magic != macho::kMagic64 || header.cputype != macho::kCpuTypeArm64 ||
        header.filetype != filetype) {
-@@ -1775,6 +1808,7 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
+@@ -1815,6 +1848,7 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
      close(fd);
      return 8;  // ENOEXEC
    }
@@ -3038,7 +3038,7 @@ index 0d19b2c88..7557a1371 100644
    std::vector<uint8_t> command_bytes(sizeofcmds);
    uint8_t* cmds = command_bytes.data();
    if (!pread_all(fd, cmds, sizeofcmds, base + macho::kHeaderSize)) { close(fd); return 8; }
-@@ -1857,7 +1891,7 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
+@@ -1897,7 +1931,7 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
    constexpr uint64_t kMaxPrefetchRo = readahead::kMaxExePrefetch;
    if (filetype == 2) {
      g_prefetch.count = 0;
@@ -3047,7 +3047,7 @@ index 0d19b2c88..7557a1371 100644
        readahead::parse_macho_dylib_loads(cmds, ncmds, sizeofcmds, true, [&](std::string_view dep) {
          const uint64_t dep_mh =
              readahead::find_cache_image(g_cache_index.data(), g_cache_index.size(), g_cache.base, dep);
-@@ -1919,6 +1953,12 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
+@@ -1959,6 +1993,12 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
                for (uint32_t i : *candidates) {
                  if (rewrite_thread_read(w[i])) flush_word(w + i);
                }
@@ -3060,7 +3060,7 @@ index 0d19b2c88..7557a1371 100644
              } else {
                rewrite_tpidrro(vmaddr, filesize);
              }
-@@ -1969,7 +2009,8 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
+@@ -2009,7 +2049,8 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
            }
            if (!kept) mprotect(r, mapped, prot);
            if (seq_scan) (void)madvise(r, mapped, MADV_NORMAL);
@@ -3070,7 +3070,7 @@ index 0d19b2c88..7557a1371 100644
                prefetched_ro < kMaxPrefetchRo) {
              const uint64_t take = readahead::advise_willneed_chunked(
                  reinterpret_cast<uint64_t>(r), mapped, kMaxPrefetchRo - prefetched_ro,
-@@ -2019,7 +2060,10 @@ int map_executable(const char* guest_path, Image* out) { return map_macho(guest_
+@@ -2059,7 +2100,10 @@ int map_executable(const char* guest_path, Image* out) { return map_macho(guest_
  int map_dylinker(const char* guest_path, Image* out) { return map_macho(guest_path, 7, out); }
  
  void start_cache_prefetch() {
@@ -3459,7 +3459,7 @@ index 000000000..9995e306f
 +
 +}  // namespace idroid::names
 diff --git a/kernel/path.cpp b/kernel/path.cpp
-index 855076366..246b7312d 100644
+index 855076366..ae785f29b 100644
 --- a/kernel/path.cpp
 +++ b/kernel/path.cpp
 @@ -318,6 +318,19 @@ void fork_child() {
@@ -3529,21 +3529,6 @@ index 855076366..246b7312d 100644
        }
        if (last && missing) *missing = gone;
        // Once an intermediate component does not exist (ENOENT), none of its
-@@ -621,6 +641,14 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
-   if (strncmp(out, "/dev/", 5) == 0 && olen < kMax) {
-     if (have_st) *have_st = false;
-     if (missing) *missing = false;
-+    // Android's /dev/console is crw------- root:root (EACCES for untrusted_app).
-+    // launchd opens /dev/console in posix_spawn file actions for early boot tasks (e.g. /sbin/fsck);
-+    // since #5845 fails posix_spawn on OPEN action errors, map /dev/console to /dev/null on the host
-+    // while keeping guest_out as "/dev/console".
-+    if (strcmp(out, "/dev/console") == 0) {
-+      memcpy(host_out, "/dev/null", 10);
-+      return 0;
-+    }
-     // Darwin names a PTY slave /dev/ttysNNN; the host's is /dev/pts/N.
-     // (The master, /dev/ptmx, and a slave named /dev/pts/N already pass
-     // through unchanged.) The guest name stays /dev/ttysNNN.
 diff --git a/kernel/path.h b/kernel/path.h
 index 2cdcbe8fe..4871257aa 100644
 --- a/kernel/path.h
@@ -3760,7 +3745,7 @@ index 000000000..dd1c0847f
 +
 +}  // namespace idroid::prealloc
 diff --git a/kernel/proc.cpp b/kernel/proc.cpp
-index 1be431c11..55655fdcc 100644
+index 327b7f70d..ae4e226bf 100644
 --- a/kernel/proc.cpp
 +++ b/kernel/proc.cpp
 @@ -48,6 +48,9 @@
@@ -4036,7 +4021,7 @@ index 659e5c531..e9308fdb9 100644
  // safe mode: how many times it crashed with tweaks, whether the culprit is exact, and the
  // culprit's path. A later boot clears any marker left over before it starts a fresh system, so
 diff --git a/kernel/signals.cpp b/kernel/signals.cpp
-index 0f52c044b..44a8effc1 100644
+index 32f3c0870..4506c1a90 100644
 --- a/kernel/signals.cpp
 +++ b/kernel/signals.cpp
 @@ -46,6 +46,7 @@
@@ -4722,7 +4707,7 @@ index e59d4d746..e12461297 100644
    std::array<BlockReturn, kReturnSlots> returns_{};
    std::vector<PendingSurfaceBlock> pending_surface_blocks_;
 diff --git a/tests/host/threadinfotest.cpp b/tests/host/threadinfotest.cpp
-index a33e87f3e..2816bf565 100644
+index e38049be6..5155d8a4c 100644
 --- a/tests/host/threadinfotest.cpp
 +++ b/tests/host/threadinfotest.cpp
 @@ -2962,6 +2962,45 @@ int main() {

@@ -225,7 +225,8 @@ final class Kernel {
         if (!safe && displayFailure() != null) return State.FAILED;
         if (ContainerDevice.current(c).isPhone()) GuestAirDrop.start(c);
         ExitReport.finish();
-        NetworkLink.start(c, home(c));
+        File networkHome = home(c);
+        NetworkLink.start(c, networkHome, new File(networkHome, "network-dns-bridge-only").isFile());
         AndroidFolder.start(c);
         WifiLink.start(c);
         boolean daemonUpdateNeeded = GuestFiles.needsDaemonUpdate(c, new File(home(c), "root"));
