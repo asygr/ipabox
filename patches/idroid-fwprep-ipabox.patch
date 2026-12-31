@@ -833,10 +833,10 @@ index a88eee6c3..8f1570b64 100644
  		if err := cloneCache(*from, dir); err != nil {
  			return err
 diff --git a/tools/fwprep/data.go b/tools/fwprep/data.go
-index 589d72bbb..946472f26 100644
+index 19223a704..295446e5b 100644
 --- a/tools/fwprep/data.go
 +++ b/tools/fwprep/data.go
-@@ -683,15 +683,23 @@ func checkDiskHeader(image string) error {
+@@ -686,15 +686,23 @@ func checkDiskHeader(image string) error {
  // enabled makes launchd hold their MachServices while respawning them every 10 s, stalling
  // clients such as appstored (45 s SystemAppMigrator timeout) and generating crash loops
  // during boot. Labels the system has disabled itself are kept.
@@ -862,7 +862,7 @@ index 589d72bbb..946472f26 100644
  	if err := os.MkdirAll(dir, 0o755); err != nil {
  		return err
  	}
-@@ -719,6 +727,12 @@ func disableSystemDaemons(dir string, watch, tv, vision bool, restored map[strin
+@@ -722,6 +730,12 @@ func disableSystemDaemons(dir string, watch, tv, vision bool, restored map[strin
  		// 125/3 Mach timebase. ikernel now scales host ticks to 24 MHz.
  		delete(disabled, "com.apple.healthlited")
  	}
@@ -875,7 +875,7 @@ index 589d72bbb..946472f26 100644
  	for _, label := range systemDisabledLabels(watch, tv, vision) {
  		if restored[label] {
  			delete(disabled, label)
-@@ -726,6 +740,18 @@ func disableSystemDaemons(dir string, watch, tv, vision bool, restored map[strin
+@@ -729,6 +743,18 @@ func disableSystemDaemons(dir string, watch, tv, vision bool, restored map[strin
  		}
  		disabled[label] = true
  	}
@@ -2584,7 +2584,7 @@ index 000000000..15537d7bc
 +	}
 +}
 diff --git a/tools/fwprep/launchd.go b/tools/fwprep/launchd.go
-index 2ce11868f..c93c9519d 100644
+index 5e0cc5a69..0c258fb6b 100644
 --- a/tools/fwprep/launchd.go
 +++ b/tools/fwprep/launchd.go
 @@ -3,6 +3,7 @@
@@ -3171,7 +3171,7 @@ index 2ce11868f..c93c9519d 100644
  	// Older installs also need the one-time watch setup default.
  	if err := seedWatchRestore(*root); err != nil {
  		fmt.Fprintf(os.Stderr, "fwprep: cannot initialize watch restore status: %v\n", err)
-@@ -1355,9 +1660,14 @@ func jobCmd(args []string) (result error) {
+@@ -1358,9 +1663,14 @@ func jobCmd(args []string) (result error) {
  	}
  	stageErr := stageSystemApps(*root)
  	launchdDB := filepath.Join(*root, "private/var/db/com.apple.xpc.launchd")
@@ -3188,7 +3188,7 @@ index 2ce11868f..c93c9519d 100644
  	}
  	if errors.Is(stageErr, errLaunchIndex) {
  		indexErr := stageErr
-@@ -1399,7 +1709,7 @@ func jobCmd(args []string) (result error) {
+@@ -1402,7 +1712,7 @@ func jobCmd(args []string) (result error) {
  			// original requests before telling the app to stop CarPlay.
  			fmt.Fprintf(os.Stderr, "fwprep: retrying without Screen Time usage jobs: %v\n", err)
  			if err = syncRestoredJobs(*root, withoutUsage); err == nil {

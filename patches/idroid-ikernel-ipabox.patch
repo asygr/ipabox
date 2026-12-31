@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index ab70b09f5..dbb773dcb 100644
+index f10b161cd..7995e41e7 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -25,6 +25,11 @@ add_executable(ikernel
@@ -14,6 +14,18 @@ index ab70b09f5..dbb773dcb 100644
    kernel/counter.cpp
    kernel/path.cpp
    kernel/device_id.cpp
+diff --git a/gpu/patches/metal2vulkan/series b/gpu/patches/metal2vulkan/series
+index ab21730a6..0527ca113 100644
+--- a/gpu/patches/metal2vulkan/series
++++ b/gpu/patches/metal2vulkan/series
+@@ -74,6 +74,7 @@ Use-in-place-XR-blending-past-the-dual-source-attach.patch
+ The-input-attachment-reads-row-covers-every-Qualcomm.patch
+ Count-an-asynchronous-copy-s-loops-in-32-bits.patch
+ Runtime-avoid-optimal-color-compression-on-one-Mali-.patch
++Runtime-query-external-buffer-requirements-via-vkCre.patch
+ Allow-unordered-in-place-shader-blends-on-BGRA10_XR.patch
+ Disable-bufferDeviceAddressCaptureReplay-on-Qualcomm.patch
+ Runtime-record-a-render-pass-object-s-begins-and-end.patch
 diff --git a/guest/hooks/InjectionEnvironment.h b/guest/hooks/InjectionEnvironment.h
 index a3abe8838..a357a2f79 100644
 --- a/guest/hooks/InjectionEnvironment.h
@@ -38,7 +50,7 @@ index a3abe8838..a357a2f79 100644
          if (strcmp(name, kNames[i]) == 0)
              return 1;
 diff --git a/kernel/bsd.cpp b/kernel/bsd.cpp
-index 8764cefe5..a02499c39 100644
+index 85d9915b2..6f71c8e11 100644
 --- a/kernel/bsd.cpp
 +++ b/kernel/bsd.cpp
 @@ -65,6 +65,8 @@
@@ -58,7 +70,7 @@ index 8764cefe5..a02499c39 100644
  #include "rlimit.h"
  #include "sandbox.h"
  #include "shm.h"
-@@ -1163,6 +1166,7 @@ Sys do_open_impl(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode
+@@ -1375,6 +1378,7 @@ Sys do_open_impl(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode
    if (!strcmp(host_path, torch::kDevice))
      return host(torch::open_device(lflags & O_ACCMODE, (lflags & O_CLOEXEC) != 0,
                                     (lflags & O_NONBLOCK) != 0));
@@ -66,7 +78,7 @@ index 8764cefe5..a02499c39 100644
    // Darwin sys/fcntl.h: O_SHLOCK and O_EXLOCK acquire a flock before
    // truncating. A failed nonblocking open must leave existing data alone.
    int lock = (dflags & d::O_EXLOCK_) ? LOCK_EX : (dflags & d::O_SHLOCK_) ? LOCK_SH : 0;
-@@ -1295,6 +1299,15 @@ Sys do_stat(const char* host_path, bool follow, uint64_t out, const struct stat*
+@@ -1540,6 +1544,15 @@ Sys do_stat(const char* host_path, bool follow, uint64_t out, const struct stat*
  
  int linux_prot(uint64_t p) { return static_cast<int>(p & 7); }
  
@@ -82,7 +94,7 @@ index 8764cefe5..a02499c39 100644
  // A Linux file mapping pins the description that owns flock, even after the
  // last close. XNU releases the open lock at last close (abi/openlock). Ask
  // the kernel about the actual description, including dup and fork aliases.
-@@ -1449,6 +1462,7 @@ Sys do_mmap(const uint64_t* a) {
+@@ -1734,6 +1747,7 @@ Sys do_mmap(const uint64_t* a) {
    // PROT_NONE|MAP_NORESERVE VMA, which slows down fork().
    if ((flags & d::MAP_NORESERVE_) || (anon && !shared && len >= (256ull << 20))) lflags |= MAP_NORESERVE;
    memobj::on_unmap(addr, len);
@@ -90,7 +102,7 @@ index 8764cefe5..a02499c39 100644
    // Code dyld maps from a file (an app's own frameworks and dylibs: everything not in the shared
    // cache or the executable, which the loader rewrites) gets the loader's rewrite too: its inline
    // TSD accesses (`mrs xN, tpidrro_el0`) read the guest thread pointer from x18, as the host's
-@@ -1460,6 +1474,7 @@ Sys do_mmap(const uint64_t* a) {
+@@ -1745,6 +1759,7 @@ Sys do_mmap(const uint64_t* a) {
      return p > 0 ? static_cast<uint64_t>(p) : 4096ull;
    }();
    const bool code = !anon && !(flags & d::MAP_SHARED_) && (prot & PROT_EXEC);
@@ -98,7 +110,7 @@ index 8764cefe5..a02499c39 100644
    const bool need_meta =
        !anon && !shared && off >= 0 && (code || host_page < vm::kPage || readahead::launch_file_prefetch_enabled());
    MapFileMeta meta{};
-@@ -1482,15 +1497,17 @@ Sys do_mmap(const uint64_t* a) {
+@@ -1767,15 +1782,17 @@ Sys do_mmap(const uint64_t* a) {
        if (prot == (PROT_READ | PROT_EXEC)) isa_compat::note_image(addr, bytes);
      }
      mprotect(r, len, prot);
@@ -125,7 +137,7 @@ index 8764cefe5..a02499c39 100644
      }
    }
    // XNU arm64 uses 16 KiB pages, so the partial final 16 KiB page of a regular file is zero-filled
-@@ -2481,6 +2498,7 @@ Sys do_getdirentries64(const uint64_t* a) {
+@@ -2852,6 +2869,7 @@ Sys do_getdirentries64(const uint64_t* a) {
    } else {
      const off_t saved_off = lseek(fd, 0, SEEK_CUR);
      int e = 0;
@@ -133,7 +145,7 @@ index 8764cefe5..a02499c39 100644
      n = bsd_fd::getdirentries64(fd, stage, cap, a[3] ? &base : nullptr, &e);
      if (n < 0) return Sys::fail(e);
      if (!write_reply(n, base)) {
-@@ -3224,6 +3242,7 @@ void reset_sync_after_fork(bool exec) {
+@@ -3595,6 +3613,7 @@ void reset_sync_after_fork(bool exec) {
    memobj::reset_lock_after_fork();
    vm::reset_reclaim_lock_after_fork();
    reset_volume_uuid_cache_after_fork();
@@ -141,7 +153,7 @@ index 8764cefe5..a02499c39 100644
    for (auto& s : g_ulock_stripes) {
      new (&s.lock) Lock();
      s.total.store(0, std::memory_order_relaxed);
-@@ -4105,6 +4124,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
+@@ -4643,6 +4662,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
      case B_read: case B_read_nocancel: {
        if (a[2] && !vm::range_in_guest(a[1], a[2])) return Sys::fail(d::EFAULT_);
        const int fd = static_cast<int>(a[0]);
@@ -149,7 +161,7 @@ index 8764cefe5..a02499c39 100644
        threads::BlockingGuard bg(threads::fd_may_block(fd));
        if (const uint64_t watcher = fsevents::watcher(fd)) return read_watcher(watcher, fd, a[1], a[2], copy_out);
        const iovec iov{gp<void>(a[1]), a[2]};
-@@ -4181,6 +4201,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
+@@ -4723,6 +4743,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
        const iovec iov{gp<void>(a[1]), a[2]};
        const off_t offset = static_cast<off_t>(a[3]);
        prepare_file_read(static_cast<int>(a[0]), &iov, 1, &offset);
@@ -157,7 +169,7 @@ index 8764cefe5..a02499c39 100644
        ssize_t r = pread(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]));
        if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2]))
          r = pread(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]));
-@@ -4196,6 +4217,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
+@@ -4738,6 +4759,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
        if (int e = copy_guest_iovecs(a[1], cnt, iovs, 1024)) return Sys::fail(e);
        const off_t offset = static_cast<off_t>(a[3]);
        prepare_file_read(static_cast<int>(a[0]), iovs, cnt, &offset);
@@ -167,7 +179,7 @@ index 8764cefe5..a02499c39 100644
        ssize_t r = preadv(static_cast<int>(a[0]), iovs, cnt, static_cast<off_t>(a[3]));
        if (r < 0 && errno == EFAULT) {
          bool hit = false;
-@@ -4226,6 +4250,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
+@@ -4768,6 +4792,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
        if (const uint64_t watcher = fsevents::watcher(fd)) return readv_watcher(watcher, fd, iovs, cnt);
        if (!prepare_datagram(fd, iovs, cnt, 0)) return Sys::fail(d::EAGAIN_);
        prepare_file_read(fd, iovs, cnt, nullptr);
@@ -177,7 +189,7 @@ index 8764cefe5..a02499c39 100644
        auto do_readv = [&] {
          return pthread_cancel::use_cancel_syscall()
                     ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
-@@ -4868,6 +4895,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
+@@ -5415,6 +5442,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
        if (prot & PROT_WRITE) vm::note_ro_cache_write(addr, len);
        memobj::on_protect(addr, len, prot);
        Sys r = host(mprotect(reinterpret_cast<void*>(addr), len, prot));
@@ -185,7 +197,7 @@ index 8764cefe5..a02499c39 100644
        memobj::bump_maps_gen();
        return r;
      }
-@@ -5844,6 +5872,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
+@@ -6408,6 +6436,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
            *stale_out = path_stale();
            return -1;
          }
@@ -194,10 +206,10 @@ index 8764cefe5..a02499c39 100644
          VolumeAccess opening(host);
          if (!opening) {
 diff --git a/kernel/bsd_fs.cpp b/kernel/bsd_fs.cpp
-index 52a1d9391..94fffadee 100644
+index eca51b724..4b682a077 100644
 --- a/kernel/bsd_fs.cpp
 +++ b/kernel/bsd_fs.cpp
-@@ -38,6 +38,8 @@
+@@ -39,6 +39,8 @@
  #include "fsevents.h"
  #include "kevent.h"
  #include "loader.h"
@@ -206,7 +218,7 @@ index 52a1d9391..94fffadee 100644
  #include "log.h"
  #include "memobj.h"
  #include "path.h"
-@@ -591,6 +593,7 @@ int clone_entry(char* src, char* dst, bool own, bool copy_acl, CloneScratch& scr
+@@ -592,6 +594,7 @@ int clone_entry(char* src, char* dst, bool own, bool copy_acl, CloneScratch& scr
          }
        }
      }
@@ -214,7 +226,7 @@ index 52a1d9391..94fffadee 100644
      DIR* dir = opendir(src);
      if (!dir) { int e = d::err(errno); rmdir(dst); return e; }
      const size_t slen = strlen(src), dlen = strlen(dst);
-@@ -620,6 +623,7 @@ int clone_entry(char* src, char* dst, bool own, bool copy_acl, CloneScratch& scr
+@@ -621,6 +624,7 @@ int clone_entry(char* src, char* dst, bool own, bool copy_acl, CloneScratch& scr
        if (errno != EPERM) return d::err(errno);
      }
    } else if (S_ISREG(st.st_mode)) {
@@ -222,7 +234,7 @@ index 52a1d9391..94fffadee 100644
      int in = open(src, O_RDONLY | O_CLOEXEC);
      if (in < 0) return d::err(errno);
      if (!depth && download::importing(g_exe_path, src)) {
-@@ -1381,6 +1385,7 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
+@@ -1424,6 +1428,7 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
          case 0x1: o.put32(1); break;
          case 0x2: {
            uint32_t n = 0;
@@ -230,7 +242,7 @@ index 52a1d9391..94fffadee 100644
            if (DIR* dd = opendir(host_path)) {
              while (dirent* e = readdir(dd))
                if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) ++n;
-@@ -4100,6 +4105,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
+@@ -4224,6 +4229,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
        }
        const bool sealed = dir_host[0] != 0;
        if (!sealed && (e = path::resolve_real(dir_guest, true, dir_host))) { *out = Sys::fail(e); return true; }
@@ -239,10 +251,10 @@ index 52a1d9391..94fffadee 100644
        BulkDirectory bulk{al, sealed ? dir_host : nullptr};
        const size_t hlen = strlen(dir_host);
 diff --git a/kernel/bsd_net.cpp b/kernel/bsd_net.cpp
-index 255dc2a55..4e51251c3 100644
+index ba8ce355a..229e2be37 100644
 --- a/kernel/bsd_net.cpp
 +++ b/kernel/bsd_net.cpp
-@@ -3867,6 +3867,32 @@ Sys connect_socket(int fd, Address& dst) {
+@@ -3876,6 +3876,32 @@ Sys connect_socket(int fd, Address& dst) {
      kevent::socket_ready(fd);
      return Sys::fail(e);
    }
@@ -275,7 +287,7 @@ index 255dc2a55..4e51251c3 100644
    if (!lo_routed(dst) && global_ipv6_unreachable(fd, dst.ptr())) {
      kevent::socket_ready(fd);
      return Sys::fail(d::err(ENETUNREACH));
-@@ -6361,16 +6387,6 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
+@@ -6471,16 +6497,6 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
        Address dst, src;
        int e = dst.read(ep.dst, ep.dst_len);
        if (!e && dst.storage.ss_family == AF_INET && is_multipath_fd(fd)) map_ipv4(dst);
@@ -293,10 +305,10 @@ index 255dc2a55..4e51251c3 100644
          e = src.read(ep.src, ep.src_len, true);
          if (!e && src.storage.ss_family == AF_INET && is_multipath_fd(fd)) map_ipv4(src);
 diff --git a/kernel/bsd_sysctl.cpp b/kernel/bsd_sysctl.cpp
-index 4bf1c0d86..3fc478a29 100644
+index 1585132f9..f36888dc6 100644
 --- a/kernel/bsd_sysctl.cpp
 +++ b/kernel/bsd_sysctl.cpp
-@@ -247,7 +247,7 @@ const Entry kEntries[] = {
+@@ -248,7 +248,7 @@ const Entry kEntries[] = {
      {"hw.cputype", {0}, [] { return i32(0x0100000C); }},
      {"hw.cpusubtype", {0}, [] { return i32(static_cast<int32_t>(identity::get().cpu_subtype)); }},
      {"hw.cpu64bit_capable", {0}, [] { return i32(1); }},
@@ -305,7 +317,7 @@ index 4bf1c0d86..3fc478a29 100644
      {"hw.cpusubfamily", {0}, [] { return i32(2); }},
      {"hw.cachelinesize", {0}, [] { return i64(128); }},
      {"hw.l1icachesize", {0}, [] { return i64(131072); }},
-@@ -309,8 +309,9 @@ const Entry kEntries[] = {
+@@ -310,8 +310,9 @@ const Entry kEntries[] = {
      {"security.codesigning.security_boot_mode_complete", {0}, [] { return i32(amfi::boot_mode_complete() ? 1 : 0); }},
      // The package tree survives turning the package manager off. Only the boot option authorizes its service.
      {"kern.idroid.packages", {0}, [] { return i32(proc::g_packages_enabled); }},
@@ -316,7 +328,7 @@ index 4bf1c0d86..3fc478a29 100644
      {"security.mac.sandbox.sentinel", {0}, [] { return str(".sb-00000000"); }},
  };
  constexpr int kCount = sizeof kEntries / sizeof kEntries[0];
-@@ -431,6 +432,7 @@ constexpr int kIfCountOid[] = {4, 18, 0, 1, 1};  // Darwin net/if_mib.h
+@@ -432,6 +433,7 @@ constexpr int kIfCountOid[] = {4, 18, 0, 1, 1};  // Darwin net/if_mib.h
  constexpr int kLocationDemandOid = 0x1ff7;  // net.idroid.location.demand (bypassing g_dyn)
  constexpr int kCellularOid = 0x1ff8;      // net.idroid.cellular (bypassing g_dyn)
  constexpr int kLocationWaitOid = 0x1ff9;  // net.idroid.location.wait (futex wait, bypassing g_dyn)
@@ -324,7 +336,7 @@ index 4bf1c0d86..3fc478a29 100644
  constexpr int kLocationOid = 0x1ffd;      // net.idroid.location (bypassing g_dyn)
  constexpr int kResolve4Oid = 0x1fff;  // net.idroid.resolve4 (bypassing g_dyn)
  constexpr int kProcCpuType = 0x1ffe;  // sysctl.proc_cputype, optionally followed by a guest PID
-@@ -550,6 +552,53 @@ Sys cellular_value(const uint64_t* a) {
+@@ -551,6 +553,53 @@ Sys cellular_value(const uint64_t* a) {
  
  constexpr char kLocationName[] = "net.idroid.location";
  constexpr char kLocationWaitName[] = "net.idroid.location.wait";
@@ -378,7 +390,7 @@ index 4bf1c0d86..3fc478a29 100644
  constexpr char kLocationDemandName[] = "net.idroid.location.demand";
  
  pthread_mutex_t g_location_reader_mu = PTHREAD_MUTEX_INITIALIZER;
-@@ -955,6 +1004,10 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
+@@ -956,6 +1005,10 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
        int oid = kLocationWaitOid;
        return reply_oid(&oid, sizeof oid);
      }
@@ -389,7 +401,7 @@ index 4bf1c0d86..3fc478a29 100644
      if (nl == sizeof(kLocationDemandName) - 1 && !memcmp(nm, kLocationDemandName, nl)) {
        int oid = kLocationDemandOid;
        return reply_oid(&oid, sizeof oid);
-@@ -999,6 +1052,7 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
+@@ -1000,6 +1053,7 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
    if (n == 1 && name[0] == kCellularOid) return cellular_value(a);
    if (n == 1 && name[0] == kLocationOid) return location_value(a, false, c.th);
    if (n == 1 && name[0] == kLocationWaitOid) return location_value(a, true, c.th);
@@ -397,7 +409,7 @@ index 4bf1c0d86..3fc478a29 100644
    if (n == 1 && name[0] == kLocationDemandOid) return location_demand(a);
    if (n == 1 && name[0] >= kDynBase && name[0] < kDynBase + g_ndyn) {
      Dyn& dv = g_dyn[name[0] - kDynBase];
-@@ -1057,6 +1111,8 @@ Sys sysctlbyname(Ctx& c, const uint64_t* a) {
+@@ -1058,6 +1112,8 @@ Sys sysctlbyname(Ctx& c, const uint64_t* a) {
      return location_value(a, false, c.th);
    if (a[1] == sizeof(kLocationWaitName) - 1 && !memcmp(nm, kLocationWaitName, a[1]))
      return location_value(a, true, c.th);
@@ -1169,10 +1181,10 @@ index 000000000..b478a2a5f
 +
 +}  // namespace idroid::crypto_check
 diff --git a/kernel/darwin.cpp b/kernel/darwin.cpp
-index 66c6dcf62..7d62b0ebc 100644
+index 618bf696b..cf7a6d147 100644
 --- a/kernel/darwin.cpp
 +++ b/kernel/darwin.cpp
-@@ -812,6 +812,9 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
+@@ -836,6 +836,9 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
        }
      }
    }
@@ -1247,7 +1259,7 @@ index 000000000..02a8bdb9c
 +
 +}  // namespace idroid::flush
 diff --git a/kernel/hostlink.cpp b/kernel/hostlink.cpp
-index 7b0527d54..f7a55d2af 100644
+index be068f7a2..865497ec9 100644
 --- a/kernel/hostlink.cpp
 +++ b/kernel/hostlink.cpp
 @@ -132,6 +132,32 @@ struct BrightnessShared {
@@ -1359,7 +1371,7 @@ index 7b0527d54..f7a55d2af 100644
          pthread_cond_wait(&g_cond, &g_lock);
          continue;
        }
-@@ -859,6 +924,13 @@ void* listen_main(void*) {
+@@ -862,6 +927,13 @@ void* listen_main(void*) {
    if (ls_unix >= 0) logf("ikernel: panel link on %s", g_panel_socket);
    const int ls_tcp = g_port > 0 ? listen_tcp(g_port, 4, "panel") : -1;
    if (ls_unix < 0 && ls_tcp < 0) return nullptr;
@@ -1373,7 +1385,7 @@ index 7b0527d54..f7a55d2af 100644
    bool watching_panel = !g_shared_panel;
    uint64_t retry_panel_at = 0;
    while (true) {
-@@ -2175,6 +2247,66 @@ void init_brightness() {
+@@ -2178,6 +2250,66 @@ void init_brightness() {
    // Watcher starts with the panel listener (start): that is often a guest process.
  }
  
@@ -1441,7 +1453,7 @@ index 7b0527d54..f7a55d2af 100644
    const uint32_t value = slider + 1;
    BrightnessShared* s = g_brightness_shm;
 diff --git a/kernel/hostlink.h b/kernel/hostlink.h
-index 6617a0cd3..d0e8d05e8 100644
+index b434fbd03..d6ed45769 100644
 --- a/kernel/hostlink.h
 +++ b/kernel/hostlink.h
 @@ -147,6 +147,8 @@
@@ -1843,10 +1855,10 @@ index 20afd6634..cc2ab0715 100644
  bool model_overridden();
  // Drops MobileGestalt's cache when display geometry, Dynamic Island, or an active --device-model
 diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
-index 5b4eca634..5ab928383 100644
+index 4fa568d45..d8b509444 100644
 --- a/kernel/iokit.cpp
 +++ b/kernel/iokit.cpp
-@@ -1727,18 +1727,56 @@ void configure_platform() {
+@@ -1741,18 +1741,56 @@ void configure_platform() {
      compat_data.s.push_back('\0');
      compat_data.s += "AppleARM";
      compat_data.s.push_back('\0');
@@ -2833,7 +2845,7 @@ index 000000000..862c14693
 +
 +}  // namespace idroid::lazy
 diff --git a/kernel/loader.cpp b/kernel/loader.cpp
-index 57b0731f5..5da2c372a 100644
+index 0d19b2c88..7557a1371 100644
 --- a/kernel/loader.cpp
 +++ b/kernel/loader.cpp
 @@ -34,6 +34,7 @@
@@ -2844,15 +2856,21 @@ index 57b0731f5..5da2c372a 100644
  #include "log.h"
  #include "memobj.h"
  #include "macho.h"
-@@ -373,6 +374,7 @@ void map_cache_file(const char* host_path, bool first) {
-     void* r = mmap(reinterpret_cast<void*>(cm.addr), cm.size, to_host_prot(cm.init_prot),
+@@ -379,10 +380,11 @@ void map_cache_file(const char* host_path, bool first) {
+     // (vm::cache_data_protect answers those calls). TPRO hardware is not there: dyld is told so (no
+     // dyld_hw_tpro in apple[]).
+     const bool keeps_writable = (cm.max_prot & 2) || (cm.init_prot & 2);
+-    void* r = mmap(reinterpret_cast<void*>(cm.addr), cm.size,
+-                   to_host_prot(keeps_writable ? cm.init_prot | 2 : cm.init_prot),
++    const int mapped_prot = to_host_prot(keeps_writable ? cm.init_prot | 2 : cm.init_prot);
++    void* r = mmap(reinterpret_cast<void*>(cm.addr), cm.size, mapped_prot,
                     MAP_PRIVATE | MAP_FIXED, fd, static_cast<off_t>(cm.file_off));
      if (r == MAP_FAILED) fatal("map %s @%#llx: %s", host_path, (unsigned long long)cm.addr, strerror(errno));
-+    lazy::add_mapping(cm.addr, cm.size, cm.file_off, to_host_prot(cm.init_prot), fd, host_path);
++    lazy::add_mapping(cm.addr, cm.size, cm.file_off, mapped_prot, fd, host_path);
      vm::mark(cm.addr, cm.size, true);
      memobj::bump_maps_gen();
      if ((cm.init_prot & 4) && g_nexec_maps < kMaxExecMaps) {
-@@ -543,6 +545,8 @@ void apply_cache_words(const char* host_dir, const char* file) {
+@@ -553,6 +555,8 @@ void apply_cache_words(const char* host_dir, const char* file) {
      words[count++] = {addr, static_cast<uint32_t>(w)};
      line = *end ? end + 1 : end;
    }
@@ -2861,7 +2879,7 @@ index 57b0731f5..5da2c372a 100644
    for (int i = 0; i < count; i++)
      if (*reinterpret_cast<uint32_t*>(words[i].addr) != words[i].word &&
          !vm::write_code(words[i].addr, &words[i].word, 4))
-@@ -591,9 +595,11 @@ void set_counter_rate() {
+@@ -601,9 +605,11 @@ void set_counter_rate() {
        0x22C231B98,  // VoiceProcessor
        0x2C0DB7CD8,  // caulk
    };
@@ -2875,7 +2893,7 @@ index 57b0731f5..5da2c372a 100644
    };
    bool known = true;
    for (uint64_t a : kSecondsPerTick) known = known && holds(a, 1 / kPhoneRate);
-@@ -837,6 +843,7 @@ bool read_tsd_index(int dir, int map, TSDSites& sites) {
+@@ -847,6 +853,7 @@ bool read_tsd_index(int dir, int map, TSDSites& sites) {
      const uint32_t reg = entry & 31;
      if (pc >= g_corecrypto.lo && pc < g_corecrypto.hi) continue;
      // Cache overlays may have replaced a site since preparation.
@@ -2883,7 +2901,7 @@ index 57b0731f5..5da2c372a 100644
      if (*reinterpret_cast<const uint32_t*>(pc) == (kMovFromX18 | reg)) sites.emplace_back(pc, reg);
    }
    return true;
-@@ -863,6 +870,7 @@ bool map_tsd_run(const TSDSites& patches, size_t begin, size_t end, vm::Range ma
+@@ -873,6 +880,7 @@ bool map_tsd_run(const TSDSites& patches, size_t begin, size_t end, vm::Range ma
    // leave the original mapping intact for the ordinary patch path.
    uint8_t buf[vm::kPage];
    for (uint64_t page = lo; page < hi; page += vm::kPage) {
@@ -2891,7 +2909,7 @@ index 57b0731f5..5da2c372a 100644
      memcpy(buf, reinterpret_cast<const void*>(page), sizeof buf);
      while (begin < end && patches[begin].first < page + vm::kPage) {
        memcpy(buf + (patches[begin].first - page), &patches[begin].second, 4);
-@@ -909,6 +917,7 @@ void patch_tsd_branches(TSDSites& patches, vm::Range mapping) {
+@@ -919,6 +927,7 @@ void patch_tsd_branches(TSDSites& patches, vm::Range mapping) {
        for (size_t k = i; k < j; ++k) patches[pending++] = patches[k];
      }
      i = j;
@@ -2899,7 +2917,7 @@ index 57b0731f5..5da2c372a 100644
    }
    patches.resize(pending);
    patch_pages_words(patches);
-@@ -938,6 +947,7 @@ void patch_tsd_reads(int dir, const std::vector<vm::Range>& legacy) {
+@@ -948,6 +957,7 @@ void patch_tsd_reads(int dir, const std::vector<vm::Range>& legacy) {
      for (auto text : legacy) {
        if (text.lo < r.lo || text.hi > r.hi) continue;
        sites.clear();
@@ -2907,7 +2925,7 @@ index 57b0731f5..5da2c372a 100644
        for (uint64_t pc = text.lo; pc + 4 <= text.hi; pc += 4) {
          const uint32_t insn = *reinterpret_cast<const uint32_t*>(pc);
          if (is_tsd_read(insn)) sites.emplace_back(pc, insn & 31);
-@@ -975,9 +985,13 @@ void patch_shared_cache_fast_svc(std::vector<vm::Range>& tsd_text, std::vector<T
+@@ -985,9 +995,13 @@ void patch_shared_cache_fast_svc(std::vector<vm::Range>& tsd_text, std::vector<T
                      strcmp(name, "/usr/lib/system/libdispatch.dylib") == 0;
      if (!do_tpidr && !do_tsd) continue;
  
@@ -2921,7 +2939,7 @@ index 57b0731f5..5da2c372a 100644
      const uint8_t* cmds = reinterpret_cast<const uint8_t*>(info.address + 32);
  
      std::vector<uint64_t> svc_sites;
-@@ -1010,6 +1024,7 @@ void patch_shared_cache_fast_svc(std::vector<vm::Range>& tsd_text, std::vector<T
+@@ -1020,6 +1034,7 @@ void patch_shared_cache_fast_svc(std::vector<vm::Range>& tsd_text, std::vector<T
                  tsd_text.push_back({saddr, saddr + ssize});
              }
              if (!do_tpidr) continue;
@@ -2929,7 +2947,7 @@ index 57b0731f5..5da2c372a 100644
              const auto* w = reinterpret_cast<const uint32_t*>(saddr);
              uint64_t nw = ssize / 4;
              for (uint64_t i = 0; i < nw; ++i) {
-@@ -1088,9 +1103,11 @@ vm::Range image_text(const char* name) {
+@@ -1098,9 +1113,11 @@ vm::Range image_text(const char* name) {
      struct { uint64_t address, mod_time, inode; uint32_t path_offset, pad; } info;
      memcpy(&info, reinterpret_cast<const void*>(base + images[0] + idx * sizeof info), sizeof info);
      if (strcmp(reinterpret_cast<const char*>(base + info.path_offset), name) != 0) continue;
@@ -2941,7 +2959,7 @@ index 57b0731f5..5da2c372a 100644
      const uint8_t* cmds = reinterpret_cast<const uint8_t*>(info.address + 32);
      for (uint32_t at = 0, k = 0; k < mh[4] && at + 8 <= mh[5]; ++k) {
        uint32_t cmd = rd<uint32_t>(cmds + at), len = rd<uint32_t>(cmds + at + 4);
-@@ -1145,6 +1162,7 @@ void reserve_pacga_regions() {
+@@ -1155,6 +1172,7 @@ void reserve_pacga_regions() {
  
  }  // namespace
  
@@ -2949,7 +2967,7 @@ index 57b0731f5..5da2c372a 100644
  namespace {
  struct KnownFile { uint64_t dev, ino; char path[path::kMax]; };
  
-@@ -1225,6 +1243,8 @@ void map_shared_cache(const char* guest_dir) {
+@@ -1235,6 +1253,8 @@ void map_shared_cache(const char* guest_dir) {
    g_cache_index.clear();
    g_nexec_maps = 0;
    snprintf(g_cache_dir, sizeof g_cache_dir, "%s", guest_dir);
@@ -2958,23 +2976,37 @@ index 57b0731f5..5da2c372a 100644
    char host[path::kMax];
    // Every process has the guest's cache mapped, whatever root chroot(2) gave it.
    if (path::resolve_real(guest_dir, true, host) != 0) fatal("cache dir %s", guest_dir);
-@@ -1462,6 +1482,7 @@ void reset_and_map_shared_cache(const char* guest_dir) {
-   if (g_cache_ready && g_cache_metal == needs_metal() && g_cache_cpu_apps == needs_cpu_apps() &&
-       !vm::ro_cache_dirty() && strcmp(guest_dir, g_cache_dir) == 0) {
-     vm::reset_keeping(g_ro_ranges, g_nro_ranges);
+@@ -1480,13 +1500,14 @@ void reset_and_map_shared_cache(const char* guest_dir) {
+     for (int i = 0; i < g_nro_ranges; ++i) kept[nkept++] = g_ro_ranges[i];
+     for (int m = 0; m < g_nwr_maps; ++m) {
+       const WrMap& wm = g_wr_maps[m];
+-      data_kept[m] = vm::cache_data_plain(m) &&
++      data_kept[m] = !lazy::enabled() && vm::cache_data_plain(m) &&
+                      mprotect(reinterpret_cast<void*>(wm.addr), wm.size, PROT_READ | PROT_WRITE) == 0 &&
+                      madvise(reinterpret_cast<void*>(wm.addr), wm.size, MADV_DONTNEED) == 0;
+       if (data_kept[m]) kept[nkept++] = {wm.addr, wm.addr + wm.size};
+     }
+     std::sort(kept, kept + nkept, [](const vm::Range& a, const vm::Range& b) { return a.lo < b.lo; });
+     vm::reset_keeping(kept, nkept);
 +    lazy::drop_files();
      g_nknown = 0;
      register_file(g_cache.dev, g_cache.ino, cache_guest_path());
-     for (int f = 0; f < g_nwr_files; ++f) {
-@@ -1474,6 +1495,7 @@ void reset_and_map_shared_cache(const char* guest_dir) {
+     int remapped = 0;
+@@ -1498,10 +1519,12 @@ void reset_and_map_shared_cache(const char* guest_dir) {
+         if (fd < 0) fatal("open %s: %s", g_wr_files[f], strerror(errno));
+         ++remapped;
+         const WrMap& wm = g_wr_maps[m];
+-        void* r = mmap(reinterpret_cast<void*>(wm.addr), wm.size, to_host_prot(wm.init_prot | 2),
++        const int mapped_prot = to_host_prot(wm.init_prot | 2);
++        void* r = mmap(reinterpret_cast<void*>(wm.addr), wm.size, mapped_prot,
                         MAP_PRIVATE | MAP_FIXED, fd, static_cast<off_t>(wm.file_off));
          if (r == MAP_FAILED)
            fatal("remap %s @%#llx: %s", g_wr_files[f], (unsigned long long)wm.addr, strerror(errno));
-+        lazy::remap(wm.addr, wm.size, wm.file_off, to_host_prot(wm.init_prot), fd);
++        lazy::remap(wm.addr, wm.size, wm.file_off, mapped_prot, fd);
          vm::mark(wm.addr, wm.size, true);
        }
-       close(fd);
-@@ -1721,6 +1743,11 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
+       if (fd >= 0) close(fd);
+@@ -1750,6 +1773,11 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
    constexpr uint32_t kDylinker = 7;
    if (int e = filetype == kDylinker ? path::resolve(guest_path, true, host, canonical)
                                      : path::resolve_real(guest_path, true, host, canonical)) return e;
@@ -2986,7 +3018,7 @@ index 57b0731f5..5da2c372a 100644
    trap::VolumeAccess opening(host);
    if (!opening) return darwin::EBUSY_;
    int fd = open(host, O_RDONLY | O_CLOEXEC);
-@@ -1733,6 +1760,11 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
+@@ -1762,6 +1790,11 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
      close(fd);
      return 8;  // ENOEXEC
    }
@@ -2998,7 +3030,7 @@ index 57b0731f5..5da2c372a 100644
    const macho::Header header = macho::parse_header(hdr);
    if (header.magic != macho::kMagic64 || header.cputype != macho::kCpuTypeArm64 ||
        header.filetype != filetype) {
-@@ -1746,6 +1778,7 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
+@@ -1775,6 +1808,7 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
      close(fd);
      return 8;  // ENOEXEC
    }
@@ -3006,7 +3038,7 @@ index 57b0731f5..5da2c372a 100644
    std::vector<uint8_t> command_bytes(sizeofcmds);
    uint8_t* cmds = command_bytes.data();
    if (!pread_all(fd, cmds, sizeofcmds, base + macho::kHeaderSize)) { close(fd); return 8; }
-@@ -1828,7 +1861,7 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
+@@ -1857,7 +1891,7 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
    constexpr uint64_t kMaxPrefetchRo = readahead::kMaxExePrefetch;
    if (filetype == 2) {
      g_prefetch.count = 0;
@@ -3015,7 +3047,7 @@ index 57b0731f5..5da2c372a 100644
        readahead::parse_macho_dylib_loads(cmds, ncmds, sizeofcmds, true, [&](std::string_view dep) {
          const uint64_t dep_mh =
              readahead::find_cache_image(g_cache_index.data(), g_cache_index.size(), g_cache.base, dep);
-@@ -1889,6 +1922,12 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
+@@ -1919,6 +1953,12 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
                for (uint32_t i : *candidates) {
                  if (rewrite_thread_read(w[i])) flush_word(w + i);
                }
@@ -3028,7 +3060,7 @@ index 57b0731f5..5da2c372a 100644
              } else {
                rewrite_tpidrro(vmaddr, filesize);
              }
-@@ -1939,7 +1978,8 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
+@@ -1969,7 +2009,8 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
            }
            if (!kept) mprotect(r, mapped, prot);
            if (seq_scan) (void)madvise(r, mapped, MADV_NORMAL);
@@ -3038,7 +3070,7 @@ index 57b0731f5..5da2c372a 100644
                prefetched_ro < kMaxPrefetchRo) {
              const uint64_t take = readahead::advise_willneed_chunked(
                  reinterpret_cast<uint64_t>(r), mapped, kMaxPrefetchRo - prefetched_ro,
-@@ -1988,7 +2028,10 @@ int map_executable(const char* guest_path, Image* out) { return map_macho(guest_
+@@ -2019,7 +2060,10 @@ int map_executable(const char* guest_path, Image* out) { return map_macho(guest_
  int map_dylinker(const char* guest_path, Image* out) { return map_macho(guest_path, 7, out); }
  
  void start_cache_prefetch() {
@@ -3107,10 +3139,10 @@ index 4cc0f19da..7752889fa 100644
  
  void logf(const char* fmt, ...) {
 diff --git a/kernel/main.cpp b/kernel/main.cpp
-index 39899817f..9d88ab95e 100644
+index b8d069e0e..92606221b 100644
 --- a/kernel/main.cpp
 +++ b/kernel/main.cpp
-@@ -298,7 +298,10 @@ int main(int argc, char** argv) {
+@@ -319,7 +319,10 @@ int main(int argc, char** argv) {
                  !strcmp(program, "/sbin/launchd");
      if (g_carplay) bluetooth::wireless_iap = true;
    }
@@ -3122,16 +3154,16 @@ index 39899817f..9d88ab95e 100644
    if (display) {
      if (!identity::configure_display(display)) usage();
      // 和 --panel 共用显示时序更新，避免缩放后仍上报固件的原始尺寸。
-@@ -369,6 +372,7 @@ int main(int argc, char** argv) {
+@@ -393,6 +396,7 @@ int main(int argc, char** argv) {
    if (bluetooth::socket_path) bluetooth::audio::init();
    trap::init_status_lock();  // serialize file status flag updates across guest processes
    hostlink::init_brightness();  // before fork: guest backlight publishes into shm for the panel
 +  hostlink::init_panel_visibility();  // before fork: panel client attachment state for guests
    hostlink::init();
+   trap::init_locked_files();
    trap::init_ino_cache();  // before the first fork: shared fsgetpath/openbyid inode cache
-   // The disk images' volumes an earlier boot left: gone. Only by the macOS system's own boot
 diff --git a/kernel/memobj.cpp b/kernel/memobj.cpp
-index 478cb1be6..c38070316 100644
+index fc74e8a8d..26f202557 100644
 --- a/kernel/memobj.cpp
 +++ b/kernel/memobj.cpp
 @@ -29,6 +29,7 @@
@@ -3172,7 +3204,7 @@ index 478cb1be6..c38070316 100644
      if (int kr = fault(src + off, got < 0 ? errno : EFAULT); kr) return kr;
      const uint64_t skip = std::min(len - off, kHostPage - ((src + off) & (kHostPage - 1)));
      memset(static_cast<uint8_t*>(dst) + off, 0, skip);
-@@ -1971,8 +1975,10 @@ bool handle_write_fault(int sig, int si_code, uint64_t pc, uint64_t addr) {
+@@ -1973,10 +1977,12 @@ bool handle_write_fault(int sig, int si_code, uint64_t pc, uint64_t addr) {
  
  bool prepare_write(uint64_t addr, uint64_t len) {
    if (!len) return false;
@@ -3182,18 +3214,21 @@ index 478cb1be6..c38070316 100644
 -  if (g_cow_count.load(std::memory_order_relaxed) == 0) return changed;
 +  if (g_cow_count.load(std::memory_order_relaxed) == 0) return changed || fetched;
    uint64_t hi = addr + len;
-   if (hi < addr) return changed;
+-  if (hi < addr) return changed;
++  if (hi < addr) return changed || fetched;
+   bool unguarded = false;
    LocalGuard lg;
-@@ -1988,7 +1994,7 @@ bool prepare_write(uint64_t addr, uint64_t len) {
-     }
+   for (int i = g_local_used - 1; i >= 0; --i) {
+@@ -1992,7 +1998,7 @@ bool prepare_write(uint64_t addr, uint64_t len) {
    }
-   if (changed) bump_maps_gen();
--  return changed;
-+  return changed || fetched;
+   // The pool's own watch never advances it, and its pages can be writable already.
+   if (unguarded) bump_maps_gen();
+-  return changed || unguarded;
++  return changed || unguarded || fetched;
  }
  
  void note_region(uint64_t addr, uint64_t len) { g_regions.add(addr, addr + vm::round_up(len)); }
-@@ -2417,7 +2423,7 @@ int make_entry(uint64_t* size, uint64_t offset, uint32_t permission, uint32_t pa
+@@ -2422,7 +2428,7 @@ int make_entry(uint64_t* size, uint64_t offset, uint32_t permission, uint32_t pa
      bool fresh = false;
      if (!want_copy) {
        uint64_t flo = 0, fhi = 0;
@@ -3202,7 +3237,7 @@ index 478cb1be6..c38070316 100644
          fresh = true;
          if (g_local_count.load(std::memory_order_relaxed)) {
            LocalGuard lg;
-@@ -3002,8 +3008,10 @@ int remap(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t flags, uint6
+@@ -3008,8 +3014,10 @@ int remap(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t flags, uint6
        return 2;  // KERN_PROTECTION_FAILURE
      }
    }
@@ -3424,10 +3459,10 @@ index 000000000..9995e306f
 +
 +}  // namespace idroid::names
 diff --git a/kernel/path.cpp b/kernel/path.cpp
-index 59a623cc6..f3993229b 100644
+index 855076366..246b7312d 100644
 --- a/kernel/path.cpp
 +++ b/kernel/path.cpp
-@@ -281,6 +281,19 @@ void fork_child() {
+@@ -318,6 +318,19 @@ void fork_child() {
    t_cwd.clear();
  }
  
@@ -3447,7 +3482,7 @@ index 59a623cc6..f3993229b 100644
  // Use only on hosts known to allow openat2 (some Android syscall filters
  // predate it). Check the entire spelling on every lookup. In particular, no
  // cached assumption about a writable directory survives a rename or symlink
-@@ -288,7 +301,7 @@ void fork_child() {
+@@ -325,7 +338,7 @@ void fork_child() {
  static bool direct_lookup(const char* path, size_t n, bool follow_last, char* host,
                            struct stat* st_out, bool* have_st) {
  #if defined(SYS_openat2) && defined(RESOLVE_NO_SYMLINKS)
@@ -3456,7 +3491,7 @@ index 59a623cc6..f3993229b 100644
    if (strncmp(path, "/Users/", 7) && strncmp(path, "/Applications/", 14) &&
        strncmp(path, "/Library/", 9) && strncmp(path, "/private/var/", 13)) return false;
    for (size_t i = 0; i < n; ++i) {
-@@ -395,6 +408,7 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
+@@ -485,6 +498,7 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
    }
    int links = 0;
    size_t pos = 0;
@@ -3464,8 +3499,8 @@ index 59a623cc6..f3993229b 100644
    while (true) {
      while (pending[pos] == '/') ++pos;
      if (!pending[pos]) break;
-@@ -420,7 +434,10 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
-     if (!append(out, &olen, pending + pos, n)) return darwin::ENAMETOOLONG_;
+@@ -511,7 +525,10 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
+     find_name_variant(out, &olen, olen - n);
      pos = end;
      const bool firmlink = is_data_firmlink(out);
 -    if (last && !follow_last && !firmlink) break;
@@ -3476,7 +3511,7 @@ index 59a623cc6..f3993229b 100644
      // A lookup that may pass through no link is left to the walk below, which answers it.
      const bool cacheable = !prefixed && !no_link_anywhere && is_cacheable_system_path(out, olen);
      uint64_t ch = 0;
-@@ -446,12 +463,15 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
+@@ -537,12 +554,15 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
      }
      if (!to_host(out, tmp)) return darwin::ENAMETOOLONG_;
      struct stat st;
@@ -3494,11 +3529,26 @@ index 59a623cc6..f3993229b 100644
        }
        if (last && missing) *missing = gone;
        // Once an intermediate component does not exist (ENOENT), none of its
+@@ -621,6 +641,14 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
+   if (strncmp(out, "/dev/", 5) == 0 && olen < kMax) {
+     if (have_st) *have_st = false;
+     if (missing) *missing = false;
++    // Android's /dev/console is crw------- root:root (EACCES for untrusted_app).
++    // launchd opens /dev/console in posix_spawn file actions for early boot tasks (e.g. /sbin/fsck);
++    // since #5845 fails posix_spawn on OPEN action errors, map /dev/console to /dev/null on the host
++    // while keeping guest_out as "/dev/console".
++    if (strcmp(out, "/dev/console") == 0) {
++      memcpy(host_out, "/dev/null", 10);
++      return 0;
++    }
+     // Darwin names a PTY slave /dev/ttysNNN; the host's is /dev/pts/N.
+     // (The master, /dev/ptmx, and a slave named /dev/pts/N already pass
+     // through unchanged.) The guest name stays /dev/ttysNNN.
 diff --git a/kernel/path.h b/kernel/path.h
-index 0dde29539..e59d194fc 100644
+index 2cdcbe8fe..4871257aa 100644
 --- a/kernel/path.h
 +++ b/kernel/path.h
-@@ -207,6 +207,11 @@ int resolve_stat(const char* guest, bool follow_last, char* host_out, struct sta
+@@ -215,6 +215,11 @@ int resolve_stat(const char* guest, bool follow_last, char* host_out, struct sta
  // the sealed macOS system volume. Zero for a miss, a link or a mutable path.
  uint64_t cached_sealed_directory_inode(const char* guest);
  
@@ -3710,10 +3760,10 @@ index 000000000..dd1c0847f
 +
 +}  // namespace idroid::prealloc
 diff --git a/kernel/proc.cpp b/kernel/proc.cpp
-index d73461f4f..d1e238c5d 100644
+index 1be431c11..55655fdcc 100644
 --- a/kernel/proc.cpp
 +++ b/kernel/proc.cpp
-@@ -47,6 +47,9 @@
+@@ -48,6 +48,9 @@
  #include <vector>
  
  #include "commpage.h"
@@ -3723,7 +3773,7 @@ index d73461f4f..d1e238c5d 100644
  #include "diskimage.h"
  #include "cred.h"
  #include "cpu_topo.h"
-@@ -640,6 +643,43 @@ void exec_affinity(const char* path) {
+@@ -773,6 +776,43 @@ void exec_affinity(const char* path) {
  // The strings added to a program's environment, into `out` (room for 20): the --system-env
  // ones, the --guest-env ones unless --only names other programs (some daemons do not survive
  // a changed environment), and the panel's, which every program gets. Returns how many.
@@ -3767,7 +3817,7 @@ index d73461f4f..d1e238c5d 100644
  int guest_env(const char* gpath, const char** out) {
    int n = 0;
    const bool traced = only_matches(gpath);
-@@ -724,6 +764,41 @@ int guest_env(const char* gpath, const char** out) {
+@@ -860,6 +900,41 @@ int guest_env(const char* gpath, const char** out) {
      if (path::resolve("/usr/libexec/idroid-sensors.dylib", true, host) == 0 && access(host, R_OK) == 0)
        out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-sensors.dylib";
    }
@@ -3809,7 +3859,7 @@ index d73461f4f..d1e238c5d 100644
    return n;
  }
  
-@@ -901,6 +976,39 @@ uint32_t pty_owner(unsigned n) {
+@@ -1037,6 +1112,39 @@ uint32_t pty_owner(unsigned n) {
    return v ? v - 1 : cred().ruid;
  }
  
@@ -3849,7 +3899,7 @@ index d73461f4f..d1e238c5d 100644
  // The daemons tweaks are loaded into, besides SpringBoard and the apps: those a tweak's
  // filter names by executable. fwprep lists them before the boot (tools/fwprep/pkgjobs.go),
  // one name a line; a tweak installed later reaches a daemon at the next boot.
-@@ -918,9 +1026,9 @@ void load_tweak_daemons() {
+@@ -1054,9 +1162,9 @@ void load_tweak_daemons() {
    for (char* line = buf; line && *line && g->tweak_daemon_count < kMaxTweakDaemons;) {
      char* nl = strchr(line, '\n');
      if (nl) *nl = 0;
@@ -3861,7 +3911,7 @@ index d73461f4f..d1e238c5d 100644
        snprintf(g->tweak_daemons[g->tweak_daemon_count++].name, sizeof g->tweak_daemons[0].name, "%s", line);
        logf("ikernel: tweaks may be loaded into %s", line);
      }
-@@ -939,6 +1047,19 @@ uint8_t tweak_daemon(const char* gpath) {
+@@ -1075,6 +1183,19 @@ uint8_t tweak_daemon(const char* gpath) {
    return 0;
  }
  
@@ -3881,7 +3931,7 @@ index d73461f4f..d1e238c5d 100644
  void init_first(int32_t pid) {
    // Keep orphaned host children in this guest system, so its first process can reap
    // them and release their tasks even when their original parent has already exited.
-@@ -1580,16 +1701,7 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
+@@ -1719,16 +1840,7 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
        }
      }
  
@@ -3899,7 +3949,7 @@ index d73461f4f..d1e238c5d 100644
      auto host_exists = [](const char* gpath) -> bool {
        char hp[path::kMax];
        return path::resolve(gpath, true, hp) == 0 && access(hp, R_OK) == 0;
-@@ -1597,6 +1709,7 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
+@@ -1736,6 +1848,7 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
      auto dir_has_dylib = [](const char* gdir) -> bool {
        char hp[path::kMax];
        if (path::resolve(gdir, true, hp) != 0) return false;
@@ -3907,7 +3957,7 @@ index d73461f4f..d1e238c5d 100644
        DIR* dir = opendir(hp);
        if (!dir) return false;
        bool found = false;
-@@ -1655,8 +1768,10 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
+@@ -1794,8 +1907,10 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
          }
        }
      }
@@ -3919,7 +3969,7 @@ index d73461f4f..d1e238c5d 100644
          !host_exists("/var/mobile/.eksafemode") &&
          !host_exists("/var/jb/var/mobile/.eksafemode") &&
          !host_exists("/var/jb/usr/lib/ellekit/.safemode")) {
-@@ -1675,10 +1790,13 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
+@@ -1814,10 +1929,13 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
          }
          return false;
        };
@@ -3935,7 +3985,7 @@ index d73461f4f..d1e238c5d 100644
          !host_exists("/var/mobile/.eksafemode") &&
          !host_exists("/var/jb/var/mobile/.eksafemode") &&
          !host_exists("/var/jb/usr/lib/ellekit/.safemode")) {
-@@ -1752,6 +1870,7 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
+@@ -1891,6 +2009,7 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
    trap::end_open_exec();
    trap::reset_darwin_proc_prio();
    ILOG(kLoad, "exec %s: fd0 %s", resolved, fcntl(0, F_GETFD) >= 0 ? "open" : "closed");
@@ -3943,7 +3993,7 @@ index d73461f4f..d1e238c5d 100644
    bsd_aio::reset();
    gpu::reset();
    loader::stop_cache_prefetch();
-@@ -1760,6 +1879,7 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
+@@ -1899,6 +2018,7 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
    sysv_shm::release(self_pid());
    iosurface::reset();
    commpage::install();
@@ -3951,7 +4001,7 @@ index d73461f4f..d1e238c5d 100644
    loader::Image exe;
    if (int e = loader::map_executable(resolved, &exe)) {
      logf("ikernel: cannot load %s: errno %d", resolved, e);
-@@ -1915,11 +2035,12 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
+@@ -2056,11 +2176,12 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
  
    ILOG(kLoad, "exec %s: dyld %#llx sp %#llx", resolved, (unsigned long long)dyld.entry,
         (unsigned long long)sp);
@@ -3965,7 +4015,7 @@ index d73461f4f..d1e238c5d 100644
      readahead::begin_launch_window();
      loader::start_cache_prefetch();
    }
-@@ -1990,6 +2111,7 @@ void on_exit(int status) {
+@@ -2131,6 +2252,7 @@ void on_exit(int status) {
    if (g) {
      if (self().pid == 1 || log_on(Log::kLoad))
        logf("ikernel: pid %d (%s) exits, status %#x", self().pid, self().path, status);
@@ -3974,10 +4024,10 @@ index d73461f4f..d1e238c5d 100644
              self().tweak_injected && self().tweak_daemon ? &g->tweak_daemons[self().tweak_daemon - 1] : nullptr) {
        // launchd starts a crashed daemon again; one that crashes with tweaks every time
 diff --git a/kernel/proc.h b/kernel/proc.h
-index ac883b634..63d474e75 100644
+index 659e5c531..e9308fdb9 100644
 --- a/kernel/proc.h
 +++ b/kernel/proc.h
-@@ -669,6 +669,7 @@ extern const char* g_e_core_programs;
+@@ -688,6 +688,7 @@ extern const char* g_e_core_programs;
  extern bool g_packages_enabled;  // read-only boot decision for the installer
  extern bool g_tweaks_enabled;
  bool safe_mode_active();         // true after SpringBoard crashes twice with tweaks
@@ -3986,10 +4036,10 @@ index ac883b634..63d474e75 100644
  // safe mode: how many times it crashed with tweaks, whether the culprit is exact, and the
  // culprit's path. A later boot clears any marker left over before it starts a fresh system, so
 diff --git a/kernel/signals.cpp b/kernel/signals.cpp
-index 73534982a..2fcb58884 100644
+index 0f52c044b..44a8effc1 100644
 --- a/kernel/signals.cpp
 +++ b/kernel/signals.cpp
-@@ -45,6 +45,7 @@
+@@ -46,6 +46,7 @@
  #include "loader.h"
  #include "lock.h"
  #include "log.h"
@@ -3997,7 +4047,7 @@ index 73534982a..2fcb58884 100644
  #include "memobj.h"
  #include "proc.h"
  #include "pthread_cancel.h"
-@@ -796,6 +797,11 @@ inline void call_stop(ThreadHost* th, ucontext_t* uc) {
+@@ -798,6 +799,11 @@ inline void call_stop(ThreadHost* th, ucontext_t* uc) {
  
  inline void call_leave(ThreadHost* th, ucontext_t* uc) {
    call_stop(th, uc);
@@ -4009,7 +4059,7 @@ index 73534982a..2fcb58884 100644
    // Fast path after the SEQ_CST exchange above: skip atomic RMWs and signal delivery when
    // no pending signal, autoreap state, or syscall restart/sigsuspend restore is active.
    const uint32_t work =
-@@ -807,6 +813,19 @@ inline void call_leave(ThreadHost* th, ucontext_t* uc) {
+@@ -809,6 +815,19 @@ inline void call_leave(ThreadHost* th, ucontext_t* uc) {
    if (__builtin_expect(work != 0, 0)) deliver_pending_guest_signal(th, uc);
  }
  
@@ -4029,7 +4079,7 @@ index 73534982a..2fcb58884 100644
  }  // namespace
  
  void stop_if_suspended(ThreadHost* th, ucontext_t* uc) {
-@@ -1641,6 +1660,33 @@ void log_guest_frames(uint64_t fp) {
+@@ -1649,6 +1668,33 @@ void log_guest_frames(uint64_t fp) {
  
  namespace {
  
@@ -4063,7 +4113,7 @@ index 73534982a..2fcb58884 100644
  // A C string of the guest's, for the log: up to cap - 1 bytes, as far as it can be read.
  void read_guest_string(uint64_t addr, char* out, size_t cap) {
    size_t n = 0;
-@@ -2054,6 +2100,10 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
+@@ -2062,6 +2108,10 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
    int saved = errno;
    int self = static_cast<int>(gettid());
    if (si->si_code == SI_USER) {
@@ -4074,7 +4124,7 @@ index 73534982a..2fcb58884 100644
      int fd = open("/proc/self/task", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
      char buf[4096];
      for (long n; fd >= 0 && (n = syscall(SYS_getdents64, fd, buf, sizeof buf)) > 0;) {
-@@ -2079,6 +2129,7 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
+@@ -2087,6 +2137,7 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
    ucontext_t* g = vm::in_guest(uc->uc_mcontext.pc) ? uc : th ? th->in_call : nullptr;
    if (!g) {
      logf("ikernel: thread %d (%s pid %d): not in guest code", self, g_exe_path, proc::self_pid());
@@ -4082,7 +4132,7 @@ index 73534982a..2fcb58884 100644
    } else {
      auto& m = g->uc_mcontext;
      logf("ikernel: thread %d (%s pid %d): %s pc %#llx lr %#llx x16 %lld x0 %#llx x1 %#llx x2 %#llx", self,
-@@ -2086,6 +2137,7 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
+@@ -2094,6 +2145,7 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
           (unsigned long long)m.regs[30], (long long)m.regs[16], (unsigned long long)m.regs[0],
           (unsigned long long)m.regs[1], (unsigned long long)m.regs[2]);
      log_guest_frames(m.regs[29]);
@@ -4090,7 +4140,7 @@ index 73534982a..2fcb58884 100644
    }
    errno = saved;
  }
-@@ -2106,7 +2158,10 @@ extern "C" void idroid_fast_svc_dispatch(ThreadHost* th, ucontext_t* uc) {
+@@ -2114,7 +2166,10 @@ extern "C" void idroid_fast_svc_dispatch(ThreadHost* th, ucontext_t* uc) {
  }
  
  bool try_heal_zero_x18_tsd_fault(ucontext_t* uc, uint64_t faddr, uint64_t tsd) {
@@ -4102,7 +4152,7 @@ index 73534982a..2fcb58884 100644
    const uint64_t pc = uc->uc_mcontext.pc;
    if ((pc & 3) || !vm::range_in_guest(pc, 4)) return false;
    uint32_t insn = 0;
-@@ -2118,29 +2173,45 @@ bool try_heal_zero_x18_tsd_fault(ucontext_t* uc, uint64_t faddr, uint64_t tsd) {
+@@ -2126,29 +2181,45 @@ bool try_heal_zero_x18_tsd_fault(ucontext_t* uc, uint64_t faddr, uint64_t tsd) {
    const uint32_t rn = (insn >> 5) & 31;
    if (rn >= 31) return false;
    if (rn == 18) {
@@ -4156,7 +4206,7 @@ index 73534982a..2fcb58884 100644
        masked_low3 = true;
        cur_reg = (prev >> 5) & 31;
        if (cur_reg >= 31) break;
-@@ -2148,13 +2219,33 @@ bool try_heal_zero_x18_tsd_fault(ucontext_t* uc, uint64_t faddr, uint64_t tsd) {
+@@ -2156,13 +2227,33 @@ bool try_heal_zero_x18_tsd_fault(ucontext_t* uc, uint64_t faddr, uint64_t tsd) {
      }
      if ((prev & 0xFF800000u) == 0x91000000u && (prev & 31) == cur_reg) {  // add xD, xS, #imm12
        uint32_t sh = ((prev >> 22) & 1) ? 12u : 0u;
@@ -4191,7 +4241,7 @@ index 73534982a..2fcb58884 100644
    return false;
  }
  
-@@ -2269,6 +2360,13 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx, int fr
+@@ -2277,6 +2368,13 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx, int fr
      }
      return;
    }
@@ -4206,7 +4256,7 @@ index 73534982a..2fcb58884 100644
      // Preserve host errno if a synchronous fault happens inside a kernel syscall helper.
      const int saved_errno = errno;
 diff --git a/kernel/trap.cpp b/kernel/trap.cpp
-index 41955c7c6..63e09b414 100644
+index d980bc64c..b73f5b078 100644
 --- a/kernel/trap.cpp
 +++ b/kernel/trap.cpp
 @@ -13,6 +13,7 @@
@@ -4214,10 +4264,10 @@ index 41955c7c6..63e09b414 100644
  #include "gen/trap_names.inc"
  #include "launch_boost.h"
 +#include "lazy.h"
+ #include "start_boost.h"
  #include "log.h"
  #include "pthread_cancel.h"
- #include "signals.h"
-@@ -178,14 +179,21 @@ static void call(ucontext_t* uc) {
+@@ -182,14 +183,21 @@ static void call(ucontext_t* uc) {
    }
    const bool cancelable = c.th != nullptr && is_cancelable_bsd(n, a[0]);
    Sys r;
@@ -4242,7 +4292,7 @@ index 41955c7c6..63e09b414 100644
    ILOG(kTrap, "[%d] %s(%#llx, %#llx, %#llx, %#llx) = %s%#llx", c.th ? c.th->host_tid : 0,
         bsd_name(n), (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2],
 diff --git a/kernel/vm.cpp b/kernel/vm.cpp
-index b456d8e67..fc8b7ed08 100644
+index a03dc2f5a..5175af062 100644
 --- a/kernel/vm.cpp
 +++ b/kernel/vm.cpp
 @@ -19,10 +19,12 @@
@@ -4258,7 +4308,7 @@ index b456d8e67..fc8b7ed08 100644
  #include "shm.h"
  #include "signals.h"
  
-@@ -509,6 +511,7 @@ uint64_t allocate(uint64_t len, uint64_t hint, uint64_t align, bool heap) {
+@@ -550,6 +552,7 @@ uint64_t allocate(uint64_t len, uint64_t hint, uint64_t align, bool heap) {
  void release(uint64_t addr, uint64_t len) {
    len = round_up(len);
    memobj::on_unmap(addr, len);
@@ -4266,7 +4316,7 @@ index b456d8e67..fc8b7ed08 100644
    note_ro_cache_write(addr, len);
    ILOG(kVm, "release %#llx+%#llx", (unsigned long long)addr, (unsigned long long)len);
    mmap(reinterpret_cast<void*>(addr), len, PROT_NONE,
-@@ -748,6 +751,7 @@ static int map_region(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t
+@@ -789,6 +792,7 @@ static int map_region(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t
      return 3;
    }
    if (!claimed) mark(addr, len, true);
@@ -4274,7 +4324,7 @@ index b456d8e67..fc8b7ed08 100644
    memobj::bump_maps_gen(addr, addr + len);
    *addr_io = addr;
    ILOG(kVm, "vm_map %s %#llx+%#llx flags %#x prot %d", staged ? "staged" : "anon", (unsigned long long)addr,
-@@ -806,14 +810,22 @@ int protect(uint64_t a, uint64_t size, int prot) {
+@@ -848,14 +852,22 @@ int protect(uint64_t a, uint64_t size, int prot) {
                             addr + len <= cur_reg.hi && !cur_reg.shared && (cur_reg.prot & PROT_EXEC);
    memobj::on_protect(addr, len, prot);
    struct BumpOnExit {
@@ -4300,7 +4350,7 @@ index b456d8e67..fc8b7ed08 100644
    }
    if (mprotect(at, len, prot) == 0) return 0;
    // Recover from Android SELinux EACCES (FILE__EXECMOD) when restoring PROT_EXEC on a dirtied
-@@ -843,6 +855,7 @@ int deallocate(uint64_t a, uint64_t size) {
+@@ -885,6 +897,7 @@ int deallocate(uint64_t a, uint64_t size) {
  bool write_code(uint64_t addr, const void* bytes, size_t n, bool cache_kept) {
    uint64_t page = round_down(addr), len = round_up(addr + n) - page;
    memobj::prepare_write(page, len);
@@ -4381,10 +4431,10 @@ index b81611306..9b81d010f 100644
    }
  
 diff --git a/tests/host/iokittest.cpp b/tests/host/iokittest.cpp
-index 5872531c9..6d1d371dc 100644
+index f7541a7c4..8d992839b 100644
 --- a/tests/host/iokittest.cpp
 +++ b/tests/host/iokittest.cpp
-@@ -5072,13 +5072,23 @@ int main() {
+@@ -5490,13 +5490,23 @@ int main() {
        g_test_mac = false;
        g_test_model_overridden = true;
        snprintf(g_test_identity.machine, sizeof g_test_identity.machine, "iPhone16,2");
@@ -4409,7 +4459,7 @@ index 5872531c9..6d1d371dc 100644
        auto check_b = [&](const char* label, uint32_t node, const char* key, const std::string& want) {
          if (propBytes(node, key) != want) {
            printf("FAIL device-model %s (%s)\n", label, key);
-@@ -5089,12 +5099,18 @@ int main() {
+@@ -5507,12 +5517,18 @@ int main() {
          printf("FAIL device-model find product\n");
          ++cfails;
        } else {

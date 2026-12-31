@@ -119,9 +119,8 @@ final class GuestFiles {
         }
         FastAppMode.syncBeforeFwprepJob(c, root, !allowCamera);
         // The HEVC (screen mirroring) and ftvc (mirroring, CarPlay) encoders in H264H7.videoencoder.
-        // The cache patch mirroring needs is the phone's (tools/fwprep/cache.go).
-        int videoEncoders = ContainerDevice.current(c).isPhone()
-                ? copy(c, "assets/airplay/", new File(root, "System/Library/VideoEncoders")) : 0;
+        // An iPad takes it for ftvc: ikernel keeps the HEVC encoder to an iPhone (#6138).
+        int videoEncoders = copy(c, "assets/airplay/", new File(root, "System/Library/VideoEncoders"));
         if (CarPlay.enabled(c) && videoEncoders == 0) {
             Log.w(TAG, "CarPlay disabled for this boot: the display encoder could not be installed");
             CarPlay.stop();

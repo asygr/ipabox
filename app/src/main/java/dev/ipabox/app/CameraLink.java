@@ -30,7 +30,6 @@ import java.io.File;
 import java.io.FileDescriptor;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.concurrent.CountDownLatch;
@@ -45,6 +44,7 @@ final class CameraLink implements Closeable {
     static final int CMD_STILL_FLASH_AUTO = 4;
     static final int CMD_ENABLE_SCENE_META = 5;
     static final int CMD_TARGET_FPS = 6;
+    static final int CMD_OPTICAL_ZOOM = 7;
     private static final int LIMIT = 5;
 
     static boolean isStillCommand(int cmd) {
@@ -317,6 +317,15 @@ final class CameraLink implements Closeable {
                     active.requestedMinFps = minFps;
                     active.requestedMaxFps = maxFps;
                     handler.post(() -> applyTargetFps(active, minFps, maxFps));
+                } else if (command == CMD_OPTICAL_ZOOM) {
+                    float zoom = Float.intBitsToFloat(Integer.reverseBytes(commands.readInt()));
+                    if (!active.front && Float.isFinite(zoom) && zoom >= 1f) {
+                        handler.post(() -> {
+                            if (current == active && activeClient == active && activeSource != null) {
+                                activeSource.setGuestZoom(zoom);
+                            }
+                        });
+                    }
                 } else if (command >= 128) {
                     int width = commands.readUnsignedShort(), height = commands.readUnsignedShort();
                     handler.post(() -> meter(active, command, width, height));
@@ -490,22 +499,25 @@ final class CameraLink implements Closeable {
                                     .putInt(wirePreviewH)
                                     .putInt(wireStillW)
                                     .putInt(wireStillH);
-                            try {
-                                OutputStream out = client.socket.getOutputStream();
-                                out.write(dimensions.array());
-                                client.sentWirePreview = new Size(wirePreviewW, wirePreviewH);
-                                client.sentWireStill = new Size(wireStillW, wireStillH);
-                                client.lockedSourcePreview = new Size(sourcePreviewW, sourcePreviewH);
-                                client.lockedSourceStill = new Size(sourceStillW, sourceStillH);
-                                activeMaxGuestZoom = client.front ? 1.0f : startedSource.maxGuestZoom();
-                                if (client.point.hasPoint() || client.bias != 0) {
-                                    startedSource.updateMetering(client.point, client.bias, client.point.hasPoint());
+                            final byte[] handshake = dimensions.array();
+                            sender.post(() -> {
+                                if (current != client || closed) return;
+                                try {
+                                    client.socket.getOutputStream().write(handshake);
+                                } catch (IOException e) {
+                                    disconnect(client.socket);
                                 }
-                                if (client.requestedMaxFps > 0 || client.requestedMinFps > 0) {
-                                    startedSource.setTargetFps(client.requestedMinFps, client.requestedMaxFps);
-                                }
-                            } catch (IOException e) {
-                                disconnect(client.socket);
+                            });
+                            client.sentWirePreview = new Size(wirePreviewW, wirePreviewH);
+                            client.sentWireStill = new Size(wireStillW, wireStillH);
+                            client.lockedSourcePreview = new Size(sourcePreviewW, sourcePreviewH);
+                            client.lockedSourceStill = new Size(sourceStillW, sourceStillH);
+                            activeMaxGuestZoom = client.front ? 1.0f : startedSource.maxGuestZoom();
+                            if (client.point.hasPoint() || client.bias != 0) {
+                                startedSource.updateMetering(client.point, client.bias, client.point.hasPoint());
+                            }
+                            if (client.requestedMaxFps > 0 || client.requestedMinFps > 0) {
+                                startedSource.setTargetFps(client.requestedMinFps, client.requestedMaxFps);
                             }
                         } else if (client.sentWirePreview.getWidth() != wirePreviewW
                                 || client.sentWirePreview.getHeight() != wirePreviewH

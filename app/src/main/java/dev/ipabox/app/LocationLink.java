@@ -53,6 +53,8 @@ final class LocationLink {
     private static PanelLink demandOwner;
     private static Handler mockHandler;
     private static Runnable mockTicker;
+    /** The latest window to want fixes (stopFor): one closing after it must not stop them. */
+    private static java.lang.ref.WeakReference<Context> owner;
 
     private LocationLink() {}
 
@@ -102,6 +104,7 @@ final class LocationLink {
     }
 
     static synchronized void start(Context c) {
+        owner = new java.lang.ref.WeakReference<>(c);
         foregroundActive = true;
         activeApp = c.getApplicationContext();
         reconcileLocked(true, null);
@@ -305,7 +308,14 @@ final class LocationLink {
         start(c);
     }
 
+    static synchronized void stopFor(Context c) {
+        Context o = owner == null ? null : owner.get();
+        if (o != null && o != c) return;
+        stop(c);
+    }
+
     static synchronized void stop(Context c) {
+        owner = null;
         foregroundActive = false;
         stopReal(c.getApplicationContext());
         stopMockTicker();

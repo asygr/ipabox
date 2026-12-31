@@ -124,7 +124,7 @@ final class HapticLink implements Closeable {
     /** One connection's haptics, until it ends. */
     private void play(FileDescriptor fd) throws ErrnoException {
         HapticDetector detector = null;
-        long deadline = System.currentTimeMillis() + 30_000;
+        long deadline = SystemClock.uptimeMillis() + 30_000;
         byte[] record = new byte[1 << 14];  // an IO cycle is 256 samples, 4096 at most
         StructPollfd poll = new StructPollfd();
         poll.fd = fd;
@@ -135,7 +135,7 @@ final class HapticLink implements Closeable {
                 if (detector == null) {
                     if (HomeReady.isSince(app, STARTED_MS)) {
                         detector = new HapticDetector(RATE, sink);
-                    } else if (System.currentTimeMillis() > deadline) {
+                    } else if (SystemClock.uptimeMillis() > deadline) {
                         Log.w(TAG, "haptic peer timed out waiting for HomeReady");
                         return;
                     }
