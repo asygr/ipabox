@@ -26,7 +26,23 @@ interface CameraFrameSource {
 
     void start(boolean front, Size lockedPreview, Size lockedStill, FrameSink sink);
 
+    default void start(boolean front, boolean wide, Size lockedPreview, Size lockedStill, FrameSink sink) {
+        start(front, lockedPreview, lockedStill, sink);
+    }
+
     void requestStill();
+
+    default void requestStill(int flashMode) {
+        requestStill();
+    }
+
+    default void setTargetFps(int minFps, int maxFps) {}
+
+    default float maxGuestZoom() {
+        return 1.0f;
+    }
+
+    default void setGuestZoom(float zoom) {}
 
     void updateTransform();
 

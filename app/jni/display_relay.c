@@ -78,10 +78,12 @@ int main(int argc, char** argv) {
     return 2;
   }
   int host = atoi(argv[1]);
+  char name[64];
+  const size_t n = ipabox_display_socket_name(name, sizeof name);
+  if (n == 0) return 1;
   struct sockaddr_un sa = {0};
   sa.sun_family = AF_UNIX;
-  const size_t n = strlen(IPABOX_DISPLAY_LINK_NAME);
-  memcpy(sa.sun_path + 1, IPABOX_DISPLAY_LINK_NAME, n);
+  memcpy(sa.sun_path + 1, name, n);
   const socklen_t length = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + n);
   for (;;) {
     int app = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);

@@ -535,9 +535,9 @@ final class AudioLink {
 
     private void run() {
         raiseAudioPriority();
-        long startedAt = android.os.SystemClock.uptimeMillis();
         byte[] header = new byte[16];
         AudioTimestamp ts = new AudioTimestamp();
+        AudioReconnectPolicy reconnect = new AudioReconnectPolicy();
         AudioAttributes attrs = new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build();
@@ -570,6 +570,7 @@ final class AudioLink {
                     active = track;
                 }
                 int bufFrames = applyProfileToTrack(track, rate, frame, minBytes, profile, true);
+                reconnect.onSessionReady();
                 int bufBytes = bufFrames * frame;
                 int target = Math.min(rate * profile.targetMs / 1000, Math.max(1, bufFrames / 2));
                 int holdChunkFrames = Math.min(target, Math.max(1, rate * AudioIdlePolicy.HOLD_CHUNK_MS / 1000));
@@ -956,7 +957,14 @@ final class AudioLink {
                     carry = rem;
                 }
             } catch (IOException | RuntimeException e) {
-                if (running) Log.d(TAG, "audio link reconnect", e);
+                if (running) {
+                    AudioReconnectPolicy.LogLevel level = reconnect.recordFailure();
+                    if (level == AudioReconnectPolicy.LogLevel.FULL) {
+                        Log.d(TAG, "audio link reconnect", e);
+                    } else if (level == AudioReconnectPolicy.LogLevel.SUMMARY) {
+                        Log.d(TAG, "audio link reconnect (" + reconnect.failureCount() + "): " + e.getMessage());
+                    }
+                }
             } finally {
                 latencyMs = 0;
                 synchronized (this) {
@@ -969,7 +977,7 @@ final class AudioLink {
                 abandonFocus();
             }
             try {
-                Thread.sleep(android.os.SystemClock.uptimeMillis() - startedAt < 10_000L ? 100L : 500L);
+                Thread.sleep(reconnect.nextDelayMs());
             } catch (InterruptedException e) {
                 return;
             }

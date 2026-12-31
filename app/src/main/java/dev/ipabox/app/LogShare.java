@@ -738,10 +738,58 @@ final class LogShare {
             text(out, "logcat.txt", "logcat did not start: " + e + "\n");
             return;
         }
+        collectLogcat(out, p, 2000L);
+    }
+
+    static void collectLogcat(ZipOutputStream out, Process p, long reapMs) throws IOException {
+        boolean completed = false;
         try {
+            closeQuietly(p.getOutputStream());
             writeLogcat(out, p.getInputStream(), (int) LOGCAT_TAIL);
+            completed = true;
         } finally {
-            p.destroy();
+            closeQuietly(p.getInputStream());
+            closeQuietly(p.getErrorStream());
+            closeQuietly(p.getOutputStream());
+            reapProcess(p, completed, reapMs);
+        }
+    }
+
+    private static void closeQuietly(java.io.Closeable c) {
+        if (c == null) return;
+        try { c.close(); } catch (IOException ignored) { }
+    }
+
+    private static void reapProcess(Process p, boolean completed, long reapMs) {
+        boolean[] interrupted = { Thread.interrupted() };
+        try {
+            if (!completed && p.isAlive()) {
+                p.destroy();
+            } else if (awaitExit(p, reapMs, interrupted)) {
+                return;
+            } else {
+                p.destroy();
+            }
+            if (!awaitExit(p, reapMs, interrupted)) {
+                p.destroyForcibly();
+                awaitExit(p, reapMs, interrupted);
+            }
+        } catch (RuntimeException ignored) {
+        } finally {
+            if (interrupted[0]) Thread.currentThread().interrupt();
+        }
+    }
+
+    private static boolean awaitExit(Process p, long timeoutMs, boolean[] interrupted) {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(Math.max(0L, timeoutMs));
+        while (true) {
+            long left = Math.max(0L, deadline - System.nanoTime());
+            try {
+                return p.waitFor(left, java.util.concurrent.TimeUnit.NANOSECONDS);
+            } catch (InterruptedException e) {
+                interrupted[0] = true;
+                if (deadline - System.nanoTime() <= 0) return !p.isAlive();
+            }
         }
     }
 

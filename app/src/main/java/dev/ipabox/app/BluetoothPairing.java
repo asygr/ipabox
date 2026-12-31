@@ -57,9 +57,14 @@ final class BluetoothPairing extends BroadcastReceiver {
     void startCarInquiry(LocalSocket controller) {
         if (Build.VERSION.SDK_INT < 36 || !focused || !activity.hasWindowFocus()
                 || !Kernel.carPlayBluetooth() || !BluetoothLink.permitted(activity)) {
+            android.util.Log.i("IpaBoxCarPlay", "CarPlay inquiry not started: sdk=" + Build.VERSION.SDK_INT
+                    + " focused=" + focused + " window=" + activity.hasWindowFocus()
+                    + " carPlay=" + Kernel.carPlayBluetooth()
+                    + " permitted=" + BluetoothLink.permitted(activity));
             close(controller);
             return;
         }
+        android.util.Log.i("IpaBoxCarPlay", "CarPlay inquiry started");
         stopCarInquiry();
         carInquiry = new BluetoothCarPlay(activity, controller, this::canAcceptCar);
         carInquiry.listen();

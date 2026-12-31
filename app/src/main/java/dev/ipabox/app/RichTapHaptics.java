@@ -152,26 +152,51 @@ final class RichTapHaptics extends Haptics {
 
     @Override
     public void tap(float strength, float hz) {
-        if (failed || guard.failed()) {
+        if (isUnavailable()) {
+            stopTap();
             super.tap(strength, hz);
             return;
         }
-        handler.removeCallbacks(tapEnd);
+        String event = String.format(Locale.ROOT, "{\"Type\":\"transient\",\"RelativeTime\":0,"
+                + "\"Parameters\":{\"Intensity\":%d,\"Frequency\":%d}}",
+                Math.max(1, Math.round(100 * (float) Math.sqrt(strength))), frequency(hz));
+        Object next;
         try {
-            tapPlayer = newPlayer(String.format(Locale.ROOT, "{\"Type\":\"transient\",\"RelativeTime\":0,"
-                    + "\"Parameters\":{\"Intensity\":%d,\"Frequency\":%d}}",
-                    Math.max(1, Math.round(100 * (float) Math.sqrt(strength))), frequency(hz)));
-            guard.arm();
-            start.invoke(tapPlayer, 1, 0, 255);
-            // Where HyperOS did start the stabilizer, it is not told when an effect of this
-            // player ends. Without a stop it stays on and buzzes until the next vibration.
-            handler.postDelayed(tapEnd, TAP_MS);
+            next = newPlayer(event);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             Log.w(TAG, "RichTap tap", e);
-            failed = true;
-            stopTap();
+            synchronized (this) {
+                failed = true;
+                stopTap();
+            }
             super.tap(strength, hz);
+            return;
         }
+        boolean started = false;
+        synchronized (this) {
+            // Stop any earlier tap and serialize assignment/start with stopTap() (#5510).
+            stopTap();
+            if (!failed && !guard.failed()) {
+                try {
+                    tapPlayer = next;
+                    guard.arm();
+                    start.invoke(next, 1, 0, 255);
+                    // Where HyperOS did start the stabilizer, it is not told when an effect of this
+                    // player ends. Without a stop it stays on and buzzes until the next vibration.
+                    handler.postDelayed(tapEnd, TAP_MS);
+                    started = true;
+                } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                    Log.w(TAG, "RichTap tap", e);
+                    failed = true;
+                    stopTap();
+                }
+            }
+        }
+        if (!started) super.tap(strength, hz);
+    }
+
+    private synchronized boolean isUnavailable() {
+        return failed || guard.failed();
     }
 
     @Override

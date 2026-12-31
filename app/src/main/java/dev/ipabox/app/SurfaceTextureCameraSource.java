@@ -41,6 +41,10 @@ final class SurfaceTextureCameraSource implements CameraFrameSource {
     private int generation;
     private boolean running;
     private boolean front;
+    private boolean wide;
+    private int targetMinFps;
+    private int targetMaxFps;
+    private float maxZoom = 1.0f;
     private Float zoomRatio;
     private FrameSink sink;
 
@@ -128,7 +132,7 @@ final class SurfaceTextureCameraSource implements CameraFrameSource {
     private CaptureRequest.Builder requestBuilder() throws CameraAccessException {
         CaptureRequest.Builder builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
         builder.addTarget(surface);
-        applyCaptureDefaults(builder, activeCharacteristics, zoomRatio);
+        applyCaptureDefaults(builder, activeCharacteristics, zoomRatio, targetMinFps, targetMaxFps);
         if (torchOn) builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH);
         applyMetering(builder);
         return builder;
@@ -190,19 +194,64 @@ final class SurfaceTextureCameraSource implements CameraFrameSource {
 
     @Override
     public void requestStill() {
+        requestStill(CameraLink.CMD_STILL_FLASH_OFF);
+    }
+
+    @Override
+    public void requestStill(int flashMode) {
         if (!running) return;
         pendingShots++;
     }
 
     @Override
-    @SuppressLint("MissingPermission")
+    public void setTargetFps(int minFps, int maxFps) {
+        targetMinFps = minFps;
+        targetMaxFps = maxFps;
+        if (session == null || camera == null || surface == null || activeCharacteristics == null) return;
+        try {
+            session.setRepeatingRequest(requestBuilder().build(), null, handler);
+        } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
+            Log.w(TAG, "Cannot update target FPS", e);
+        }
+    }
+
+    @Override
+    public float maxGuestZoom() {
+        return maxZoom;
+    }
+
+    @Override
+    public void setGuestZoom(float zoom) {
+        if (front || Build.VERSION.SDK_INT < Build.VERSION_CODES.R || activeCharacteristics == null) return;
+        Range<Float> range = activeCharacteristics.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+        if (range == null || range.getLower() == null || range.getUpper() == null) return;
+        float clamped = Math.max(range.getLower(), Math.min(range.getUpper(), zoom));
+        if (zoomRatio != null && Math.abs(zoomRatio - clamped) < 0.005f) return;
+        zoomRatio = clamped;
+        if (session == null || camera == null || surface == null) return;
+        try {
+            session.setRepeatingRequest(requestBuilder().build(), null, handler);
+        } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
+            Log.w(TAG, "Cannot update zoom ratio", e);
+        }
+    }
+
+    @Override
     public void start(boolean front, Size lockedPreview, Size lockedStill, FrameSink sink) {
+        start(front, false, lockedPreview, lockedStill, sink);
+    }
+
+    @Override
+    @SuppressLint("MissingPermission")
+    public void start(boolean front, boolean wide, Size lockedPreview, Size lockedStill, FrameSink sink) {
         stop();
         this.front = front;
+        this.wide = wide;
         this.sink = sink;
         this.running = true;
         this.pendingShots = 0;
         this.loggedFirstFrame = false;
+        this.maxZoom = 1.0f;
         updateTransform();
         final int opened = ++generation;
 
@@ -215,8 +264,8 @@ final class SurfaceTextureCameraSource implements CameraFrameSource {
         try {
             String camId;
             zoomRatio = null;
-            if (!front && ContainerDevice.current(appContext).isPhone()
-                    && ContainerSettings.isCameraPreferWideEnabled(appContext)) {
+            if (!front && (wide || (ContainerDevice.current(appContext).isPhone()
+                    && ContainerSettings.isCameraPreferWideEnabled(appContext)))) {
                 CameraSelection<String> selection = new CameraSelection<>(CameraSelection.Request.PREFER_WIDE);
                 String chosenId = null;
                 Float chosenZoom = null;
@@ -253,6 +302,12 @@ final class SurfaceTextureCameraSource implements CameraFrameSource {
             }
             CameraCharacteristics info = manager.getCameraCharacteristics(camId);
             activeCharacteristics = info;
+            if (!front && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Range<Float> zRange = info.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+                if (zRange != null && zRange.getUpper() != null && zRange.getUpper() > 1.0f) {
+                    maxZoom = zRange.getUpper();
+                }
+            }
             StreamConfigurationMap map = info.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             Size[] sizes = map != null ? map.getOutputSizes(SurfaceTexture.class) : null;
             if (sizes == null || sizes.length == 0) {
@@ -535,7 +590,8 @@ final class SurfaceTextureCameraSource implements CameraFrameSource {
         return false;
     }
 
-    private static void applyCaptureDefaults(CaptureRequest.Builder builder, CameraCharacteristics info, Float zoom) {
+    private static void applyCaptureDefaults(CaptureRequest.Builder builder, CameraCharacteristics info,
+                                             Float zoom, int targetMinFps, int targetMaxFps) {
         builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
         builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
         builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO);
@@ -562,11 +618,12 @@ final class SurfaceTextureCameraSource implements CameraFrameSource {
 
         Range<Integer>[] fpsRanges = info.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
         if (fpsRanges != null && fpsRanges.length > 0) {
+            int maxCap = targetMaxFps >= 60 ? 60 : 30;
             Range<Integer> best = null;
             for (Range<Integer> r : fpsRanges) {
                 int lo = r.getLower();
                 int hi = r.getUpper();
-                if (hi > 30) continue;
+                if (hi > maxCap) continue;
                 if (best == null) {
                     best = r;
                 } else if (hi > best.getUpper() || (hi == best.getUpper() && lo > best.getLower())) {

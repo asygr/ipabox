@@ -404,6 +404,13 @@ final class AvcProtocol {
         return (int) target;
     }
 
+    static int clampBitrate(int requested, int min, int max) {
+        if (max <= 0 || min > max) return requested;
+        if (requested < min) return min;
+        if (requested > max) return max;
+        return requested;
+    }
+
     static long nextCarPlayPtsUs(long lastPtsUs, long elapsedUs) {
         long delta = elapsedUs;
         if (delta < 1_000L) delta = 1_000L;

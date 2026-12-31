@@ -35,6 +35,10 @@ public final class IpaPayload {
     static final String BAD_INFO = "Its Info.plist cannot be read (it is not a property list).";
     static final String NO_NAMES = "Its Info.plist has no bundle identifier or executable.";
     static final String NO_EXECUTABLE = "Its executable is missing.";
+    static final String NO_ARM64 = "It has no 64-bit ARM code.";
+    static final String CUT_SHORT = "Its executable is cut short.";
+    static final String ENCRYPTED =
+            "It is encrypted by the App Store. Only decrypted IPA files can be installed.";
     private static final long MAX_INFO = 16L << 20;
 
     private IpaPayload() { }
@@ -73,7 +77,64 @@ public final class IpaPayload {
                 || exe.indexOf('/') >= 0 || exe.indexOf('\0') >= 0)
             return NO_NAMES;
         if (!isRegularFileNoFollow(new File(app, exe).toPath())) return NO_EXECUTABLE;
+        return checkExecutable(new File(app, exe));
+    }
+
+    private static String checkExecutable(File file) {
+        try (RandomAccessFile in = new RandomAccessFile(file, "r")) {
+            long size = in.length();
+            if (size < 32) return NO_EXECUTABLE;
+            byte[] head = new byte[32];
+            in.readFully(head);
+            if (unsigned(head, 0, 4) == 0xCAFEBABEL) {
+                byte[] arch = new byte[20];
+                boolean any = false;
+                for (long i = 0, count = unsigned(head, 4, 4); i < count; i++) {
+                    long at = 8 + 20 * i;
+                    if (at + arch.length > size) break;
+                    in.seek(at);
+                    in.readFully(arch);
+                    if (unsigned(arch, 0, 4) != 0x0100000CL) continue;
+                    any = true;
+                    String problem = checkSlice(in, unsigned(arch, 8, 4), size);
+                    if (problem != null) return problem;
+                }
+                return any ? null : NO_ARM64;
+            }
+            if (le32Unsigned(head, 0) != 0xFEEDFACFL || le32Unsigned(head, 4) != 0x0100000CL) return NO_ARM64;
+            return checkSlice(in, 0, size);
+        } catch (IOException | RuntimeException unreadable) {
+            return NO_EXECUTABLE;
+        }
+    }
+
+    private static String checkSlice(RandomAccessFile in, long at, long size) throws IOException {
+        if (at + 32 > size) return CUT_SHORT;
+        in.seek(at);
+        byte[] mach = new byte[32];
+        in.readFully(mach);
+        long end = at + 32 + le32Unsigned(mach, 20);
+        if (end > size) return CUT_SHORT;
+        byte[] command = new byte[24];
+        for (long i = 0, count = le32Unsigned(mach, 16), offset = at + 32;
+                i < count && offset + command.length <= end; i++) {
+            in.seek(offset);
+            in.readFully(command);
+            long length = le32Unsigned(command, 4);
+            if (length < 8) break;
+            if (le32Unsigned(command, 0) == LC_ENCRYPTION_INFO_64 && le32Unsigned(command, 16) != 0) {
+                return ENCRYPTED;
+            }
+            offset += length;
+        }
         return null;
+    }
+
+    private static long le32Unsigned(byte[] b, int off) {
+        return (b[off] & 0xFFL)
+                | ((b[off + 1] & 0xFFL) << 8)
+                | ((b[off + 2] & 0xFFL) << 16)
+                | ((b[off + 3] & 0xFFL) << 24);
     }
 
     private static final int FAT_MAGIC = 0xcafebabe;

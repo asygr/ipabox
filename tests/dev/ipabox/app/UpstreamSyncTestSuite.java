@@ -47,7 +47,8 @@ public final class UpstreamSyncTestSuite {
         testClipboardLinkProtocol();
         testUpstreamV0141Sync();
         testUpstream61eae4bfSync();
-        System.out.println("PASS: UpstreamSyncTestSuite (f9e0bf30 + PR #4001 verified)");
+        testUpstream39168d720Sync();
+        System.out.println("PASS: UpstreamSyncTestSuite (39168d720 verified)");
     }
 
     private static void testBootStatsPr3470() {
@@ -1531,6 +1532,108 @@ public final class UpstreamSyncTestSuite {
             assertTrue(!Files.exists(src), "#5535 source directory removed after merge");
         } finally {
             deleteRec(mergeTmp);
+        }
+    }
+
+    private static void testUpstream39168d720Sync() throws Exception {
+        // #5525: AudioReconnectPolicy backs off after FAST_ATTEMPTS and rate-limits logs.
+        AudioReconnectPolicy rp = new AudioReconnectPolicy();
+        assertEq(AudioReconnectPolicy.LogLevel.FULL, rp.recordFailure(), "#5525 first failure logs full");
+        for (int i = 1; i < AudioReconnectPolicy.LOG_EVERY_FAILURES; i++) {
+            assertEq(AudioReconnectPolicy.LogLevel.NONE, rp.recordFailure(), "#5525 repeated failure suppressed");
+        }
+        assertEq(AudioReconnectPolicy.LogLevel.SUMMARY, rp.recordFailure(), "#5525 20th failure logs summary");
+        assertTrue(AudioReconnectPolicy.delayForAttempt(0) < AudioReconnectPolicy.IDLE_DELAY_MS,
+                "#5525 fast retry delay < idle delay");
+        assertEq(AudioReconnectPolicy.IDLE_DELAY_MS,
+                AudioReconnectPolicy.delayForAttempt(AudioReconnectPolicy.FAST_ATTEMPTS),
+                "#5525 idle delay after FAST_ATTEMPTS");
+        rp.onSessionReady();
+        assertEq(0, rp.failureCount(), "#5525 session ready resets failure count");
+        assertEq(AudioReconnectPolicy.LogLevel.FULL, rp.recordFailure(), "#5525 post-reset failure logs full");
+
+        // #5879: DaemonClient.parseHttpResponse enforces strict HTTP/1.1 framing.
+        byte[] validChunked = ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                + "5;ext=1\r\nhello\r\n0\r\nX-Trailer: ok\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1);
+        DaemonClient.HttpResponse ok = DaemonClient.parseHttpResponse(validChunked);
+        assertEq(200, ok.status, "#5879 valid chunked status");
+        assertEq("hello", new String(ok.body, StandardCharsets.UTF_8), "#5879 valid chunked body");
+
+        String[] badHttp = {
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\nab",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked;ext=1\r\n\r\n0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\nhi\r\n0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n",
+        };
+        for (String raw : badHttp) {
+            boolean threw = false;
+            try {
+                DaemonClient.parseHttpResponse(raw.getBytes(StandardCharsets.ISO_8859_1));
+            } catch (IOException expected) {
+                threw = true;
+            }
+            assertTrue(threw, "#5879 rejects malformed HTTP: " + raw.replace("\r", "\\r").replace("\n", "\\n"));
+        }
+
+        // #5502: IpaPayload.check rejects non-arm64 and App Store encrypted Mach-O executables.
+        Path ipaTmp = Files.createTempDirectory("ipabox-ipa-check-");
+        try {
+            Path app = ipaTmp.resolve("Payload/Demo.app");
+            Files.createDirectories(app);
+            String plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                    + "<plist version=\"1.0\"><dict>"
+                    + "<key>CFBundleIdentifier</key><string>com.example.demo</string>"
+                    + "<key>CFBundleExecutable</key><string>Demo</string>"
+                    + "</dict></plist>";
+            Files.writeString(app.resolve("Info.plist"), plist);
+            Path exe = app.resolve("Demo");
+
+            // Valid arm64 Mach-O (0 load commands).
+            ByteBuffer arm64 = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN);
+            arm64.putInt(0xFEEDFACF).putInt(0x0100000C);
+            Files.write(exe, arm64.array());
+            assertEq(null, IpaPayload.check(ipaTmp.toFile()), "#5502 accepts valid arm64 Mach-O");
+
+            // Wrong CPU type (x86_64).
+            ByteBuffer x86 = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN);
+            x86.putInt(0xFEEDFACF).putInt(0x01000007);
+            Files.write(exe, x86.array());
+            assertEq(IpaPayload.NO_ARM64, IpaPayload.check(ipaTmp.toFile()), "#5502 rejects non-arm64 Mach-O");
+
+            // Encrypted arm64 Mach-O (LC_ENCRYPTION_INFO_64 with cryptid=1).
+            ByteBuffer enc = ByteBuffer.allocate(56).order(ByteOrder.LITTLE_ENDIAN);
+            enc.putInt(0xFEEDFACF).putInt(0x0100000C).putInt(0).putInt(2).putInt(1).putInt(24).putInt(0).putInt(0);
+            enc.putInt(0x2C).putInt(24).putInt(0).putInt(0).putInt(1).putInt(0);
+            Files.write(exe, enc.array());
+            assertEq(IpaPayload.ENCRYPTED, IpaPayload.check(ipaTmp.toFile()), "#5502 rejects encrypted Mach-O");
+        } finally {
+            deleteRec(ipaTmp);
+        }
+
+        // #5311: BundleAssets flushes written files when stampFile != null.
+        Path baTmp = Files.createTempDirectory("ipabox-ba-flush-");
+        BundleAssets.Flush prevFlush = BundleAssets.flush;
+        int[] flushes = {0};
+        try {
+            Path zipPath = baTmp.resolve("test.zip");
+            try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(Files.newOutputStream(zipPath))) {
+                zos.putNextEntry(new java.util.zip.ZipEntry("assets/b/file.bin"));
+                zos.write(new byte[]{1, 2, 3, 4});
+                zos.closeEntry();
+            }
+            BundleAssets.flush = out -> {
+                out.getFD().sync();
+                flushes[0]++;
+            };
+            BundleAssets.install(zipPath.toFile(), "assets/b/", baTmp.resolve("out1").toFile(), false,
+                    (f, m) -> { }, null);
+            assertEq(0, flushes[0], "#5311 no flush without stamp");
+            BundleAssets.install(zipPath.toFile(), "assets/b/", baTmp.resolve("out2").toFile(), false,
+                    (f, m) -> { }, baTmp.resolve("stamp").toFile());
+            assertEq(1, flushes[0], "#5311 flushes with stamp");
+        } finally {
+            BundleAssets.flush = prevFlush;
+            deleteRec(baTmp);
         }
     }
 

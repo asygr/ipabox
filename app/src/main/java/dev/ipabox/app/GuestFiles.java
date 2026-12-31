@@ -172,6 +172,48 @@ final class GuestFiles {
         return camera;
     }
 
+    /**
+     * Waits for an auxiliary {@code fwprep} process to exit within {@code timeoutSeconds}.
+     * On timeout or thread interruption, forcibly terminates and reaps the child within
+     * {@code reapSeconds} (#5885).
+     */
+    static boolean awaitHelper(Process p, int timeoutSeconds, String timeoutMessage) {
+        return awaitHelper(p, timeoutSeconds, 5, timeoutMessage);
+    }
+
+    static boolean awaitHelper(Process p, int timeoutSeconds, int reapSeconds, String timeoutMessage) {
+        boolean interrupted = false;
+        boolean exited = false;
+        try {
+            exited = BootWait.exited(p, timeoutSeconds);
+        } catch (InterruptedException e) {
+            interrupted = true;
+        }
+        if (!exited) {
+            if (!interrupted && timeoutMessage != null) Log.w(TAG, timeoutMessage);
+            stopAndReap(p, reapSeconds);
+        }
+        if (interrupted) Thread.currentThread().interrupt();
+        return exited;
+    }
+
+    private static void stopAndReap(Process p, int reapSeconds) {
+        p.destroyForcibly();
+        boolean interrupted = false;
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(reapSeconds);
+        long maxStep = TimeUnit.MILLISECONDS.toNanos(100);
+        for (;;) {
+            long left = deadline - System.nanoTime();
+            if (left <= 0) break;
+            try {
+                if (p.waitFor(Math.min(left, maxStep), TimeUnit.NANOSECONDS)) break;
+            } catch (InterruptedException e) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
+    }
+
     private static void camera(Context c, File root) {
         File staging = new File(Kernel.home(c), "camera-provider");
         if (copy(c, "assets/camera/", staging) == 0) return;
@@ -201,14 +243,10 @@ final class GuestFiles {
             if (camera == null) return;
             Process p = camera.redirectErrorStream(true)
                     .redirectOutput(new File(Kernel.home(c), "fwprep-camera.log")).start();
-            if (!BootWait.exited(p, 30)) {
-                p.destroyForcibly();
-                Log.w(TAG, "Camera preparation timed out");
-            } else if (p.exitValue() != 0) Log.w(TAG, "Camera preparation failed (files/fwprep-camera.log)");
+            if (awaitHelper(p, 30, "Camera preparation timed out") && p.exitValue() != 0)
+                Log.w(TAG, "Camera preparation failed (files/fwprep-camera.log)");
         } catch (IOException e) {
             Log.w(TAG, "Cannot prepare camera", e);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
         }
     }
 
@@ -327,12 +365,10 @@ final class GuestFiles {
                     .redirectErrorStream(true)
                     .redirectOutput(new File(root.getParentFile(), "fwprep-registry.log"))
                     .start();
-            if (!BootWait.exited(p, 30)) p.destroy();
-            else if (p.exitValue() != 0) Log.w(TAG, "fwprep registry failed (files/fwprep-registry.log)");
+            if (awaitHelper(p, 30, "fwprep registry timed out") && p.exitValue() != 0)
+                Log.w(TAG, "fwprep registry failed (files/fwprep-registry.log)");
         } catch (IOException e) {
             Log.w(TAG, "cannot update IOKit registry", e);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
         }
     }
 
@@ -367,13 +403,12 @@ final class GuestFiles {
                     .redirectErrorStream(true)
                     .redirectOutput(new File(root.getParentFile(), "fwprep-job.log"))
                     .start();
-            if (!BootWait.exited(p, 30)) p.destroy();
-            else if (p.exitValue() == 0) return true;
-            else Log.w(TAG, "fwprep job failed (files/fwprep-job.log)");
+            if (awaitHelper(p, 30, "fwprep job timed out")) {
+                if (p.exitValue() == 0) return true;
+                Log.w(TAG, "fwprep job failed (files/fwprep-job.log)");
+            }
         } catch (IOException e) {
             Log.w(TAG, "cannot register guest daemons", e);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
         }
         return false;
     }

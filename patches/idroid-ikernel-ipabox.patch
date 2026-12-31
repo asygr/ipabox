@@ -14,8 +14,31 @@ index ab70b09f5..dbb773dcb 100644
    kernel/counter.cpp
    kernel/path.cpp
    kernel/device_id.cpp
+diff --git a/guest/hooks/InjectionEnvironment.h b/guest/hooks/InjectionEnvironment.h
+index a3abe8838..a357a2f79 100644
+--- a/guest/hooks/InjectionEnvironment.h
++++ b/guest/hooks/InjectionEnvironment.h
+@@ -61,8 +61,16 @@ static inline int idroidInjectionDisabled(char *const env[]) {
+ // os_log_set_client_type(), which aborts in a process that has logged or started a thread
+ // before, as a loader may have. No other program of iOS 27.2.1 is known to use it.
+ static inline int idroidNeverLoadsTweaks(const char *name) {
+-    static const char *const kNames[] = {"idroid-daemon", "idroid-installd", "logd", "notifyd",
+-                                         "usermanagerd", "GSSCred"};
++    static const char *const kNames[] = {
++        "idroid-daemon", "idroid-installd",
++        "ipabox-daemon", "ipa-launch", "ipa-board",
++        "logd", "logd_helper", "notifyd", "usermanagerd", "GSSCred",
++        "runningboardd", "containermanagerd", "containermanagerd_system",
++        "amfid", "cfprefsd", "keybagd", "configd", "powerd",
++        "distnoted", "fseventsd", "seld", "timed", "wifid", "bluetoothd",
++        "UserEventAgent", "aonsensed", "powerexceptionsd", "PerfPowerServices",
++        "WirelessRadioManagerd",
++    };
+     for (size_t i = 0; i < sizeof(kNames) / sizeof(kNames[0]); i++) {
+         if (strcmp(name, kNames[i]) == 0)
+             return 1;
 diff --git a/kernel/bsd.cpp b/kernel/bsd.cpp
-index 859fa05a0..7a78f447f 100644
+index 8764cefe5..a02499c39 100644
 --- a/kernel/bsd.cpp
 +++ b/kernel/bsd.cpp
 @@ -65,6 +65,8 @@
@@ -35,7 +58,7 @@ index 859fa05a0..7a78f447f 100644
  #include "rlimit.h"
  #include "sandbox.h"
  #include "shm.h"
-@@ -1155,6 +1158,7 @@ Sys do_open_impl(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode
+@@ -1163,6 +1166,7 @@ Sys do_open_impl(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode
    if (!strcmp(host_path, torch::kDevice))
      return host(torch::open_device(lflags & O_ACCMODE, (lflags & O_CLOEXEC) != 0,
                                     (lflags & O_NONBLOCK) != 0));
@@ -43,7 +66,7 @@ index 859fa05a0..7a78f447f 100644
    // Darwin sys/fcntl.h: O_SHLOCK and O_EXLOCK acquire a flock before
    // truncating. A failed nonblocking open must leave existing data alone.
    int lock = (dflags & d::O_EXLOCK_) ? LOCK_EX : (dflags & d::O_SHLOCK_) ? LOCK_SH : 0;
-@@ -1277,6 +1281,15 @@ Sys do_stat(const char* host_path, bool follow, uint64_t out, const struct stat*
+@@ -1295,6 +1299,15 @@ Sys do_stat(const char* host_path, bool follow, uint64_t out, const struct stat*
  
  int linux_prot(uint64_t p) { return static_cast<int>(p & 7); }
  
@@ -59,7 +82,7 @@ index 859fa05a0..7a78f447f 100644
  // A Linux file mapping pins the description that owns flock, even after the
  // last close. XNU releases the open lock at last close (abi/openlock). Ask
  // the kernel about the actual description, including dup and fork aliases.
-@@ -1420,6 +1433,7 @@ Sys do_mmap(const uint64_t* a) {
+@@ -1449,6 +1462,7 @@ Sys do_mmap(const uint64_t* a) {
    // PROT_NONE|MAP_NORESERVE VMA, which slows down fork().
    if ((flags & d::MAP_NORESERVE_) || (anon && !shared && len >= (256ull << 20))) lflags |= MAP_NORESERVE;
    memobj::on_unmap(addr, len);
@@ -67,7 +90,7 @@ index 859fa05a0..7a78f447f 100644
    // Code dyld maps from a file (an app's own frameworks and dylibs: everything not in the shared
    // cache or the executable, which the loader rewrites) gets the loader's rewrite too: its inline
    // TSD accesses (`mrs xN, tpidrro_el0`) read the guest thread pointer from x18, as the host's
-@@ -1431,6 +1445,7 @@ Sys do_mmap(const uint64_t* a) {
+@@ -1460,6 +1474,7 @@ Sys do_mmap(const uint64_t* a) {
      return p > 0 ? static_cast<uint64_t>(p) : 4096ull;
    }();
    const bool code = !anon && !(flags & d::MAP_SHARED_) && (prot & PROT_EXEC);
@@ -75,7 +98,7 @@ index 859fa05a0..7a78f447f 100644
    const bool need_meta =
        !anon && !shared && off >= 0 && (code || host_page < vm::kPage || readahead::launch_file_prefetch_enabled());
    MapFileMeta meta{};
-@@ -1453,15 +1468,17 @@ Sys do_mmap(const uint64_t* a) {
+@@ -1482,15 +1497,17 @@ Sys do_mmap(const uint64_t* a) {
        if (prot == (PROT_READ | PROT_EXEC)) isa_compat::note_image(addr, bytes);
      }
      mprotect(r, len, prot);
@@ -102,7 +125,7 @@ index 859fa05a0..7a78f447f 100644
      }
    }
    // XNU arm64 uses 16 KiB pages, so the partial final 16 KiB page of a regular file is zero-filled
-@@ -2445,6 +2462,7 @@ Sys do_getdirentries64(const uint64_t* a) {
+@@ -2481,6 +2498,7 @@ Sys do_getdirentries64(const uint64_t* a) {
    } else {
      const off_t saved_off = lseek(fd, 0, SEEK_CUR);
      int e = 0;
@@ -110,7 +133,7 @@ index 859fa05a0..7a78f447f 100644
      n = bsd_fd::getdirentries64(fd, stage, cap, a[3] ? &base : nullptr, &e);
      if (n < 0) return Sys::fail(e);
      if (!write_reply(n, base)) {
-@@ -3187,6 +3205,7 @@ void reset_sync_after_fork(bool exec) {
+@@ -3224,6 +3242,7 @@ void reset_sync_after_fork(bool exec) {
    memobj::reset_lock_after_fork();
    vm::reset_reclaim_lock_after_fork();
    reset_volume_uuid_cache_after_fork();
@@ -118,7 +141,7 @@ index 859fa05a0..7a78f447f 100644
    for (auto& s : g_ulock_stripes) {
      new (&s.lock) Lock();
      s.total.store(0, std::memory_order_relaxed);
-@@ -4043,6 +4062,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
+@@ -4105,6 +4124,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
      case B_read: case B_read_nocancel: {
        if (a[2] && !vm::range_in_guest(a[1], a[2])) return Sys::fail(d::EFAULT_);
        const int fd = static_cast<int>(a[0]);
@@ -126,7 +149,7 @@ index 859fa05a0..7a78f447f 100644
        threads::BlockingGuard bg(threads::fd_may_block(fd));
        if (const uint64_t watcher = fsevents::watcher(fd)) return read_watcher(watcher, fd, a[1], a[2], copy_out);
        const iovec iov{gp<void>(a[1]), a[2]};
-@@ -4119,6 +4139,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
+@@ -4181,6 +4201,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
        const iovec iov{gp<void>(a[1]), a[2]};
        const off_t offset = static_cast<off_t>(a[3]);
        prepare_file_read(static_cast<int>(a[0]), &iov, 1, &offset);
@@ -134,7 +157,7 @@ index 859fa05a0..7a78f447f 100644
        ssize_t r = pread(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]));
        if (r < 0 && errno == EFAULT && memobj::prepare_write(a[1], a[2]))
          r = pread(static_cast<int>(a[0]), gp<void>(a[1]), a[2], static_cast<off_t>(a[3]));
-@@ -4134,6 +4155,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
+@@ -4196,6 +4217,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
        if (int e = copy_guest_iovecs(a[1], cnt, iovs, 1024)) return Sys::fail(e);
        const off_t offset = static_cast<off_t>(a[3]);
        prepare_file_read(static_cast<int>(a[0]), iovs, cnt, &offset);
@@ -144,7 +167,7 @@ index 859fa05a0..7a78f447f 100644
        ssize_t r = preadv(static_cast<int>(a[0]), iovs, cnt, static_cast<off_t>(a[3]));
        if (r < 0 && errno == EFAULT) {
          bool hit = false;
-@@ -4164,6 +4188,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
+@@ -4226,6 +4250,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
        if (const uint64_t watcher = fsevents::watcher(fd)) return readv_watcher(watcher, fd, iovs, cnt);
        if (!prepare_datagram(fd, iovs, cnt, 0)) return Sys::fail(d::EAGAIN_);
        prepare_file_read(fd, iovs, cnt, nullptr);
@@ -154,7 +177,7 @@ index 859fa05a0..7a78f447f 100644
        auto do_readv = [&] {
          return pthread_cancel::use_cancel_syscall()
                     ? static_cast<ssize_t>(pthread_cancel::raw_or_cancel(
-@@ -4806,6 +4833,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
+@@ -4868,6 +4895,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
        if (prot & PROT_WRITE) vm::note_ro_cache_write(addr, len);
        memobj::on_protect(addr, len, prot);
        Sys r = host(mprotect(reinterpret_cast<void*>(addr), len, prot));
@@ -162,7 +185,7 @@ index 859fa05a0..7a78f447f 100644
        memobj::bump_maps_gen();
        return r;
      }
-@@ -5780,6 +5808,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
+@@ -5844,6 +5872,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
            *stale_out = path_stale();
            return -1;
          }
@@ -171,7 +194,7 @@ index 859fa05a0..7a78f447f 100644
          VolumeAccess opening(host);
          if (!opening) {
 diff --git a/kernel/bsd_fs.cpp b/kernel/bsd_fs.cpp
-index a4c629aa2..00c414e5a 100644
+index 52a1d9391..94fffadee 100644
 --- a/kernel/bsd_fs.cpp
 +++ b/kernel/bsd_fs.cpp
 @@ -38,6 +38,8 @@
@@ -183,7 +206,7 @@ index a4c629aa2..00c414e5a 100644
  #include "log.h"
  #include "memobj.h"
  #include "path.h"
-@@ -546,6 +548,7 @@ int clone_entry(char* src, char* dst, bool own, bool copy_acl, CloneScratch& scr
+@@ -591,6 +593,7 @@ int clone_entry(char* src, char* dst, bool own, bool copy_acl, CloneScratch& scr
          }
        }
      }
@@ -191,7 +214,7 @@ index a4c629aa2..00c414e5a 100644
      DIR* dir = opendir(src);
      if (!dir) { int e = d::err(errno); rmdir(dst); return e; }
      const size_t slen = strlen(src), dlen = strlen(dst);
-@@ -575,6 +578,7 @@ int clone_entry(char* src, char* dst, bool own, bool copy_acl, CloneScratch& scr
+@@ -620,6 +623,7 @@ int clone_entry(char* src, char* dst, bool own, bool copy_acl, CloneScratch& scr
        if (errno != EPERM) return d::err(errno);
      }
    } else if (S_ISREG(st.st_mode)) {
@@ -199,27 +222,27 @@ index a4c629aa2..00c414e5a 100644
      int in = open(src, O_RDONLY | O_CLOEXEC);
      if (in < 0) return d::err(errno);
      if (!depth && download::importing(g_exe_path, src)) {
-@@ -1357,6 +1361,7 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
-         case 0x1: o.put32(static_cast<uint32_t>(st.st_nlink)); break;
+@@ -1381,6 +1385,7 @@ Sys do_getattrlist(const char* host_path, const char* guest_path, uint64_t alist
+         case 0x1: o.put32(1); break;
          case 0x2: {
            uint32_t n = 0;
 +          names::listing(host_path);
            if (DIR* dd = opendir(host_path)) {
              while (dirent* e = readdir(dd))
                if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) ++n;
-@@ -3986,6 +3991,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
+@@ -4100,6 +4105,7 @@ bool fs_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
        }
        const bool sealed = dir_host[0] != 0;
-       if (!sealed && (e = path::resolve(dir_guest, true, dir_host))) { *out = Sys::fail(e); return true; }
+       if (!sealed && (e = path::resolve_real(dir_guest, true, dir_host))) { *out = Sys::fail(e); return true; }
 +      names::listing_fd(dfd);
        char ch[path::kMax], cg[path::kMax];
        BulkDirectory bulk{al, sealed ? dir_host : nullptr};
        const size_t hlen = strlen(dir_host);
 diff --git a/kernel/bsd_net.cpp b/kernel/bsd_net.cpp
-index c968349f1..a7bbf3d86 100644
+index 255dc2a55..4e51251c3 100644
 --- a/kernel/bsd_net.cpp
 +++ b/kernel/bsd_net.cpp
-@@ -3863,6 +3863,32 @@ Sys connect_socket(int fd, Address& dst) {
+@@ -3867,6 +3867,32 @@ Sys connect_socket(int fd, Address& dst) {
      kevent::socket_ready(fd);
      return Sys::fail(e);
    }
@@ -252,7 +275,7 @@ index c968349f1..a7bbf3d86 100644
    if (!lo_routed(dst) && global_ipv6_unreachable(fd, dst.ptr())) {
      kevent::socket_ready(fd);
      return Sys::fail(d::err(ENETUNREACH));
-@@ -6357,16 +6383,6 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
+@@ -6361,16 +6387,6 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
        Address dst, src;
        int e = dst.read(ep.dst, ep.dst_len);
        if (!e && dst.storage.ss_family == AF_INET && is_multipath_fd(fd)) map_ipv4(dst);
@@ -270,12 +293,24 @@ index c968349f1..a7bbf3d86 100644
          e = src.read(ep.src, ep.src_len, true);
          if (!e && src.storage.ss_family == AF_INET && is_multipath_fd(fd)) map_ipv4(src);
 diff --git a/kernel/bsd_sysctl.cpp b/kernel/bsd_sysctl.cpp
-index cb2069015..41900e760 100644
+index 4bf1c0d86..3fc478a29 100644
 --- a/kernel/bsd_sysctl.cpp
 +++ b/kernel/bsd_sysctl.cpp
-@@ -311,6 +311,7 @@ const Entry kEntries[] = {
+@@ -247,7 +247,7 @@ const Entry kEntries[] = {
+     {"hw.cputype", {0}, [] { return i32(0x0100000C); }},
+     {"hw.cpusubtype", {0}, [] { return i32(static_cast<int32_t>(identity::get().cpu_subtype)); }},
+     {"hw.cpu64bit_capable", {0}, [] { return i32(1); }},
+-    {"hw.cpufamily", {0}, [] { return i32(static_cast<int32_t>(loader::is_macos() ? 0x1b588bb3u : 0xda33d83du)); }},
++    {"hw.cpufamily", {0}, [] { return i32(static_cast<int32_t>(loader::is_macos() ? 0x1b588bb3u : identity::get().cpu_family)); }},
+     {"hw.cpusubfamily", {0}, [] { return i32(2); }},
+     {"hw.cachelinesize", {0}, [] { return i64(128); }},
+     {"hw.l1icachesize", {0}, [] { return i64(131072); }},
+@@ -309,8 +309,9 @@ const Entry kEntries[] = {
+     {"security.codesigning.security_boot_mode_complete", {0}, [] { return i32(amfi::boot_mode_complete() ? 1 : 0); }},
+     // The package tree survives turning the package manager off. Only the boot option authorizes its service.
      {"kern.idroid.packages", {0}, [] { return i32(proc::g_packages_enabled); }},
-     {"kern.idroid.tweaks", {0}, [] { return i32(proc::g_tweaks_enabled && !proc::safe_mode_active()); }},
+-    {"kern.idroid.tweaks", {0}, [] { return i32(proc::g_tweaks_enabled && !proc::safe_mode_active()); }},
++    {"kern.idroid.tweaks", {0}, [] { return i32(proc::tweaks_allowed_for_self()); }},
      {"kern.idroid.bluetooth", {0}, [] { return i32(bluetooth::socket_path != nullptr); }},
 +    {"kern.idroid.panel_visible", {0}, [] { return i32(hostlink::panel_visible() ? 1 : 0); }},
      {"security.mac.sandbox.sentinel", {0}, [] { return str(".sb-00000000"); }},
@@ -343,7 +378,7 @@ index cb2069015..41900e760 100644
  constexpr char kLocationDemandName[] = "net.idroid.location.demand";
  
  pthread_mutex_t g_location_reader_mu = PTHREAD_MUTEX_INITIALIZER;
-@@ -949,6 +998,10 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
+@@ -955,6 +1004,10 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
        int oid = kLocationWaitOid;
        return reply_oid(&oid, sizeof oid);
      }
@@ -354,7 +389,7 @@ index cb2069015..41900e760 100644
      if (nl == sizeof(kLocationDemandName) - 1 && !memcmp(nm, kLocationDemandName, nl)) {
        int oid = kLocationDemandOid;
        return reply_oid(&oid, sizeof oid);
-@@ -993,6 +1046,7 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
+@@ -999,6 +1052,7 @@ Sys sysctl(Ctx& c, const uint64_t* a) {
    if (n == 1 && name[0] == kCellularOid) return cellular_value(a);
    if (n == 1 && name[0] == kLocationOid) return location_value(a, false, c.th);
    if (n == 1 && name[0] == kLocationWaitOid) return location_value(a, true, c.th);
@@ -362,7 +397,7 @@ index cb2069015..41900e760 100644
    if (n == 1 && name[0] == kLocationDemandOid) return location_demand(a);
    if (n == 1 && name[0] >= kDynBase && name[0] < kDynBase + g_ndyn) {
      Dyn& dv = g_dyn[name[0] - kDynBase];
-@@ -1051,6 +1105,8 @@ Sys sysctlbyname(Ctx& c, const uint64_t* a) {
+@@ -1057,6 +1111,8 @@ Sys sysctlbyname(Ctx& c, const uint64_t* a) {
      return location_value(a, false, c.th);
    if (a[1] == sizeof(kLocationWaitName) - 1 && !memcmp(nm, kLocationWaitName, a[1]))
      return location_value(a, true, c.th);
@@ -372,7 +407,7 @@ index cb2069015..41900e760 100644
      return location_demand(a);
    if (grades_cputype() && a[1] == sizeof(kGradeCpuTypeName) - 1 && !memcmp(nm, kGradeCpuTypeName, a[1]))
 diff --git a/kernel/codesign.cpp b/kernel/codesign.cpp
-index 986690c8a..61b23c165 100644
+index 22b60e488..6c9819c6c 100644
 --- a/kernel/codesign.cpp
 +++ b/kernel/codesign.cpp
 @@ -8,17 +8,22 @@
@@ -936,7 +971,7 @@ index 986690c8a..61b23c165 100644
 @@ -248,6 +781,7 @@ Sig* sig_of(const char* guest_path, const proc::ExecImage* img = nullptr, int* e
      if (Sig* c = find(cache, h, guest_path, ran)) return c;
    char hp[path::kMax];
-   const bool resolved = path::resolve(guest_path, true, hp) == 0;
+   const bool resolved = path::resolve_real(guest_path, true, hp) == 0;
 +  if (resolved) lazy::complete_signature(hp);
    struct stat st;
    FileId now = {};
@@ -988,11 +1023,156 @@ index b26f5e073..238638aae 100644
  // Maps and fills both commpages. Call after vm::reserve_all().
  void install();
  // mach_timebase_info: ticks * numer / denom = nanoseconds.
+diff --git a/kernel/crypto_check.cpp b/kernel/crypto_check.cpp
+new file mode 100644
+index 000000000..a299fae0b
+--- /dev/null
++++ b/kernel/crypto_check.cpp
+@@ -0,0 +1,122 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++#include "crypto_check.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <sys/auxv.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++
++#include "log.h"
++#include "path.h"
++#include "vm.h"
++
++namespace idroid::crypto_check {
++namespace {
++
++constexpr const char* kProgram = "/usr/libexec/cc_fips_test";
++constexpr const char* kDir = "/private/var/idroid";
++constexpr const char* kPassed = "/private/var/idroid/crypto-check";
++constexpr const char* kPart = "/private/var/idroid/crypto-check.part";
++
++bool g_whole = false;
++
++bool key(char* out, size_t size) {
++  char exe[512];
++  const ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
++  struct stat st;
++  if (n <= 0 || stat("/proc/self/exe", &st) != 0) return false;
++  exe[n] = 0;
++  const auto* cache = reinterpret_cast<const uint8_t*>(vm::kSharedRegionBase);
++  if (vm::is_free(vm::kSharedRegionBase, vm::kPage) || memcmp(cache, "dyld_v1", 7) != 0) return false;
++  char uuid[33];
++  for (int i = 0; i < 16; ++i) snprintf(uuid + 2 * i, 3, "%02x", cache[0x58 + i]);
++  const int len = snprintf(out, size, "ikernel %s %lld %lld\ncache %s\nhwcap %lx %lx\n", exe,
++                           static_cast<long long>(st.st_size), static_cast<long long>(st.st_mtime), uuid,
++                           getauxval(AT_HWCAP), getauxval(AT_HWCAP2));
++  return len > 0 && static_cast<size_t>(len) < size;
++}
++
++bool passed(const char* want) {
++  char host[path::kMax], have[1024];
++  if (path::resolve(kPassed, true, host) != 0) return false;
++  const int fd = open(host, O_RDONLY | O_CLOEXEC);
++  if (fd < 0) return false;
++  ssize_t total = 0;
++  while (total < static_cast<ssize_t>(sizeof have)) {
++    const ssize_t n = read(fd, have + total, sizeof have - static_cast<size_t>(total));
++    if (n < 0) {
++      if (errno == EINTR) continue;
++      close(fd);
++      return false;
++    }
++    if (n == 0) break;
++    total += n;
++  }
++  close(fd);
++  return total == static_cast<ssize_t>(strlen(want)) && memcmp(have, want, static_cast<size_t>(total)) == 0;
++}
++
++}  // namespace
++
++void exec(const char* path, int& argc, char**& argv) {
++  g_whole = false;
++  if (strcmp(path, kProgram) != 0 || argc != 1 || !argv || !argv[0]) return;
++  char now[1024];
++  if (!key(now, sizeof now)) return;
++  if (!passed(now)) {
++    g_whole = true;
++    return;
++  }
++  char** next = static_cast<char**>(calloc(3, sizeof(char*)));
++  if (!next) return;
++  char* flag = strdup("--disable");
++  if (!flag) {
++    free(next);
++    return;
++  }
++  next[0] = argv[0];
++  next[1] = flag;
++  next[2] = nullptr;
++  free(argv);
++  argv = next;
++  argc = 2;
++  ILOG(kLoad, "crypto check: passed before, skipped");
++}
++
++void exit(int status) {
++  if (!g_whole || status != 0) return;
++  g_whole = false;
++  char now[1024], dir[path::kMax], part[path::kMax], file[path::kMax];
++  if (!key(now, sizeof now) || path::resolve(kDir, true, dir) != 0) return;
++  mkdir(dir, 0755);
++  if (path::resolve(kPart, false, part) != 0 || path::resolve(kPassed, false, file) != 0) return;
++  const int fd = open(part, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
++  if (fd < 0) return;
++  const size_t len = strlen(now);
++  size_t off = 0;
++  bool ok = true;
++  while (off < len) {
++    const ssize_t w = write(fd, now + off, len - off);
++    if (w < 0) {
++      if (errno == EINTR) continue;
++      ok = false;
++      break;
++    }
++    if (w == 0) {
++      ok = false;
++      break;
++    }
++    off += static_cast<size_t>(w);
++  }
++  if (close(fd) != 0 || !ok || rename(part, file) != 0) unlink(part);
++  else ILOG(kLoad, "crypto check: passed");
++}
++
++}  // namespace idroid::crypto_check
+diff --git a/kernel/crypto_check.h b/kernel/crypto_check.h
+new file mode 100644
+index 000000000..b478a2a5f
+--- /dev/null
++++ b/kernel/crypto_check.h
+@@ -0,0 +1,11 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Caches /usr/libexec/cc_fips_test pass state across boots for the same
++// ikernel binary, dyld shared cache UUID, and host ARM64 HWCAPs.
++#pragma once
++
++namespace idroid::crypto_check {
++
++void exec(const char* path, int& argc, char**& argv);
++void exit(int status);
++
++}  // namespace idroid::crypto_check
 diff --git a/kernel/darwin.cpp b/kernel/darwin.cpp
-index 5e8746114..e5c804798 100644
+index 66c6dcf62..7d62b0ebc 100644
 --- a/kernel/darwin.cpp
 +++ b/kernel/darwin.cpp
-@@ -802,6 +802,9 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
+@@ -812,6 +812,9 @@ void apply_guest_mode(struct ::stat& st, const char* host_path, int fd, bool fol
        }
      }
    }
@@ -1002,8 +1182,72 @@ index 5e8746114..e5c804798 100644
    if (!need_owner && !need_mode) return;
    if (need_owner && proc::pty_owner && S_ISCHR(st.st_mode) && major(st.st_rdev) == 136) {
      // A pseudo-terminal's far end (Linux's devpts major; the minor is its number): the
+diff --git a/kernel/flush.cpp b/kernel/flush.cpp
+new file mode 100644
+index 000000000..031509d48
+--- /dev/null
++++ b/kernel/flush.cpp
+@@ -0,0 +1,37 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++#include "flush.h"
++
++#include <sys/mman.h>
++#include <unistd.h>
++
++#include <algorithm>
++
++namespace idroid::flush {
++
++void present(uint64_t lo, uint64_t hi) {
++  static const uint64_t page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
++  auto flush = [](uint64_t a, uint64_t b) {
++    if (a < b) __builtin___clear_cache(reinterpret_cast<char*>(a), reinterpret_cast<char*>(b));
++  };
++  unsigned char in[1024];
++  for (uint64_t at = lo & ~(page - 1); at < hi;) {
++    const uint64_t end = std::min(at + sizeof in * page, (hi + page - 1) & ~(page - 1));
++    if (mincore(reinterpret_cast<void*>(at), end - at, in) != 0) {
++      flush(std::max(at, lo), std::min(end, hi));  // not known: all of it
++      at = end;
++      continue;
++    }
++    const size_t n = (end - at) / page;
++    for (size_t i = 0; i < n;) {
++      if (!(in[i] & 1)) { ++i; continue; }
++      size_t j = i;
++      while (j < n && (in[j] & 1)) ++j;
++      flush(std::max(at + i * page, lo), std::min(at + j * page, hi));
++      i = j;
++    }
++    at = end;
++  }
++}
++
++}  // namespace idroid::flush
+diff --git a/kernel/flush.h b/kernel/flush.h
+new file mode 100644
+index 000000000..02a8bdb9c
+--- /dev/null
++++ b/kernel/flush.h
+@@ -0,0 +1,15 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++// Makes the processor see new code. A flush of a page that is not in memory yet brings it there, so a
++// large area with little code in it (WebKit's 512 MB for JavaScript) would take memory for all of it.
++#pragma once
++
++#include <cstdint>
++
++namespace idroid::flush {
++
++// Flushes the code of [lo, hi), a shared mapping: only its pages that are in memory. A page that comes
++// later is flushed by Linux.
++void present(uint64_t lo, uint64_t hi);
++
++}  // namespace idroid::flush
 diff --git a/kernel/hostlink.cpp b/kernel/hostlink.cpp
-index 04f110cf9..e8528285a 100644
+index 7b0527d54..f7a55d2af 100644
 --- a/kernel/hostlink.cpp
 +++ b/kernel/hostlink.cpp
 @@ -132,6 +132,32 @@ struct BrightnessShared {
@@ -1129,7 +1373,7 @@ index 04f110cf9..e8528285a 100644
    bool watching_panel = !g_shared_panel;
    uint64_t retry_panel_at = 0;
    while (true) {
-@@ -2170,6 +2242,66 @@ void init_brightness() {
+@@ -2175,6 +2247,66 @@ void init_brightness() {
    // Watcher starts with the panel listener (start): that is often a guest process.
  }
  
@@ -1228,7 +1472,7 @@ index 6617a0cd3..d0e8d05e8 100644
  void sensor_interval(Sensor sensor, uint32_t us);
  // True once the guest has explicitly configured ReportInterval for `sensor`, storing the
 diff --git a/kernel/identity.cpp b/kernel/identity.cpp
-index 72ffef194..c6e716b59 100644
+index 72ffef194..98224a1e5 100644
 --- a/kernel/identity.cpp
 +++ b/kernel/identity.cpp
 @@ -19,6 +19,8 @@ namespace {
@@ -1560,6 +1804,15 @@ index 72ffef194..c6e716b59 100644
    g_model_overridden = true;
    return true;
  }
+@@ -133,7 +418,7 @@ bool sync_mobilegestalt_mode(const char* root, unsigned width, unsigned height,
+     snprintf(mode, sizeof mode, "%ux%u@%u%s\n", width, height, display_scale(),
+              dynamic_island ? " island" : "");
+   } else {
+-    snprintf(mode, sizeof mode, "%ux%u@%u%s|%s|v2\n", width, height, display_scale(),
++    snprintf(mode, sizeof mode, "%ux%u@%u%s|%s|v3\n", width, height, display_scale(),
+              dynamic_island ? " island" : "", get().machine);
+   }
+   if (!had_marker || strcmp(last, mode) != 0) {
 diff --git a/kernel/identity.h b/kernel/identity.h
 index 20afd6634..cc2ab0715 100644
 --- a/kernel/identity.h
@@ -1589,1214 +1842,72 @@ index 20afd6634..cc2ab0715 100644
  bool configure_device_model(const char* model);
  bool model_overridden();
  // Drops MobileGestalt's cache when display geometry, Dynamic Island, or an active --device-model
-diff --git a/kernel/loader.cpp b/kernel/loader.cpp
-index 9067634b3..05b53b5f5 100644
---- a/kernel/loader.cpp
-+++ b/kernel/loader.cpp
-@@ -34,6 +34,7 @@
- #include "darwin.h"
- #include "gpu.h"
- #include "isa_compat.h"
-+#include "lazy.h"
- #include "log.h"
- #include "memobj.h"
- #include "macho.h"
-@@ -365,6 +366,7 @@ void map_cache_file(const char* host_path, bool first) {
-     void* r = mmap(reinterpret_cast<void*>(cm.addr), cm.size, to_host_prot(cm.init_prot),
-                    MAP_PRIVATE | MAP_FIXED, fd, static_cast<off_t>(cm.file_off));
-     if (r == MAP_FAILED) fatal("map %s @%#llx: %s", host_path, (unsigned long long)cm.addr, strerror(errno));
-+    lazy::add_mapping(cm.addr, cm.size, cm.file_off, to_host_prot(cm.init_prot), fd, host_path);
-     vm::mark(cm.addr, cm.size, true);
-     memobj::bump_maps_gen();
-     if ((cm.init_prot & 4) && g_nexec_maps < kMaxExecMaps) {
-@@ -535,6 +537,8 @@ void apply_cache_words(const char* host_dir, const char* file) {
-     words[count++] = {addr, static_cast<uint32_t>(w)};
-     line = *end ? end + 1 : end;
-   }
-+  // Lazy store: the words' pages are fetched first (this runs before the fault handler).
-+  for (int i = 0; i < count; i++) lazy::fill(words[i].addr, 4);
-   for (int i = 0; i < count; i++)
-     if (*reinterpret_cast<uint32_t*>(words[i].addr) != words[i].word &&
-         !vm::write_code(words[i].addr, &words[i].word, 4))
-@@ -583,9 +587,11 @@ void set_counter_rate() {
-       0x22C231B98,  // VoiceProcessor
-       0x2C0DB7CD8,  // caulk
-   };
-+  // Lazy store: the constants' pages are fetched first (this runs before the fault handler).
-   auto holds = [](uint64_t addr, double v) {
--    return vm::range_in_guest(addr, sizeof v) && !vm::is_free(addr, sizeof v) &&
--           memcmp(reinterpret_cast<void*>(addr), &v, sizeof v) == 0;
-+    if (!vm::range_in_guest(addr, sizeof v) || vm::is_free(addr, sizeof v)) return false;
-+    lazy::fill(addr, sizeof v);
-+    return memcmp(reinterpret_cast<void*>(addr), &v, sizeof v) == 0;
-   };
-   bool known = true;
-   for (uint64_t a : kSecondsPerTick) known = known && holds(a, 1 / kPhoneRate);
-@@ -829,6 +835,7 @@ bool read_tsd_index(int dir, int map, TSDSites& sites) {
-     const uint32_t reg = entry & 31;
-     if (pc >= g_corecrypto.lo && pc < g_corecrypto.hi) continue;
-     // Cache overlays may have replaced a site since preparation.
-+    lazy::fill(pc, 4);
-     if (*reinterpret_cast<const uint32_t*>(pc) == (kMovFromX18 | reg)) sites.emplace_back(pc, reg);
-   }
-   return true;
-@@ -855,6 +862,7 @@ bool map_tsd_run(const TSDSites& patches, size_t begin, size_t end, vm::Range ma
-   // leave the original mapping intact for the ordinary patch path.
-   uint8_t buf[vm::kPage];
-   for (uint64_t page = lo; page < hi; page += vm::kPage) {
-+    lazy::fill(page, sizeof buf);
-     memcpy(buf, reinterpret_cast<const void*>(page), sizeof buf);
-     while (begin < end && patches[begin].first < page + vm::kPage) {
-       memcpy(buf + (patches[begin].first - page), &patches[begin].second, 4);
-@@ -901,6 +909,7 @@ void patch_tsd_branches(TSDSites& patches, vm::Range mapping) {
-       for (size_t k = i; k < j; ++k) patches[pending++] = patches[k];
-     }
-     i = j;
-+
-   }
-   patches.resize(pending);
-   patch_pages_words(patches);
-@@ -930,6 +939,7 @@ void patch_tsd_reads(int dir, const std::vector<vm::Range>& legacy) {
-     for (auto text : legacy) {
-       if (text.lo < r.lo || text.hi > r.hi) continue;
-       sites.clear();
-+      lazy::fill(text.lo, text.hi - text.lo);
-       for (uint64_t pc = text.lo; pc + 4 <= text.hi; pc += 4) {
-         const uint32_t insn = *reinterpret_cast<const uint32_t*>(pc);
-         if (is_tsd_read(insn)) sites.emplace_back(pc, insn & 31);
-@@ -967,9 +977,13 @@ void patch_shared_cache_fast_svc(std::vector<vm::Range>& tsd_text, std::vector<T
-                     strcmp(name, "/usr/lib/system/libdispatch.dylib") == 0;
-     if (!do_tpidr && !do_tsd) continue;
- 
-+    // Lazy store: the image's header and code are fetched first (this runs before the fault
-+    // handler).
-+    lazy::fill(info.address, sizeof(uint32_t) * 8);
-     uint32_t mh[8];
-     memcpy(mh, reinterpret_cast<const void*>(info.address), sizeof mh);
-     if (mh[0] != 0xFEEDFACF || mh[5] > (1u << 20)) continue;
-+    lazy::fill(info.address + 32, mh[5]);
-     const uint8_t* cmds = reinterpret_cast<const uint8_t*>(info.address + 32);
- 
-     std::vector<uint64_t> svc_sites;
-@@ -1002,6 +1016,7 @@ void patch_shared_cache_fast_svc(std::vector<vm::Range>& tsd_text, std::vector<T
-                 tsd_text.push_back({saddr, saddr + ssize});
-             }
-             if (!do_tpidr) continue;
-+            lazy::fill(saddr, ssize);
-             const auto* w = reinterpret_cast<const uint32_t*>(saddr);
-             uint64_t nw = ssize / 4;
-             for (uint64_t i = 0; i < nw; ++i) {
-@@ -1080,9 +1095,11 @@ vm::Range image_text(const char* name) {
-     struct { uint64_t address, mod_time, inode; uint32_t path_offset, pad; } info;
-     memcpy(&info, reinterpret_cast<const void*>(base + images[0] + idx * sizeof info), sizeof info);
-     if (strcmp(reinterpret_cast<const char*>(base + info.path_offset), name) != 0) continue;
-+    lazy::fill(info.address, sizeof(uint32_t) * 8);  // Lazy store: before the fault handler.
-     uint32_t mh[8];
-     memcpy(mh, reinterpret_cast<const void*>(info.address), sizeof mh);
-     if (mh[0] != 0xFEEDFACF || mh[5] > (1u << 20)) return {};
-+    lazy::fill(info.address + 32, mh[5]);
-     const uint8_t* cmds = reinterpret_cast<const uint8_t*>(info.address + 32);
-     for (uint32_t at = 0, k = 0; k < mh[4] && at + 8 <= mh[5]; ++k) {
-       uint32_t cmd = rd<uint32_t>(cmds + at), len = rd<uint32_t>(cmds + at + 4);
-@@ -1137,6 +1154,7 @@ void reserve_pacga_regions() {
- 
- }  // namespace
- 
-+
- namespace {
- struct KnownFile { uint64_t dev, ino; char path[path::kMax]; };
- 
-@@ -1213,6 +1231,8 @@ void map_shared_cache(const char* guest_dir) {
-   g_cache_index.clear();
-   g_nexec_maps = 0;
-   snprintf(g_cache_dir, sizeof g_cache_dir, "%s", guest_dir);
-+  lazy::reset();
-+  lazy::start();
-   char host[path::kMax];
-   if (path::resolve(guest_dir, true, host) != 0) fatal("cache dir %s", guest_dir);
-   DIR* d = opendir(host);
-@@ -1350,6 +1370,7 @@ void reset_and_map_shared_cache(const char* guest_dir) {
-   if (g_cache_ready && g_cache_metal == needs_metal() && g_cache_cpu_apps == needs_cpu_apps() &&
-       !vm::ro_cache_dirty() && strcmp(guest_dir, g_cache_dir) == 0) {
-     vm::reset_keeping(g_ro_ranges, g_nro_ranges);
-+    lazy::drop_files();
-     g_nknown = 0;
-     register_file(g_cache.dev, g_cache.ino, cache_guest_path());
-     for (int f = 0; f < g_nwr_files; ++f) {
-@@ -1362,6 +1383,7 @@ void reset_and_map_shared_cache(const char* guest_dir) {
-                        MAP_PRIVATE | MAP_FIXED, fd, static_cast<off_t>(wm.file_off));
-         if (r == MAP_FAILED)
-           fatal("remap %s @%#llx: %s", g_wr_files[f], (unsigned long long)wm.addr, strerror(errno));
-+        lazy::remap(wm.addr, wm.size, wm.file_off, to_host_prot(wm.init_prot), fd);
-         vm::mark(wm.addr, wm.size, true);
-       }
-       close(fd);
-@@ -1502,6 +1524,11 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
-   *out = Image{};
-   char host[path::kMax], canonical[path::kMax];
-   if (int e = path::resolve(guest_path, true, host, canonical)) return e;
-+  // A large executable of the lazy store comes in pieces (dyld, whose code is all scanned
-+  // here, whole): its header and commands now, its segments' pieces when touched.
-+  const bool pieces = filetype == 2 && lazy::partial(host);
-+  if (pieces) lazy::fetch(host, 0, 64 << 10);
-+  else lazy::complete(host);
-   trap::VolumeAccess opening(host);
-   if (!opening) return darwin::EBUSY_;
-   int fd = open(host, O_RDONLY | O_CLOEXEC);
-@@ -1514,6 +1541,11 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
-     close(fd);
-     return 8;  // ENOEXEC
-   }
-+  // A fat file's slice header may lie past the first piece: fetched, then read again.
-+  if (pieces && base > (64 << 10) - macho::kHeaderSize) {
-+    lazy::fetch(host, base, macho::kHeaderSize);
-+    if (pread(fd, hdr, sizeof hdr, static_cast<off_t>(base)) != sizeof hdr) { close(fd); return 8; }
-+  }
-   const macho::Header header = macho::parse_header(hdr);
-   if (header.magic != macho::kMagic64 || header.cputype != macho::kCpuTypeArm64 ||
-       header.filetype != filetype) {
-@@ -1527,6 +1559,7 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
-     close(fd);
-     return 8;  // ENOEXEC
-   }
-+  if (pieces) lazy::fetch(host, base + macho::kHeaderSize, sizeofcmds);
-   std::vector<uint8_t> command_bytes(sizeofcmds);
-   uint8_t* cmds = command_bytes.data();
-   if (!pread_all(fd, cmds, sizeofcmds, base + macho::kHeaderSize)) { close(fd); return 8; }
-@@ -1609,7 +1642,7 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
-   constexpr uint64_t kMaxPrefetchRo = readahead::kMaxExePrefetch;
-   if (filetype == 2) {
-     g_prefetch.count = 0;
--    if (g_cache_ready && !g_cache_index.empty()) {
-+    if (!lazy::enabled() && g_cache_ready && !g_cache_index.empty()) {
-       readahead::parse_macho_dylib_loads(cmds, ncmds, sizeofcmds, true, [&](std::string_view dep) {
-         const uint64_t dep_mh =
-             readahead::find_cache_image(g_cache_index.data(), g_cache_index.size(), g_cache.base, dep);
-@@ -1664,6 +1697,12 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
-               for (uint32_t i : *candidates) {
-                 if (rewrite_thread_read(w[i])) flush_word(w + i);
-               }
-+            } else if (pieces) {
-+              struct Seg { uint64_t vmaddr, fileoff; } seg{vmaddr, base + fileoff};
-+              lazy::each_data(host, base + fileoff, filesize, [](uint64_t o, uint64_t n, void* ctx) {
-+                auto* s = static_cast<Seg*>(ctx);
-+                rewrite_tpidrro(s->vmaddr + (o - s->fileoff), n & ~3ull);
-+              }, &seg);
-             } else {
-               rewrite_tpidrro(vmaddr, filesize);
-             }
-@@ -1704,7 +1743,8 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
-           }
-           mprotect(r, mapped, prot);
-           if (seq_scan) (void)madvise(r, mapped, MADV_NORMAL);
--          if (filetype == 2 && !(initprot & 4) && (initprot & 1) &&
-+          if (pieces) lazy::map_code(vmaddr, filesize, base + fileoff, prot, initprot & 4, host);
-+          if (!pieces && !lazy::enabled() && filetype == 2 && !(initprot & 4) && (initprot & 1) &&
-               prefetched_ro < kMaxPrefetchRo) {
-             const uint64_t take = readahead::advise_willneed_chunked(
-                 reinterpret_cast<uint64_t>(r), mapped, kMaxPrefetchRo - prefetched_ro,
-@@ -1747,7 +1787,10 @@ int map_executable(const char* guest_path, Image* out) { return map_macho(guest_
- int map_dylinker(const char* guest_path, Image* out) { return map_macho(guest_path, 7, out); }
- 
- void start_cache_prefetch() {
--  if (!g_cache_ready || g_prefetch.count == 0) return;
-+  // Streamed/lazy roots map unfetched dyld_shared_cache pages PROT_NONE.
-+  // prefetch_worker_main runs on a host pthread (no ThreadHost/sigaltstack),
-+  // so dereferencing cold Mach-O headers there causes a fatal recursive SIGSEGV.
-+  if (!g_cache_ready || g_prefetch.count == 0 || lazy::enabled()) return;
-   uint32_t expected = CachePrefetchState::kIdle;
-   if (!g_prefetch.state.compare_exchange_strong(expected, CachePrefetchState::kRunning,
-                                                 std::memory_order_acq_rel))
-diff --git a/kernel/log.cpp b/kernel/log.cpp
-index 4cc0f19da..7752889fa 100644
---- a/kernel/log.cpp
-+++ b/kernel/log.cpp
-@@ -2,8 +2,11 @@
- 
- #include "log.h"
- 
-+#include <linux/falloc.h>
- #include <sys/stat.h>
- 
-+#include <atomic>
-+#include <cerrno>
- #include <cstring>
- 
- #include <cstdio>
-@@ -66,6 +69,31 @@ bool is_log_file(int fd, const char* path) {
-   return r == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
- }
- 
-+namespace {
-+// Keep the first kHead bytes and at least the last kTail bytes of ikernel.log
-+// (LogShare.java reads both ends); punch a sparse hole between them so long
-+// per-app recordings stay bounded to ~55 MiB on disk.
-+constexpr off_t kHead = 16 << 20, kTail = 32 << 20, kStep = 4 << 20;
-+std::atomic<uint32_t> g_written{0};
-+std::atomic<off_t> g_hole_end{kHead};
-+
-+void trim_log(uint32_t bytes) {
-+  constexpr uint32_t kLook = 1 << 20;
-+  if (g_written.fetch_add(bytes, std::memory_order_relaxed) + bytes < kLook) return;
-+  g_written.store(0, std::memory_order_relaxed);
-+  const int before = errno;
-+  struct stat st;
-+  if (fstat(kLogFd, &st) == 0 && S_ISREG(st.st_mode)) {
-+    const off_t end = (st.st_size - kTail) & ~off_t{0xffff};
-+    const off_t from = g_hole_end.load(std::memory_order_relaxed);
-+    if (end >= from + kStep &&
-+        fallocate(kLogFd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, from, end - from) == 0)
-+      g_hole_end.store(end, std::memory_order_relaxed);
-+  }
-+  errno = before;
-+}
-+}  // namespace
-+
- void vlogf(const char* fmt, va_list ap) {
-   char buf[4608];
-   int n = vsnprintf(buf, sizeof buf - 1, fmt, ap);
-@@ -74,6 +102,7 @@ void vlogf(const char* fmt, va_list ap) {
-   if (n == 0 || buf[n - 1] != '\n') buf[n++] = '\n';
-   ssize_t ignored = write(kLogFd, buf, n);
-   (void)ignored;
-+  trim_log(static_cast<uint32_t>(n));
- }
- 
- void logf(const char* fmt, ...) {
-diff --git a/kernel/main.cpp b/kernel/main.cpp
-index 68a801da9..1b247aa90 100644
---- a/kernel/main.cpp
-+++ b/kernel/main.cpp
-@@ -294,7 +294,10 @@ int main(int argc, char** argv) {
-                 !strcmp(program, "/sbin/launchd");
-     if (g_carplay) bluetooth::wireless_iap = true;
-   }
--  if (device_model && !identity::configure_device_model(device_model)) usage();
-+  if (device_model) {
-+    if (!identity::configure_device_model(device_model)) usage();
-+    commpage::set_cpu_family(identity::get().cpu_family);
-+  }
-   if (display) {
-     if (!identity::configure_display(display)) usage();
-     // 和 --panel 共用显示时序更新，避免缩放后仍上报固件的原始尺寸。
-@@ -365,6 +368,7 @@ int main(int argc, char** argv) {
-   if (bluetooth::socket_path) bluetooth::audio::init();
-   trap::init_status_lock();  // serialize file status flag updates across guest processes
-   hostlink::init_brightness();  // before fork: guest backlight publishes into shm for the panel
-+  hostlink::init_panel_visibility();  // before fork: panel client attachment state for guests
-   hostlink::init();
-   trap::init_ino_cache();  // before the first fork: shared fsgetpath/openbyid inode cache
-   // The disk images' volumes an earlier boot left: gone. Only by the macOS system's own boot
-diff --git a/kernel/memobj.cpp b/kernel/memobj.cpp
-index 51b3c52e4..11146980e 100644
---- a/kernel/memobj.cpp
-+++ b/kernel/memobj.cpp
-@@ -29,6 +29,7 @@
- 
- #include "entry_maps.h"
- #include "fileport.h"
-+#include "flush.h"
- #include "ipc.h"
- #include "isa_compat.h"
- #include "lock.h"
-@@ -36,10 +37,12 @@
- #include "maps_reader.h"
- #include "open_guard.h"
- #include "path.h"
-+#include "plain_pages.h"
- #include "proc.h"
- #include "region_notes.h"
- #include "shm.h"
- #include "signals.h"
-+#include "lazy.h"
- #include "vm.h"
- 
- namespace idroid::memobj {
-@@ -131,7 +134,7 @@ struct LocalMap {
-   bool immutable;     // true => entry_id is an immutable CoW snapshot
- };
- 
--RegionNotes g_regions;
-+Notes g_regions;
- // The same kind of notes for what vm::map_anon has just made readable and writable, which only
- // make_entry reads: Core Animation shares each new buffer it allocates (VM_SHARE), and a share
- // of memory noted here needs no walk of /proc/self/maps for its protections. Kept apart from
-@@ -969,6 +972,7 @@ int read_guest_bytes(void* dst, uint64_t src, uint64_t len, Fault fault) {
-       off += static_cast<uint64_t>(got);
-       continue;
-     }
-+    if (lazy::fill(src + off, 1)) continue;  // a part of the dyld cache not fetched yet
-     if (int kr = fault(src + off, got < 0 ? errno : EFAULT); kr) return kr;
-     const uint64_t skip = std::min(len - off, kHostPage - ((src + off) & (kHostPage - 1)));
-     memset(static_cast<uint8_t*>(dst) + off, 0, skip);
-@@ -1969,8 +1973,10 @@ bool handle_write_fault(int sig, int si_code, uint64_t pc, uint64_t addr) {
- 
- bool prepare_write(uint64_t addr, uint64_t len) {
-   if (!len) return false;
-+  // A buffer in a part of the dyld cache not fetched yet: the host's kernel saw EFAULT.
-+  const bool fetched = lazy::fill(addr, len);
-   bool changed = gpu::prepare_write(addr, len);
--  if (g_cow_count.load(std::memory_order_relaxed) == 0) return changed;
-+  if (g_cow_count.load(std::memory_order_relaxed) == 0) return changed || fetched;
-   uint64_t hi = addr + len;
-   if (hi < addr) return changed;
-   LocalGuard lg;
-@@ -1986,7 +1992,7 @@ bool prepare_write(uint64_t addr, uint64_t len) {
-     }
-   }
-   if (changed) bump_maps_gen();
--  return changed;
-+  return changed || fetched;
- }
- 
- void note_region(uint64_t addr, uint64_t len) { g_regions.add(addr, addr + vm::round_up(len)); }
-@@ -2415,7 +2421,7 @@ int make_entry(uint64_t* size, uint64_t offset, uint32_t permission, uint32_t pa
-     bool fresh = false;
-     if (!want_copy) {
-       uint64_t flo = 0, fhi = 0;
--      if (g_fresh.find(addr, &flo, &fhi) && addr + len <= fhi) {
-+      if (g_plain.all(addr, addr + len) || (g_fresh.find(addr, &flo, &fhi) && addr + len <= fhi)) {
-         fresh = true;
-         if (g_local_count.load(std::memory_order_relaxed)) {
-           LocalGuard lg;
-@@ -3000,8 +3006,10 @@ int remap(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t flags, uint6
-       return 2;  // KERN_PROTECTION_FAILURE
-     }
-   }
--  if (dst_prot & PROT_EXEC)
--    clear_code_cache(addr, len);
-+  if (dst_prot & PROT_EXEC) {
-+    if (shared) flush::present(addr, addr + len);
-+    else clear_code_cache(addr, len);
-+  }
-   if (!shared) bump_maps_gen();
-   *addr_io = addr + off_in_page;
-   *cur = dst_prot;
-diff --git a/kernel/path.cpp b/kernel/path.cpp
-index 8c433b1c0..486cf9449 100644
---- a/kernel/path.cpp
-+++ b/kernel/path.cpp
-@@ -276,6 +276,19 @@ void fork_child() {
-   t_cwd.clear();
- }
- 
-+namespace {
-+bool (*g_make_name)(const char*);
-+bool (*g_more_names)(const char*);
-+}  // namespace
-+
-+void set_names(bool (*make)(const char*), bool (*more)(const char*)) {
-+  g_make_name = make;
-+  g_more_names = more;
-+}
-+
-+bool more_names(const char* host_dir) { return g_more_names && g_more_names(host_dir); }
-+
-+
- // Use only on hosts known to allow openat2 (some Android syscall filters
- // predate it). Check the entire spelling on every lookup. In particular, no
- // cached assumption about a writable directory survives a rename or symlink
-@@ -283,7 +296,7 @@ void fork_child() {
- static bool direct_lookup(const char* path, size_t n, bool follow_last, char* host,
-                           struct stat* st_out, bool* have_st) {
- #if defined(SYS_openat2) && defined(RESOLVE_NO_SYMLINKS)
--  if (!darwin::g_macos_ssv || path[0] != '/' || n < 10 || path[n - 1] == '/') return false;
-+  if (g_make_name || !darwin::g_macos_ssv || path[0] != '/' || n < 10 || path[n - 1] == '/') return false;
-   if (strncmp(path, "/Users/", 7) && strncmp(path, "/Applications/", 14) &&
-       strncmp(path, "/Library/", 9) && strncmp(path, "/private/var/", 13)) return false;
-   for (size_t i = 0; i < n; ++i) {
-@@ -385,6 +398,7 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
-   }
-   int links = 0;
-   size_t pos = 0;
-+  bool lazy_gone = false;  // a component was not there: nothing under it is
-   while (true) {
-     while (pending[pos] == '/') ++pos;
-     if (!pending[pos]) break;
-@@ -409,7 +423,10 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
-     if (!append(out, &olen, pending + pos, n)) return darwin::ENAMETOOLONG_;
-     pos = end;
-     const bool firmlink = is_data_firmlink(out);
--    if (last && !follow_last && !firmlink) break;
-+    if (last && !follow_last && !firmlink) {
-+      if (g_make_name && !lazy_gone && to_host(out, tmp)) g_make_name(tmp);
-+      break;
+diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
+index 5b4eca634..5ab928383 100644
+--- a/kernel/iokit.cpp
++++ b/kernel/iokit.cpp
+@@ -1727,18 +1727,56 @@ void configure_platform() {
+     compat_data.s.push_back('\0');
+     compat_data.s += "AppleARM";
+     compat_data.s.push_back('\0');
++    Value target_data;
++    target_data.t = Value::kData;
++    target_data.s = std::string(id.target_type);
++    target_data.s.push_back('\0');
++    Value model_num_data;
++    model_num_data.t = Value::kData;
++    if (id.model_number[0]) {
++      model_num_data.s = std::string(id.model_number);
++      model_num_data.s.push_back('\0');
 +    }
-     // A lookup that may pass through no link is left to the walk below, which answers it.
-     const bool cacheable = !prefixed && !no_link_anywhere && is_cacheable_system_path(out, olen);
-     uint64_t ch = 0;
-@@ -435,12 +452,15 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
-     }
-     if (!to_host(out, tmp)) return darwin::ENAMETOOLONG_;
-     struct stat st;
--    if (gone || lstat(tmp, &st) != 0) {
-+    if (gone || (lstat(tmp, &st) != 0 &&
-+                 (lazy_gone || errno != ENOENT || !g_make_name || !g_make_name(tmp) || lstat(tmp, &st) != 0))) {
-+      lazy_gone = true;
-       // Nothing can appear on a Mac's sealed volume, so what is missing there stays so: dyld
-       // asks for every library of the shared cache by name, at each launch.
-       if (!gone && errno == ENOENT) {
-         gone = true;
--        if (cacheable && darwin::g_macos_ssv) sys_cache_insert(out, olen, ch, cgen, 3, nullptr, 0);
-+        if (cacheable && darwin::g_macos_ssv && !g_make_name)
-+          sys_cache_insert(out, olen, ch, cgen, 3, nullptr, 0);
-       }
-       if (last && missing) *missing = gone;
-       // Once an intermediate component does not exist (ENOENT), none of its
-diff --git a/kernel/path.h b/kernel/path.h
-index 60466b804..ba378af1a 100644
---- a/kernel/path.h
-+++ b/kernel/path.h
-@@ -189,6 +189,11 @@ int resolve_stat(const char* guest, bool follow_last, char* host_out, struct sta
- // the sealed macOS system volume. Zero for a miss, a link or a mutable path.
- uint64_t cached_sealed_directory_inode(const char* guest);
- 
-+// Lazy names (names.h): make has a host path that is not there made if it is listed; more says
-+// whether entries of a host folder are not made yet. Null when there are none.
-+void set_names(bool (*make)(const char*), bool (*more)(const char*));
-+bool more_names(const char* host_dir);
-+
- // Resolved host paths. After link fails, return the Linux errno or zero for
- // a shared WebKit cache body (NetworkCache on iOS, WebKitCache on macOS),
- // /private/var/jb backups, or same-directory target-derived `.tmp` staged
-diff --git a/kernel/proc.cpp b/kernel/proc.cpp
-index 0b390c85b..91466ed97 100644
---- a/kernel/proc.cpp
-+++ b/kernel/proc.cpp
-@@ -47,6 +47,9 @@
- #include <vector>
- 
- #include "commpage.h"
-+#include "crypto_check.h"
-+#include "lazy.h"
-+#include "names.h"
- #include "diskimage.h"
- #include "cred.h"
- #include "cpu_topo.h"
-@@ -638,6 +641,43 @@ void exec_affinity(const char* path) {
- // The strings added to a program's environment, into `out` (room for 20): the --system-env
- // ones, the --guest-env ones unless --only names other programs (some daemons do not survive
- // a changed environment), and the panel's, which every program gets. Returns how many.
-+bool user_app_executable(const char* gpath, size_t* app_prefix_len = nullptr) {
-+  if (!gpath) return false;
-+  const bool user_bundle = strncmp(gpath, "/var/containers/Bundle/Application/", 35) == 0 ||
-+                           strncmp(gpath, "/private/var/containers/Bundle/Application/", 43) == 0;
-+  if (!user_bundle || strstr(gpath, ".appex/") != nullptr || strstr(gpath, "/Frameworks/") != nullptr)
-+    return false;
-+  const char* app_dir = strstr(gpath, ".app/");
-+  if (!app_dir) return false;
-+  const size_t prefix_len = static_cast<size_t>((app_dir - gpath) + 5);
-+  if (strchr(gpath + prefix_len, '/') != nullptr) return false;
-+  if (app_prefix_len) *app_prefix_len = prefix_len;
-+  return true;
-+}
-+
-+bool system_ui_app_executable(const char* gpath) {
-+  if (!gpath) return false;
-+  if (strncmp(gpath, "/Applications/", 14) != 0) return false;
-+  if (strstr(gpath, ".appex/") != nullptr || strstr(gpath, "/Frameworks/") != nullptr) return false;
-+  const char* app_dir = strstr(gpath, ".app/");
-+  if (!app_dir) return false;
-+  const size_t prefix_len = static_cast<size_t>((app_dir - gpath) + 5);
-+  return strchr(gpath + prefix_len, '/') == nullptr;
-+}
-+
-+bool flutter_app_executable(const char* gpath) {
-+  size_t prefix_len = 0;
-+  if (!user_app_executable(gpath, &prefix_len)) return false;
-+  char opt_out[path::kMax];
-+  if (path::resolve("/private/var/idroid/allow-wide-gamut", true, opt_out) == 0 && access(opt_out, F_OK) == 0)
-+    return false;
-+  char fw_guest[path::kMax], fw_host[path::kMax];
-+  const int written = snprintf(fw_guest, sizeof fw_guest, "%.*sFrameworks/Flutter.framework/Flutter",
-+                               static_cast<int>(prefix_len), gpath);
-+  if (written <= 0 || static_cast<size_t>(written) >= sizeof fw_guest) return false;
-+  return path::resolve(fw_guest, true, fw_host) == 0 && access(fw_host, R_OK) == 0;
-+}
-+
- int guest_env(const char* gpath, const char** out) {
-   int n = 0;
-   const bool traced = only_matches(gpath);
-@@ -722,6 +762,41 @@ int guest_env(const char* gpath, const char** out) {
-     if (path::resolve("/usr/libexec/idroid-sensors.dylib", true, host) == 0 && access(host, R_OK) == 0)
-       out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-sensors.dylib";
-   }
-+  if (!strcmp(gpath, "/usr/libexec/idroid-daemon")) {
-+    char host[path::kMax];
-+    if (path::resolve("/usr/libexec/ipa-register.dylib", true, host) == 0 && access(host, R_OK) == 0)
-+      out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/ipa-register.dylib";
-+  }
-+  const bool is_user_app = user_app_executable(gpath);
-+  const bool is_ui_app = is_user_app || system_ui_app_executable(gpath);
-+  if (is_ui_app) {
-+    int sensors_idx = -1;
-+    for (int i = 0; i < n; ++i) {
-+      if (strcmp(out[i], "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-sensors.dylib") == 0) {
-+        sensors_idx = i;
-+      } else if (std::string_view(out[i]).starts_with("DYLD_INSERT_LIBRARIES=")) {
-+        return n;
++    Value reg_model_data;
++    reg_model_data.t = Value::kData;
++    if (id.regulatory_model[0]) {
++      reg_model_data.s = std::string(id.regulatory_model);
++      reg_model_data.s.push_back('\0');
++    }
+     if (platform >= 0) {
++      if (id.board[0] && g_nodes[platform].cls == "AppleARMPE") {
++        g_nodes[platform].name = id.board;
 +      }
-+    }
-+    char no_back[path::kMax], no_clip[path::kMax], host[path::kMax];
-+    const bool back_enabled =
-+        !(path::resolve("/private/var/idroid/no-back-bridge", true, no_back) == 0 && access(no_back, F_OK) == 0);
-+    const bool clip_enabled =
-+        !(path::resolve("/private/var/idroid/no-clipboard-sync", true, no_clip) == 0 && access(no_clip, F_OK) == 0);
-+    if ((back_enabled || clip_enabled) &&
-+        path::resolve("/usr/libexec/ipabox-back.dylib", true, host) == 0 && access(host, R_OK) == 0) {
-+      if (sensors_idx >= 0)
-+        out[sensors_idx] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-sensors.dylib:/usr/libexec/ipabox-back.dylib";
-+      else
-+        out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/ipabox-back.dylib";
-+    } else if (is_user_app && flutter_app_executable(gpath) &&
-+               path::resolve("/usr/libexec/ipabox-flutter.dylib", true, host) == 0 && access(host, R_OK) == 0) {
-+      if (sensors_idx >= 0)
-+        out[sensors_idx] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-sensors.dylib:/usr/libexec/ipabox-flutter.dylib";
-+      else
-+        out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/ipabox-flutter.dylib";
-+    }
-+  }
-   return n;
- }
- 
-@@ -1520,6 +1595,7 @@ static void clear_assumed_identity();
-     auto dir_has_dylib = [](const char* gdir) -> bool {
-       char hp[path::kMax];
-       if (path::resolve(gdir, true, hp) != 0) return false;
-+      names::listing(hp);
-       DIR* dir = opendir(hp);
-       if (!dir) return false;
-       bool found = false;
-@@ -1704,6 +1780,7 @@ static void clear_assumed_identity();
-   trap::end_open_exec();
-   trap::reset_darwin_proc_prio();
-   ILOG(kLoad, "exec %s: fd0 %s", resolved, fcntl(0, F_GETFD) >= 0 ? "open" : "closed");
-+  lazy::exec(resolved);
-   bsd_aio::reset();
-   gpu::reset();
-   loader::stop_cache_prefetch();
-@@ -1712,6 +1789,7 @@ static void clear_assumed_identity();
-   sysv_shm::release(self_pid());
-   iosurface::reset();
-   commpage::install();
-+  crypto_check::exec(resolved, argc, argv);
-   loader::Image exe;
-   if (int e = loader::map_executable(resolved, &exe)) {
-     logf("ikernel: cannot load %s: errno %d", resolved, e);
-@@ -1866,11 +1944,12 @@ static void clear_assumed_identity();
- 
-   ILOG(kLoad, "exec %s: dyld %#llx sp %#llx", resolved, (unsigned long long)dyld.entry,
-        (unsigned long long)sp);
-+  lazy::record_cache();
-   threads::GuestRegs r{};
-   r.pc = dyld.entry;
-   r.sp = sp;
-   wait_task_hold();  // pid_suspend while this process was being made
--  if (readahead::should_prefetch_app(resolved, spawned_as_app())) {
-+  if (!lazy::enabled() && readahead::should_prefetch_app(resolved, spawned_as_app())) {
-     readahead::begin_launch_window();
-     loader::start_cache_prefetch();
-   }
-@@ -1936,6 +2015,7 @@ void on_exit(int status) {
-   if (g) {
-     if (self().pid == 1 || log_on(Log::kLoad))
-       logf("ikernel: pid %d (%s) exits, status %#x", self().pid, self().path, status);
-+    crypto_check::exit(status);
-     if (Table::TweakDaemon* daemon =
-             self().tweak_injected && self().tweak_daemon ? &g->tweak_daemons[self().tweak_daemon - 1] : nullptr) {
-       // launchd starts a crashed daemon again; one that crashes with tweaks every time
-diff --git a/kernel/signals.cpp b/kernel/signals.cpp
-index 276e0a8b7..bf86bfc6c 100644
---- a/kernel/signals.cpp
-+++ b/kernel/signals.cpp
-@@ -45,6 +45,7 @@
- #include "loader.h"
- #include "lock.h"
- #include "log.h"
-+#include "lazy.h"
- #include "memobj.h"
- #include "proc.h"
- #include "pthread_cancel.h"
-@@ -807,6 +808,19 @@ inline void call_leave(ThreadHost* th, ucontext_t* uc) {
-   if (__builtin_expect(work != 0, 0)) deliver_pending_guest_signal(th, uc);
- }
- 
-+// lazy::on_fault, with the wait for the store counted as a system call: thread_suspend can take the
-+// thread there, and the thread then stops before its access goes again.
-+bool fetch_fault(ucontext_t* uc, uint64_t addr) {
-+  ThreadHost* th = vm::in_guest(uc->uc_mcontext.pc) ? current_thread() : nullptr;
-+  if (!th) return lazy::on_fault(addr);
-+  call_enter(th, uc);
-+  const bool fetched = lazy::on_fault(addr);
-+  const int32_t was = __atomic_exchange_n(&th->call_state, 0, __ATOMIC_SEQ_CST);
-+  if (was == 2 || load(&th->suspend_count) > 0) park(th, uc);
-+  th->in_call = nullptr;
-+  return fetched;
-+}
-+
- }  // namespace
- 
- void stop_if_suspended(ThreadHost* th, ucontext_t* uc) {
-@@ -1618,6 +1632,33 @@ void log_guest_frames(uint64_t fp) {
- 
- namespace {
- 
-+// Async-signal-safe frame-pointer walk for host (libikernel.so) frames.
-+void log_host_frames(const ucontext_t* uc) {
-+  const uint64_t base = static_cast<uint64_t>(getauxval(AT_PHDR)) & ~0xfffull;
-+  const uint64_t pc = uc->uc_mcontext.pc;
-+  const uint64_t lr = uc->uc_mcontext.regs[30];
-+  const uint64_t sp = uc->uc_mcontext.sp;
-+  uint64_t fp = uc->uc_mcontext.regs[29];
-+  auto off = [base](uint64_t a) -> uint64_t { return (base && a >= base) ? (a - base) : a; };
-+  logf("  host pc %#llx (+%#llx) lr %#llx (+%#llx)",
-+       (unsigned long long)pc, (unsigned long long)off(pc),
-+       (unsigned long long)lr, (unsigned long long)off(lr));
-+  const uint64_t stack_limit = sp + (256ull << 10);
-+  if (stack_limit < sp) return;
-+  for (int i = 0; i < 24 && (fp & 7) == 0 && fp >= sp && fp + 16 <= stack_limit && !vm::in_guest(fp); ++i) {
-+    uint64_t pair[2];
-+    memcpy(pair, reinterpret_cast<const void*>(fp), sizeof pair);
-+    const uint64_t ret = pair[1] & 0x0000007FFFFFFFFFull;
-+    logf("  host %2d %#llx (+%#llx)", i, (unsigned long long)ret, (unsigned long long)off(ret));
-+    if (pair[0] <= fp || pair[0] + 16 > stack_limit) break;
-+    fp = pair[0];
-+  }
-+}
-+
-+}  // namespace
-+
-+namespace {
-+
- // A C string of the guest's, for the log: up to cap - 1 bytes, as far as it can be read.
- void read_guest_string(uint64_t addr, char* out, size_t cap) {
-   size_t n = 0;
-@@ -2031,6 +2072,10 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
-   int saved = errno;
-   int self = static_cast<int>(gettid());
-   if (si->si_code == SI_USER) {
-+    const uint64_t host_base = static_cast<uint64_t>(getauxval(AT_PHDR)) & ~0xfffull;
-+    logf("ikernel: thread dump (%s pid %d host_pid %d dsc_base %#llx host_base %#llx):",
-+         g_exe_path, proc::self_pid(), static_cast<int>(getpid()),
-+         (unsigned long long)loader::g_cache.base, (unsigned long long)host_base);
-     int fd = open("/proc/self/task", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-     char buf[4096];
-     for (long n; fd >= 0 && (n = syscall(SYS_getdents64, fd, buf, sizeof buf)) > 0;) {
-@@ -2056,6 +2101,7 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
-   ucontext_t* g = vm::in_guest(uc->uc_mcontext.pc) ? uc : th ? th->in_call : nullptr;
-   if (!g) {
-     logf("ikernel: thread %d (%s pid %d): not in guest code", self, g_exe_path, proc::self_pid());
-+    log_host_frames(uc);
-   } else {
-     auto& m = g->uc_mcontext;
-     logf("ikernel: thread %d (%s pid %d): %s pc %#llx lr %#llx x16 %lld x0 %#llx x1 %#llx x2 %#llx", self,
-@@ -2063,6 +2109,7 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
-          (unsigned long long)m.regs[30], (long long)m.regs[16], (unsigned long long)m.regs[0],
-          (unsigned long long)m.regs[1], (unsigned long long)m.regs[2]);
-     log_guest_frames(m.regs[29]);
-+    if (g != uc) log_host_frames(uc);
-   }
-   errno = saved;
- }
-@@ -2246,6 +2293,13 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx, int fr
+       set_prop(g_nodes[platform].props, "model", model_data);
+       set_prop(g_nodes[platform].props, "compatible", compat_data);
++      if (id.target_type[0]) set_prop(g_nodes[platform].props, "target-type", target_data);
++      if (!model_num_data.s.empty()) set_prop(g_nodes[platform].props, "model-number", model_num_data);
++      if (!reg_model_data.s.empty()) set_prop(g_nodes[platform].props, "regulatory-model-number", reg_model_data);
      }
-     return;
-   }
-+  // A part of the dyld cache not fetched yet: the store fetches it, and the access goes again.
-+  if (sig == SIGSEGV || sig == SIGBUS) {
-+    const int saved_errno = errno;
-+    const bool fetched = fetch_fault(uc, reinterpret_cast<uint64_t>(si->si_addr));
-+    errno = saved_errno;
-+    if (fetched) return;
-+  }
-   if (sig == SIGSEGV) {
-     // Preserve host errno if a synchronous fault happens inside a kernel syscall helper.
-     const int saved_errno = errno;
-diff --git a/kernel/trap.cpp b/kernel/trap.cpp
-index 41955c7c6..63e09b414 100644
---- a/kernel/trap.cpp
-+++ b/kernel/trap.cpp
-@@ -13,6 +13,7 @@
- #include "darwin.h"
- #include "gen/trap_names.inc"
- #include "launch_boost.h"
-+#include "lazy.h"
- #include "log.h"
- #include "pthread_cancel.h"
- #include "signals.h"
-@@ -178,14 +179,21 @@ static void call(ucontext_t* uc) {
-   }
-   const bool cancelable = c.th != nullptr && is_cancelable_bsd(n, a[0]);
-   Sys r;
-+  auto run_bsd = [&] {
-+    Sys res = bsd(c, n, a);
-+    // The host's kernel read a part of the dyld cache not fetched yet: fetch it, and again.
-+    for (int i = 0; i < 4 && __builtin_expect(res.err == darwin::EFAULT_, 0) && lazy::fill_args(a, 6); ++i)
-+      res = bsd(c, n, a);
-+    return res;
-+  };
-   if (__builtin_expect(cancelable, 0)) {
-     pthread_cancel::CancelPointGuard cancel_guard(&c.th->cancel_flags);
-     // XNU's __pthread_testcancel(1) calls unix_syscall_return(EINTR) directly (carry=1, x0=EINTR)
-     // even for ulock_wait/ulock_wait2 with ULF_NO_ERRNO, while mid-wait interruption goes through
-     // ulock_result (carry=0, x0=-EINTR); verified against XNU in tests/abi/expected/pthread_cancel.txt.
--    r = cancel_guard.should_cancel_now() ? Sys::fail(darwin::EINTR_) : bsd(c, n, a);
-+    r = cancel_guard.should_cancel_now() ? Sys::fail(darwin::EINTR_) : run_bsd();
-   } else {
--    r = bsd(c, n, a);
-+    r = run_bsd();
-   }
-   ILOG(kTrap, "[%d] %s(%#llx, %#llx, %#llx, %#llx) = %s%#llx", c.th ? c.th->host_tid : 0,
-        bsd_name(n), (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2],
-diff --git a/kernel/vm.cpp b/kernel/vm.cpp
-index 0e0ccb67a..b42e19bb3 100644
---- a/kernel/vm.cpp
-+++ b/kernel/vm.cpp
-@@ -19,10 +19,12 @@
- 
- #include "commpage.h"
- #include "identity.h"
-+#include "lazy.h"
- #include "lock.h"
- #include "log.h"
- #include "maps_reader.h"
- #include "memobj.h"
-+#include "plain_pages.h"
- #include "shm.h"
- #include "signals.h"
- 
-@@ -480,6 +482,7 @@ uint64_t allocate(uint64_t len, uint64_t hint, uint64_t align, bool heap) {
- void release(uint64_t addr, uint64_t len) {
-   len = round_up(len);
-   memobj::on_unmap(addr, len);
-+  lazy::forget(addr, len);
-   note_ro_cache_write(addr, len);
-   ILOG(kVm, "release %#llx+%#llx", (unsigned long long)addr, (unsigned long long)len);
-   mmap(reinterpret_cast<void*>(addr), len, PROT_NONE,
-@@ -719,6 +722,7 @@ static int map_region(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t
-     return 3;
-   }
-   if (!claimed) mark(addr, len, true);
-+  if (!staged && prot == (PROT_READ | PROT_WRITE)) memobj::g_plain.add(addr, addr + len);
-   memobj::bump_maps_gen(addr, addr + len);
-   *addr_io = addr;
-   ILOG(kVm, "vm_map %s %#llx+%#llx flags %#x prot %d", staged ? "staged" : "anon", (unsigned long long)addr,
-@@ -777,14 +781,22 @@ int protect(uint64_t a, uint64_t size, int prot) {
-                            addr + len <= cur_reg.hi && !cur_reg.shared && (cur_reg.prot & PROT_EXEC);
-   memobj::on_protect(addr, len, prot);
-   struct BumpOnExit {
--    ~BumpOnExit() { memobj::bump_maps_gen(); }
--  } bump;
-+    uint64_t addr, len;
-+    int prot;
-+    ~BumpOnExit() {
-+      lazy::after_protect(addr, len, prot);  // the cache's holes stay PROT_NONE
-+      memobj::bump_maps_gen();
+     if (g_dt_root >= 0) {
+       set_prop(g_nodes[g_dt_root].props, "model", model_data);
+       set_prop(g_nodes[g_dt_root].props, "compatible", compat_data);
+-    }
+-    for (auto& n : g_nodes) {
+-      if (n.name != "product") continue;
+-      set_prop(n.props, "sub-product-type", model_data);
+-      set_prop(n.props, "fdr-product-type", model_data);
++      if (id.target_type[0]) set_prop(g_nodes[g_dt_root].props, "target-type", target_data);
++      if (!model_num_data.s.empty()) set_prop(g_nodes[g_dt_root].props, "model-number", model_num_data);
++      if (!reg_model_data.s.empty()) set_prop(g_nodes[g_dt_root].props, "regulatory-model-number", reg_model_data);
 +    }
-+  } bump{addr, len, prot};
-   void* at = reinterpret_cast<void*>(addr);
-   if (was_exec_ro) {
-     // Keep PROT_EXEC intact while a live private dyld_shared_cache code page is made writable
-     // so concurrent threads executing in the same 16 KiB page do not fault.
-     int rwx = prot | PROT_EXEC;
--    if (mprotect(at, len, rwx) == 0 || promote_private_exec_anon(at, addr, len, rwx)) return 0;
-+    if (mprotect(at, len, rwx) == 0 || promote_private_exec_anon(at, addr, len, rwx)) {
-+      bump.prot = rwx;  // what the lazy store gives a page back
-+      return 0;
-+    }
-   }
-   if (mprotect(at, len, prot) == 0) return 0;
-   // Recover from Android SELinux EACCES (FILE__EXECMOD) when restoring PROT_EXEC on a dirtied
-@@ -814,6 +826,7 @@ int deallocate(uint64_t a, uint64_t size) {
- bool write_code(uint64_t addr, const void* bytes, size_t n, bool cache_kept) {
-   uint64_t page = round_down(addr), len = round_up(addr + n) - page;
-   memobj::prepare_write(page, len);
-+  memobj::g_plain.forget(page, page + len);
-   if (!cache_kept) note_ro_cache_write(page, len);
-   void* at = reinterpret_cast<void*>(page);
-   if (mprotect(at, len, PROT_READ | PROT_WRITE | PROT_EXEC) == 0) {
-diff --git a/tests/host/identitytest.cpp b/tests/host/identitytest.cpp
-index b81611306..bc9982a13 100644
---- a/tests/host/identitytest.cpp
-+++ b/tests/host/identitytest.cpp
-@@ -251,21 +251,34 @@ int main() {
-   expect_model_refused("iPhone100,1");
-   expect_model_refused("iPhone19,2 ");
- 
--  for (const char* model : {"iPhone16,2", "iPhone19,2", "iPad17,3", "iPod9,1", "iPhone20,1"}) {
--    if (!identity::configure_device_model(model)) {
--      fprintf(stderr, "FAIL model %s: refused\n", model);
-+  struct ExpectedModel {
-+    const char* model;
-+    const char* board;
-+    const char* target;
-+    const char* host;
-+  };
-+  const ExpectedModel kModels[] = {
-+      {"iPhone16,2", "D84AP", "D84", "iPhone"},
-+      {"iPhone19,2", "V63AP", "V63", "iPhone"},
-+      {"iPad17,3", "J820AP", "J820", "iPad"},
-+      {"iPod9,1", "D27AP", "D27", "iPod"},
-+      {"iPhone20,1", "D27AP", "D27", "iPhone"},
-+  };
-+  for (const auto& exp : kModels) {
-+    if (!identity::configure_device_model(exp.model)) {
-+      fprintf(stderr, "FAIL model %s: refused\n", exp.model);
-       ++failures;
-       continue;
-     }
-     const auto& id = identity::get();
--    if (strcmp(id.machine, model) != 0 || strcmp(id.board, "D27AP") != 0 ||
--        strcmp(id.target_type, "D27") != 0 || strcmp(id.hostname, "iPhone") != 0 ||
-+    if (strcmp(id.machine, exp.model) != 0 || strcmp(id.board, exp.board) != 0 ||
-+        strcmp(id.target_type, exp.target) != 0 || strcmp(id.hostname, exp.host) != 0 ||
-         !identity::model_overridden()) {
-       fprintf(stderr, "FAIL model %s: got machine='%s' board='%s' target='%s' host='%s'\n",
--              model, id.machine, id.board, id.target_type, id.hostname);
-+              exp.model, id.machine, id.board, id.target_type, id.hostname);
-       ++failures;
-     } else {
--      printf("ok model %s\n", model);
-+      printf("ok model %s\n", exp.model);
++    if (identity::ios()) {
++      Value product_name_data;
++      product_name_data.t = Value::kData;
++      product_name_data.s = std::string(id.product_name);
++      product_name_data.s.push_back('\0');
++      Value marketing_name_data;
++      marketing_name_data.t = Value::kData;
++      marketing_name_data.s = std::string(id.marketing_name);
++      marketing_name_data.s.push_back('\0');
++      for (auto& n : g_nodes) {
++        if (n.name != "product") continue;
++        set_prop(n.props, "product-name", product_name_data);
++        set_prop(n.props, "product-description", product_name_data);
++        set_prop(n.props, "marketing-name", marketing_name_data);
++        set_prop(n.props, "sub-product-type", model_data);
++        set_prop(n.props, "fdr-product-type", model_data);
++      }
      }
    }
- 
-diff --git a/tests/host/panelvistest.cpp b/tests/host/panelvistest.cpp
-new file mode 100644
-index 000000000..6fde61ffa
---- /dev/null
-+++ b/tests/host/panelvistest.cpp
-@@ -0,0 +1,108 @@
-+// SPDX-License-Identifier: GPL-3.0-or-later
-+
-+// Host unit test for panel attachment visibility tracking (hostlink::panel_visible /
-+// wait_panel_visible) backed by the shared memory arena.
-+#include <pthread.h>
-+#include <unistd.h>
-+
-+#include <atomic>
-+#include <cstdarg>
-+#include <cstdio>
-+#include <cstdlib>
-+
-+#include "../../kernel/hostlink.h"
-+#include "../../kernel/shm.h"
-+#include "../../kernel/signals.h"
-+
-+namespace idroid {
-+void logf(const char*, ...) {}
-+[[noreturn]] void fatal(const char* fmt, ...) {
-+  va_list ap;
-+  va_start(ap, fmt);
-+  vfprintf(stderr, fmt, ap);
-+  va_end(ap);
-+  fputc('\n', stderr);
-+  abort();
-+}
-+int create_host_thread(pthread_t* t, const pthread_attr_t* a, void* (*fn)(void*), void* arg) {
-+  return pthread_create(t, a, fn, arg);
-+}
-+bool guest_signal_has_pending(ThreadHost* th) { return th && th->pending_sigs != 0; }
-+}  // namespace idroid
-+
-+static int fail(const char* what) {
-+  fprintf(stderr, "panelvistest: FAIL: %s\n", what);
-+  return 1;
-+}
-+
-+struct WaitArgs {
-+  uint32_t seen_gen;
-+  int timeout_ms;
-+  bool ok;
-+  bool vis;
-+  uint32_t gen;
-+};
-+
-+static void* waiter_thread(void* arg) {
-+  auto* a = static_cast<WaitArgs*>(arg);
-+  a->ok = idroid::hostlink::wait_panel_visible(a->seen_gen, a->timeout_ms, &a->vis, &a->gen);
-+  return nullptr;
-+}
-+
-+int main() {
-+  idroid::shm::init();
-+  idroid::hostlink::init_panel_visibility();
-+
-+  uint32_t gen = 0;
-+  // Starts visible at boot (gen 1) before any panel client connects.
-+  if (!idroid::hostlink::panel_visible(&gen) || gen != 1)
-+    return fail("initial state not visible gen=1");
-+
-+  // Waiting with seen=0 returns immediately with the initial visible state.
-+  bool vis = false;
-+  uint32_t wgen = 0;
-+  if (!idroid::hostlink::wait_panel_visible(0, 0, &vis, &wgen) || !vis || wgen != 1)
-+    return fail("seen=0 did not return initial visible state");
-+
-+  // Waiting with seen=1 times out cleanly when nothing changes.
-+  if (idroid::hostlink::wait_panel_visible(1, 20, &vis, &wgen))
-+    return fail("seen=1 unexpectedly woke without a transition");
-+
-+  // First and second clients connect: stays visible, generation unchanged.
-+  idroid::hostlink::panel_client_connected();
-+  idroid::hostlink::panel_client_connected();
-+  if (!idroid::hostlink::panel_visible(&gen) || gen != 1)
-+    return fail("connecting clients changed visible state");
-+
-+  // One client leaves while another remains: still visible.
-+  idroid::hostlink::panel_client_disconnected();
-+  if (!idroid::hostlink::panel_visible(&gen) || gen != 1)
-+    return fail("partial disconnect hid panel");
-+
-+  // Spawn a waiter before the last client disconnects; verify it wakes with visible=false.
-+  WaitArgs w1{1, 2000, false, true, 0};
-+  pthread_t t1;
-+  if (pthread_create(&t1, nullptr, waiter_thread, &w1) != 0) return fail("pthread_create t1");
-+  usleep(20000);
-+  idroid::hostlink::panel_client_disconnected();
-+  pthread_join(t1, nullptr);
-+  if (!w1.ok || w1.vis || w1.gen != 2) return fail("last disconnect did not wake waiter with hidden");
-+  if (idroid::hostlink::panel_visible(&gen) || gen != 2) return fail("state not hidden gen=2");
-+
-+  // Duplicate disconnect does not underflow or bump generation.
-+  idroid::hostlink::panel_client_disconnected();
-+  if (idroid::hostlink::panel_visible(&gen) || gen != 2) return fail("extra disconnect corrupted state");
-+
-+  // Spawn a waiter before a client reconnects; verify it wakes with visible=true.
-+  WaitArgs w2{2, 2000, false, false, 0};
-+  pthread_t t2;
-+  if (pthread_create(&t2, nullptr, waiter_thread, &w2) != 0) return fail("pthread_create t2");
-+  usleep(20000);
-+  idroid::hostlink::panel_client_connected();
-+  pthread_join(t2, nullptr);
-+  if (!w2.ok || !w2.vis || w2.gen != 3) return fail("reconnect did not wake waiter with visible");
-+  if (!idroid::hostlink::panel_visible(&gen) || gen != 3) return fail("state not visible gen=3");
-+
-+  printf("panelvistest: done\n");
-+  return 0;
-+}
-diff --git a/tests/host/test_gpu_block_return.py b/tests/host/test_gpu_block_return.py
-index e59d4d746..e12461297 100644
---- a/tests/host/test_gpu_block_return.py
-+++ b/tests/host/test_gpu_block_return.py
-@@ -63,6 +63,8 @@ struct Host {
-     assert(answered == posted);
-     cleared = offset;
-   }
-+  std::vector<int> held_block_fds_;
-+  bool release_dma_buf_block(uint64_t, uint64_t, int) { return true; }
- ''' + methods('  struct BlockReturn {', '  void release_loop()') + r'''
-   std::array<BlockReturn, kReturnSlots> returns_{};
-   std::vector<PendingSurfaceBlock> pending_surface_blocks_;
-diff --git a/kernel/crypto_check.cpp b/kernel/crypto_check.cpp
-new file mode 100644
-index 000000000..a299fae0b
---- /dev/null
-+++ b/kernel/crypto_check.cpp
-@@ -0,0 +1,122 @@
-+// SPDX-License-Identifier: GPL-3.0-or-later
-+
-+#include "crypto_check.h"
-+
-+#include <errno.h>
-+#include <fcntl.h>
-+#include <sys/auxv.h>
-+#include <sys/stat.h>
-+#include <unistd.h>
-+
-+#include <cstdint>
-+#include <cstdio>
-+#include <cstdlib>
-+#include <cstring>
-+
-+#include "log.h"
-+#include "path.h"
-+#include "vm.h"
-+
-+namespace idroid::crypto_check {
-+namespace {
-+
-+constexpr const char* kProgram = "/usr/libexec/cc_fips_test";
-+constexpr const char* kDir = "/private/var/idroid";
-+constexpr const char* kPassed = "/private/var/idroid/crypto-check";
-+constexpr const char* kPart = "/private/var/idroid/crypto-check.part";
-+
-+bool g_whole = false;
-+
-+bool key(char* out, size_t size) {
-+  char exe[512];
-+  const ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
-+  struct stat st;
-+  if (n <= 0 || stat("/proc/self/exe", &st) != 0) return false;
-+  exe[n] = 0;
-+  const auto* cache = reinterpret_cast<const uint8_t*>(vm::kSharedRegionBase);
-+  if (vm::is_free(vm::kSharedRegionBase, vm::kPage) || memcmp(cache, "dyld_v1", 7) != 0) return false;
-+  char uuid[33];
-+  for (int i = 0; i < 16; ++i) snprintf(uuid + 2 * i, 3, "%02x", cache[0x58 + i]);
-+  const int len = snprintf(out, size, "ikernel %s %lld %lld\ncache %s\nhwcap %lx %lx\n", exe,
-+                           static_cast<long long>(st.st_size), static_cast<long long>(st.st_mtime), uuid,
-+                           getauxval(AT_HWCAP), getauxval(AT_HWCAP2));
-+  return len > 0 && static_cast<size_t>(len) < size;
-+}
-+
-+bool passed(const char* want) {
-+  char host[path::kMax], have[1024];
-+  if (path::resolve(kPassed, true, host) != 0) return false;
-+  const int fd = open(host, O_RDONLY | O_CLOEXEC);
-+  if (fd < 0) return false;
-+  ssize_t total = 0;
-+  while (total < static_cast<ssize_t>(sizeof have)) {
-+    const ssize_t n = read(fd, have + total, sizeof have - static_cast<size_t>(total));
-+    if (n < 0) {
-+      if (errno == EINTR) continue;
-+      close(fd);
-+      return false;
-+    }
-+    if (n == 0) break;
-+    total += n;
-+  }
-+  close(fd);
-+  return total == static_cast<ssize_t>(strlen(want)) && memcmp(have, want, static_cast<size_t>(total)) == 0;
-+}
-+
-+}  // namespace
-+
-+void exec(const char* path, int& argc, char**& argv) {
-+  g_whole = false;
-+  if (strcmp(path, kProgram) != 0 || argc != 1 || !argv || !argv[0]) return;
-+  char now[1024];
-+  if (!key(now, sizeof now)) return;
-+  if (!passed(now)) {
-+    g_whole = true;
-+    return;
-+  }
-+  char** next = static_cast<char**>(calloc(3, sizeof(char*)));
-+  if (!next) return;
-+  char* flag = strdup("--disable");
-+  if (!flag) {
-+    free(next);
-+    return;
-+  }
-+  next[0] = argv[0];
-+  next[1] = flag;
-+  next[2] = nullptr;
-+  free(argv);
-+  argv = next;
-+  argc = 2;
-+  ILOG(kLoad, "crypto check: passed before, skipped");
-+}
-+
-+void exit(int status) {
-+  if (!g_whole || status != 0) return;
-+  g_whole = false;
-+  char now[1024], dir[path::kMax], part[path::kMax], file[path::kMax];
-+  if (!key(now, sizeof now) || path::resolve(kDir, true, dir) != 0) return;
-+  mkdir(dir, 0755);
-+  if (path::resolve(kPart, false, part) != 0 || path::resolve(kPassed, false, file) != 0) return;
-+  const int fd = open(part, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-+  if (fd < 0) return;
-+  const size_t len = strlen(now);
-+  size_t off = 0;
-+  bool ok = true;
-+  while (off < len) {
-+    const ssize_t w = write(fd, now + off, len - off);
-+    if (w < 0) {
-+      if (errno == EINTR) continue;
-+      ok = false;
-+      break;
-+    }
-+    if (w == 0) {
-+      ok = false;
-+      break;
-+    }
-+    off += static_cast<size_t>(w);
-+  }
-+  if (close(fd) != 0 || !ok || rename(part, file) != 0) unlink(part);
-+  else ILOG(kLoad, "crypto check: passed");
-+}
-+
-+}  // namespace idroid::crypto_check
-diff --git a/kernel/crypto_check.h b/kernel/crypto_check.h
-new file mode 100644
-index 000000000..b478a2a5f
---- /dev/null
-+++ b/kernel/crypto_check.h
-@@ -0,0 +1,11 @@
-+// SPDX-License-Identifier: GPL-3.0-or-later
-+// Caches /usr/libexec/cc_fips_test pass state across boots for the same
-+// ikernel binary, dyld shared cache UUID, and host ARM64 HWCAPs.
-+#pragma once
-+
-+namespace idroid::crypto_check {
-+
-+void exec(const char* path, int& argc, char**& argv);
-+void exit(int status);
-+
-+}  // namespace idroid::crypto_check
-diff --git a/kernel/flush.cpp b/kernel/flush.cpp
-new file mode 100644
-index 000000000..031509d48
---- /dev/null
-+++ b/kernel/flush.cpp
-@@ -0,0 +1,37 @@
-+// SPDX-License-Identifier: GPL-3.0-or-later
-+
-+#include "flush.h"
-+
-+#include <sys/mman.h>
-+#include <unistd.h>
-+
-+#include <algorithm>
-+
-+namespace idroid::flush {
-+
-+void present(uint64_t lo, uint64_t hi) {
-+  static const uint64_t page = static_cast<uint64_t>(sysconf(_SC_PAGESIZE));
-+  auto flush = [](uint64_t a, uint64_t b) {
-+    if (a < b) __builtin___clear_cache(reinterpret_cast<char*>(a), reinterpret_cast<char*>(b));
-+  };
-+  unsigned char in[1024];
-+  for (uint64_t at = lo & ~(page - 1); at < hi;) {
-+    const uint64_t end = std::min(at + sizeof in * page, (hi + page - 1) & ~(page - 1));
-+    if (mincore(reinterpret_cast<void*>(at), end - at, in) != 0) {
-+      flush(std::max(at, lo), std::min(end, hi));  // not known: all of it
-+      at = end;
-+      continue;
-+    }
-+    const size_t n = (end - at) / page;
-+    for (size_t i = 0; i < n;) {
-+      if (!(in[i] & 1)) { ++i; continue; }
-+      size_t j = i;
-+      while (j < n && (in[j] & 1)) ++j;
-+      flush(std::max(at + i * page, lo), std::min(at + j * page, hi));
-+      i = j;
-+    }
-+    at = end;
-+  }
-+}
-+
-+}  // namespace idroid::flush
-diff --git a/kernel/flush.h b/kernel/flush.h
-new file mode 100644
-index 000000000..02a8bdb9c
---- /dev/null
-+++ b/kernel/flush.h
-@@ -0,0 +1,15 @@
-+// SPDX-License-Identifier: GPL-3.0-or-later
-+
-+// Makes the processor see new code. A flush of a page that is not in memory yet brings it there, so a
-+// large area with little code in it (WebKit's 512 MB for JavaScript) would take memory for all of it.
-+#pragma once
-+
-+#include <cstdint>
-+
-+namespace idroid::flush {
-+
-+// Flushes the code of [lo, hi), a shared mapping: only its pages that are in memory. A page that comes
-+// later is flushed by Linux.
-+void present(uint64_t lo, uint64_t hi);
-+
-+}  // namespace idroid::flush
+ }
 diff --git a/kernel/lazy.cpp b/kernel/lazy.cpp
 new file mode 100644
 index 000000000..cd1952d7c
@@ -3721,6 +2832,389 @@ index 000000000..862c14693
 +void complete_signature(const char* host_path);
 +
 +}  // namespace idroid::lazy
+diff --git a/kernel/loader.cpp b/kernel/loader.cpp
+index 57b0731f5..5da2c372a 100644
+--- a/kernel/loader.cpp
++++ b/kernel/loader.cpp
+@@ -34,6 +34,7 @@
+ #include "darwin.h"
+ #include "gpu.h"
+ #include "isa_compat.h"
++#include "lazy.h"
+ #include "log.h"
+ #include "memobj.h"
+ #include "macho.h"
+@@ -373,6 +374,7 @@ void map_cache_file(const char* host_path, bool first) {
+     void* r = mmap(reinterpret_cast<void*>(cm.addr), cm.size, to_host_prot(cm.init_prot),
+                    MAP_PRIVATE | MAP_FIXED, fd, static_cast<off_t>(cm.file_off));
+     if (r == MAP_FAILED) fatal("map %s @%#llx: %s", host_path, (unsigned long long)cm.addr, strerror(errno));
++    lazy::add_mapping(cm.addr, cm.size, cm.file_off, to_host_prot(cm.init_prot), fd, host_path);
+     vm::mark(cm.addr, cm.size, true);
+     memobj::bump_maps_gen();
+     if ((cm.init_prot & 4) && g_nexec_maps < kMaxExecMaps) {
+@@ -543,6 +545,8 @@ void apply_cache_words(const char* host_dir, const char* file) {
+     words[count++] = {addr, static_cast<uint32_t>(w)};
+     line = *end ? end + 1 : end;
+   }
++  // Lazy store: the words' pages are fetched first (this runs before the fault handler).
++  for (int i = 0; i < count; i++) lazy::fill(words[i].addr, 4);
+   for (int i = 0; i < count; i++)
+     if (*reinterpret_cast<uint32_t*>(words[i].addr) != words[i].word &&
+         !vm::write_code(words[i].addr, &words[i].word, 4))
+@@ -591,9 +595,11 @@ void set_counter_rate() {
+       0x22C231B98,  // VoiceProcessor
+       0x2C0DB7CD8,  // caulk
+   };
++  // Lazy store: the constants' pages are fetched first (this runs before the fault handler).
+   auto holds = [](uint64_t addr, double v) {
+-    return vm::range_in_guest(addr, sizeof v) && !vm::is_free(addr, sizeof v) &&
+-           memcmp(reinterpret_cast<void*>(addr), &v, sizeof v) == 0;
++    if (!vm::range_in_guest(addr, sizeof v) || vm::is_free(addr, sizeof v)) return false;
++    lazy::fill(addr, sizeof v);
++    return memcmp(reinterpret_cast<void*>(addr), &v, sizeof v) == 0;
+   };
+   bool known = true;
+   for (uint64_t a : kSecondsPerTick) known = known && holds(a, 1 / kPhoneRate);
+@@ -837,6 +843,7 @@ bool read_tsd_index(int dir, int map, TSDSites& sites) {
+     const uint32_t reg = entry & 31;
+     if (pc >= g_corecrypto.lo && pc < g_corecrypto.hi) continue;
+     // Cache overlays may have replaced a site since preparation.
++    lazy::fill(pc, 4);
+     if (*reinterpret_cast<const uint32_t*>(pc) == (kMovFromX18 | reg)) sites.emplace_back(pc, reg);
+   }
+   return true;
+@@ -863,6 +870,7 @@ bool map_tsd_run(const TSDSites& patches, size_t begin, size_t end, vm::Range ma
+   // leave the original mapping intact for the ordinary patch path.
+   uint8_t buf[vm::kPage];
+   for (uint64_t page = lo; page < hi; page += vm::kPage) {
++    lazy::fill(page, sizeof buf);
+     memcpy(buf, reinterpret_cast<const void*>(page), sizeof buf);
+     while (begin < end && patches[begin].first < page + vm::kPage) {
+       memcpy(buf + (patches[begin].first - page), &patches[begin].second, 4);
+@@ -909,6 +917,7 @@ void patch_tsd_branches(TSDSites& patches, vm::Range mapping) {
+       for (size_t k = i; k < j; ++k) patches[pending++] = patches[k];
+     }
+     i = j;
++
+   }
+   patches.resize(pending);
+   patch_pages_words(patches);
+@@ -938,6 +947,7 @@ void patch_tsd_reads(int dir, const std::vector<vm::Range>& legacy) {
+     for (auto text : legacy) {
+       if (text.lo < r.lo || text.hi > r.hi) continue;
+       sites.clear();
++      lazy::fill(text.lo, text.hi - text.lo);
+       for (uint64_t pc = text.lo; pc + 4 <= text.hi; pc += 4) {
+         const uint32_t insn = *reinterpret_cast<const uint32_t*>(pc);
+         if (is_tsd_read(insn)) sites.emplace_back(pc, insn & 31);
+@@ -975,9 +985,13 @@ void patch_shared_cache_fast_svc(std::vector<vm::Range>& tsd_text, std::vector<T
+                     strcmp(name, "/usr/lib/system/libdispatch.dylib") == 0;
+     if (!do_tpidr && !do_tsd) continue;
+ 
++    // Lazy store: the image's header and code are fetched first (this runs before the fault
++    // handler).
++    lazy::fill(info.address, sizeof(uint32_t) * 8);
+     uint32_t mh[8];
+     memcpy(mh, reinterpret_cast<const void*>(info.address), sizeof mh);
+     if (mh[0] != 0xFEEDFACF || mh[5] > (1u << 20)) continue;
++    lazy::fill(info.address + 32, mh[5]);
+     const uint8_t* cmds = reinterpret_cast<const uint8_t*>(info.address + 32);
+ 
+     std::vector<uint64_t> svc_sites;
+@@ -1010,6 +1024,7 @@ void patch_shared_cache_fast_svc(std::vector<vm::Range>& tsd_text, std::vector<T
+                 tsd_text.push_back({saddr, saddr + ssize});
+             }
+             if (!do_tpidr) continue;
++            lazy::fill(saddr, ssize);
+             const auto* w = reinterpret_cast<const uint32_t*>(saddr);
+             uint64_t nw = ssize / 4;
+             for (uint64_t i = 0; i < nw; ++i) {
+@@ -1088,9 +1103,11 @@ vm::Range image_text(const char* name) {
+     struct { uint64_t address, mod_time, inode; uint32_t path_offset, pad; } info;
+     memcpy(&info, reinterpret_cast<const void*>(base + images[0] + idx * sizeof info), sizeof info);
+     if (strcmp(reinterpret_cast<const char*>(base + info.path_offset), name) != 0) continue;
++    lazy::fill(info.address, sizeof(uint32_t) * 8);  // Lazy store: before the fault handler.
+     uint32_t mh[8];
+     memcpy(mh, reinterpret_cast<const void*>(info.address), sizeof mh);
+     if (mh[0] != 0xFEEDFACF || mh[5] > (1u << 20)) return {};
++    lazy::fill(info.address + 32, mh[5]);
+     const uint8_t* cmds = reinterpret_cast<const uint8_t*>(info.address + 32);
+     for (uint32_t at = 0, k = 0; k < mh[4] && at + 8 <= mh[5]; ++k) {
+       uint32_t cmd = rd<uint32_t>(cmds + at), len = rd<uint32_t>(cmds + at + 4);
+@@ -1145,6 +1162,7 @@ void reserve_pacga_regions() {
+ 
+ }  // namespace
+ 
++
+ namespace {
+ struct KnownFile { uint64_t dev, ino; char path[path::kMax]; };
+ 
+@@ -1225,6 +1243,8 @@ void map_shared_cache(const char* guest_dir) {
+   g_cache_index.clear();
+   g_nexec_maps = 0;
+   snprintf(g_cache_dir, sizeof g_cache_dir, "%s", guest_dir);
++  lazy::reset();
++  lazy::start();
+   char host[path::kMax];
+   // Every process has the guest's cache mapped, whatever root chroot(2) gave it.
+   if (path::resolve_real(guest_dir, true, host) != 0) fatal("cache dir %s", guest_dir);
+@@ -1462,6 +1482,7 @@ void reset_and_map_shared_cache(const char* guest_dir) {
+   if (g_cache_ready && g_cache_metal == needs_metal() && g_cache_cpu_apps == needs_cpu_apps() &&
+       !vm::ro_cache_dirty() && strcmp(guest_dir, g_cache_dir) == 0) {
+     vm::reset_keeping(g_ro_ranges, g_nro_ranges);
++    lazy::drop_files();
+     g_nknown = 0;
+     register_file(g_cache.dev, g_cache.ino, cache_guest_path());
+     for (int f = 0; f < g_nwr_files; ++f) {
+@@ -1474,6 +1495,7 @@ void reset_and_map_shared_cache(const char* guest_dir) {
+                        MAP_PRIVATE | MAP_FIXED, fd, static_cast<off_t>(wm.file_off));
+         if (r == MAP_FAILED)
+           fatal("remap %s @%#llx: %s", g_wr_files[f], (unsigned long long)wm.addr, strerror(errno));
++        lazy::remap(wm.addr, wm.size, wm.file_off, to_host_prot(wm.init_prot), fd);
+         vm::mark(wm.addr, wm.size, true);
+       }
+       close(fd);
+@@ -1721,6 +1743,11 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
+   constexpr uint32_t kDylinker = 7;
+   if (int e = filetype == kDylinker ? path::resolve(guest_path, true, host, canonical)
+                                     : path::resolve_real(guest_path, true, host, canonical)) return e;
++  // A large executable of the lazy store comes in pieces (dyld, whose code is all scanned
++  // here, whole): its header and commands now, its segments' pieces when touched.
++  const bool pieces = filetype == 2 && lazy::partial(host);
++  if (pieces) lazy::fetch(host, 0, 64 << 10);
++  else lazy::complete(host);
+   trap::VolumeAccess opening(host);
+   if (!opening) return darwin::EBUSY_;
+   int fd = open(host, O_RDONLY | O_CLOEXEC);
+@@ -1733,6 +1760,11 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
+     close(fd);
+     return 8;  // ENOEXEC
+   }
++  // A fat file's slice header may lie past the first piece: fetched, then read again.
++  if (pieces && base > (64 << 10) - macho::kHeaderSize) {
++    lazy::fetch(host, base, macho::kHeaderSize);
++    if (pread(fd, hdr, sizeof hdr, static_cast<off_t>(base)) != sizeof hdr) { close(fd); return 8; }
++  }
+   const macho::Header header = macho::parse_header(hdr);
+   if (header.magic != macho::kMagic64 || header.cputype != macho::kCpuTypeArm64 ||
+       header.filetype != filetype) {
+@@ -1746,6 +1778,7 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
+     close(fd);
+     return 8;  // ENOEXEC
+   }
++  if (pieces) lazy::fetch(host, base + macho::kHeaderSize, sizeofcmds);
+   std::vector<uint8_t> command_bytes(sizeofcmds);
+   uint8_t* cmds = command_bytes.data();
+   if (!pread_all(fd, cmds, sizeofcmds, base + macho::kHeaderSize)) { close(fd); return 8; }
+@@ -1828,7 +1861,7 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
+   constexpr uint64_t kMaxPrefetchRo = readahead::kMaxExePrefetch;
+   if (filetype == 2) {
+     g_prefetch.count = 0;
+-    if (g_cache_ready && !g_cache_index.empty()) {
++    if (!lazy::enabled() && g_cache_ready && !g_cache_index.empty()) {
+       readahead::parse_macho_dylib_loads(cmds, ncmds, sizeofcmds, true, [&](std::string_view dep) {
+         const uint64_t dep_mh =
+             readahead::find_cache_image(g_cache_index.data(), g_cache_index.size(), g_cache.base, dep);
+@@ -1889,6 +1922,12 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
+               for (uint32_t i : *candidates) {
+                 if (rewrite_thread_read(w[i])) flush_word(w + i);
+               }
++            } else if (pieces) {
++              struct Seg { uint64_t vmaddr, fileoff; } seg{vmaddr, base + fileoff};
++              lazy::each_data(host, base + fileoff, filesize, [](uint64_t o, uint64_t n, void* ctx) {
++                auto* s = static_cast<Seg*>(ctx);
++                rewrite_tpidrro(s->vmaddr + (o - s->fileoff), n & ~3ull);
++              }, &seg);
+             } else {
+               rewrite_tpidrro(vmaddr, filesize);
+             }
+@@ -1939,7 +1978,8 @@ static int map_macho(const char* guest_path, uint32_t filetype, Image* out) {
+           }
+           if (!kept) mprotect(r, mapped, prot);
+           if (seq_scan) (void)madvise(r, mapped, MADV_NORMAL);
+-          if (filetype == 2 && !(initprot & 4) && (initprot & 1) &&
++          if (pieces) lazy::map_code(vmaddr, filesize, base + fileoff, prot, initprot & 4, host);
++          if (!pieces && !lazy::enabled() && filetype == 2 && !(initprot & 4) && (initprot & 1) &&
+               prefetched_ro < kMaxPrefetchRo) {
+             const uint64_t take = readahead::advise_willneed_chunked(
+                 reinterpret_cast<uint64_t>(r), mapped, kMaxPrefetchRo - prefetched_ro,
+@@ -1988,7 +2028,10 @@ int map_executable(const char* guest_path, Image* out) { return map_macho(guest_
+ int map_dylinker(const char* guest_path, Image* out) { return map_macho(guest_path, 7, out); }
+ 
+ void start_cache_prefetch() {
+-  if (!g_cache_ready || g_prefetch.count == 0) return;
++  // Streamed/lazy roots map unfetched dyld_shared_cache pages PROT_NONE.
++  // prefetch_worker_main runs on a host pthread (no ThreadHost/sigaltstack),
++  // so dereferencing cold Mach-O headers there causes a fatal recursive SIGSEGV.
++  if (!g_cache_ready || g_prefetch.count == 0 || lazy::enabled()) return;
+   uint32_t expected = CachePrefetchState::kIdle;
+   if (!g_prefetch.state.compare_exchange_strong(expected, CachePrefetchState::kRunning,
+                                                 std::memory_order_acq_rel))
+diff --git a/kernel/log.cpp b/kernel/log.cpp
+index 4cc0f19da..7752889fa 100644
+--- a/kernel/log.cpp
++++ b/kernel/log.cpp
+@@ -2,8 +2,11 @@
+ 
+ #include "log.h"
+ 
++#include <linux/falloc.h>
+ #include <sys/stat.h>
+ 
++#include <atomic>
++#include <cerrno>
+ #include <cstring>
+ 
+ #include <cstdio>
+@@ -66,6 +69,31 @@ bool is_log_file(int fd, const char* path) {
+   return r == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+ }
+ 
++namespace {
++// Keep the first kHead bytes and at least the last kTail bytes of ikernel.log
++// (LogShare.java reads both ends); punch a sparse hole between them so long
++// per-app recordings stay bounded to ~55 MiB on disk.
++constexpr off_t kHead = 16 << 20, kTail = 32 << 20, kStep = 4 << 20;
++std::atomic<uint32_t> g_written{0};
++std::atomic<off_t> g_hole_end{kHead};
++
++void trim_log(uint32_t bytes) {
++  constexpr uint32_t kLook = 1 << 20;
++  if (g_written.fetch_add(bytes, std::memory_order_relaxed) + bytes < kLook) return;
++  g_written.store(0, std::memory_order_relaxed);
++  const int before = errno;
++  struct stat st;
++  if (fstat(kLogFd, &st) == 0 && S_ISREG(st.st_mode)) {
++    const off_t end = (st.st_size - kTail) & ~off_t{0xffff};
++    const off_t from = g_hole_end.load(std::memory_order_relaxed);
++    if (end >= from + kStep &&
++        fallocate(kLogFd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, from, end - from) == 0)
++      g_hole_end.store(end, std::memory_order_relaxed);
++  }
++  errno = before;
++}
++}  // namespace
++
+ void vlogf(const char* fmt, va_list ap) {
+   char buf[4608];
+   int n = vsnprintf(buf, sizeof buf - 1, fmt, ap);
+@@ -74,6 +102,7 @@ void vlogf(const char* fmt, va_list ap) {
+   if (n == 0 || buf[n - 1] != '\n') buf[n++] = '\n';
+   ssize_t ignored = write(kLogFd, buf, n);
+   (void)ignored;
++  trim_log(static_cast<uint32_t>(n));
+ }
+ 
+ void logf(const char* fmt, ...) {
+diff --git a/kernel/main.cpp b/kernel/main.cpp
+index 39899817f..9d88ab95e 100644
+--- a/kernel/main.cpp
++++ b/kernel/main.cpp
+@@ -298,7 +298,10 @@ int main(int argc, char** argv) {
+                 !strcmp(program, "/sbin/launchd");
+     if (g_carplay) bluetooth::wireless_iap = true;
+   }
+-  if (device_model && !identity::configure_device_model(device_model)) usage();
++  if (device_model) {
++    if (!identity::configure_device_model(device_model)) usage();
++    commpage::set_cpu_family(identity::get().cpu_family);
++  }
+   if (display) {
+     if (!identity::configure_display(display)) usage();
+     // 和 --panel 共用显示时序更新，避免缩放后仍上报固件的原始尺寸。
+@@ -369,6 +372,7 @@ int main(int argc, char** argv) {
+   if (bluetooth::socket_path) bluetooth::audio::init();
+   trap::init_status_lock();  // serialize file status flag updates across guest processes
+   hostlink::init_brightness();  // before fork: guest backlight publishes into shm for the panel
++  hostlink::init_panel_visibility();  // before fork: panel client attachment state for guests
+   hostlink::init();
+   trap::init_ino_cache();  // before the first fork: shared fsgetpath/openbyid inode cache
+   // The disk images' volumes an earlier boot left: gone. Only by the macOS system's own boot
+diff --git a/kernel/memobj.cpp b/kernel/memobj.cpp
+index 478cb1be6..c38070316 100644
+--- a/kernel/memobj.cpp
++++ b/kernel/memobj.cpp
+@@ -29,6 +29,7 @@
+ 
+ #include "entry_maps.h"
+ #include "fileport.h"
++#include "flush.h"
+ #include "ipc.h"
+ #include "isa_compat.h"
+ #include "loader.h"
+@@ -37,10 +38,12 @@
+ #include "maps_reader.h"
+ #include "open_guard.h"
+ #include "path.h"
++#include "plain_pages.h"
+ #include "proc.h"
+ #include "region_notes.h"
+ #include "shm.h"
+ #include "signals.h"
++#include "lazy.h"
+ #include "vm.h"
+ 
+ namespace idroid::memobj {
+@@ -132,7 +135,7 @@ struct LocalMap {
+   bool immutable;     // true => entry_id is an immutable CoW snapshot
+ };
+ 
+-RegionNotes g_regions;
++Notes g_regions;
+ // The same kind of notes for what vm::map_anon has just made readable and writable, which only
+ // make_entry reads: Core Animation shares each new buffer it allocates (VM_SHARE), and a share
+ // of memory noted here needs no walk of /proc/self/maps for its protections. Kept apart from
+@@ -970,6 +973,7 @@ int read_guest_bytes(void* dst, uint64_t src, uint64_t len, Fault fault) {
+       off += static_cast<uint64_t>(got);
+       continue;
+     }
++    if (lazy::fill(src + off, 1)) continue;  // a part of the dyld cache not fetched yet
+     if (int kr = fault(src + off, got < 0 ? errno : EFAULT); kr) return kr;
+     const uint64_t skip = std::min(len - off, kHostPage - ((src + off) & (kHostPage - 1)));
+     memset(static_cast<uint8_t*>(dst) + off, 0, skip);
+@@ -1971,8 +1975,10 @@ bool handle_write_fault(int sig, int si_code, uint64_t pc, uint64_t addr) {
+ 
+ bool prepare_write(uint64_t addr, uint64_t len) {
+   if (!len) return false;
++  // A buffer in a part of the dyld cache not fetched yet: the host's kernel saw EFAULT.
++  const bool fetched = lazy::fill(addr, len);
+   bool changed = gpu::prepare_write(addr, len);
+-  if (g_cow_count.load(std::memory_order_relaxed) == 0) return changed;
++  if (g_cow_count.load(std::memory_order_relaxed) == 0) return changed || fetched;
+   uint64_t hi = addr + len;
+   if (hi < addr) return changed;
+   LocalGuard lg;
+@@ -1988,7 +1994,7 @@ bool prepare_write(uint64_t addr, uint64_t len) {
+     }
+   }
+   if (changed) bump_maps_gen();
+-  return changed;
++  return changed || fetched;
+ }
+ 
+ void note_region(uint64_t addr, uint64_t len) { g_regions.add(addr, addr + vm::round_up(len)); }
+@@ -2417,7 +2423,7 @@ int make_entry(uint64_t* size, uint64_t offset, uint32_t permission, uint32_t pa
+     bool fresh = false;
+     if (!want_copy) {
+       uint64_t flo = 0, fhi = 0;
+-      if (g_fresh.find(addr, &flo, &fhi) && addr + len <= fhi) {
++      if (g_plain.all(addr, addr + len) || (g_fresh.find(addr, &flo, &fhi) && addr + len <= fhi)) {
+         fresh = true;
+         if (g_local_count.load(std::memory_order_relaxed)) {
+           LocalGuard lg;
+@@ -3002,8 +3008,10 @@ int remap(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t flags, uint6
+       return 2;  // KERN_PROTECTION_FAILURE
+     }
+   }
+-  if (dst_prot & PROT_EXEC)
+-    clear_code_cache(addr, len);
++  if (dst_prot & PROT_EXEC) {
++    if (shared) flush::present(addr, addr + len);
++    else clear_code_cache(addr, len);
++  }
+   if (!shared) bump_maps_gen();
+   *addr_io = addr + off_in_page;
+   *cur = dst_prot;
 diff --git a/kernel/names.cpp b/kernel/names.cpp
 new file mode 100644
 index 000000000..fbe997258
@@ -3929,6 +3423,93 @@ index 000000000..9995e306f
 +long ask(const char* sock, const char* req, size_t n, char* reply, size_t cap);
 +
 +}  // namespace idroid::names
+diff --git a/kernel/path.cpp b/kernel/path.cpp
+index 59a623cc6..f3993229b 100644
+--- a/kernel/path.cpp
++++ b/kernel/path.cpp
+@@ -281,6 +281,19 @@ void fork_child() {
+   t_cwd.clear();
+ }
+ 
++namespace {
++bool (*g_make_name)(const char*);
++bool (*g_more_names)(const char*);
++}  // namespace
++
++void set_names(bool (*make)(const char*), bool (*more)(const char*)) {
++  g_make_name = make;
++  g_more_names = more;
++}
++
++bool more_names(const char* host_dir) { return g_more_names && g_more_names(host_dir); }
++
++
+ // Use only on hosts known to allow openat2 (some Android syscall filters
+ // predate it). Check the entire spelling on every lookup. In particular, no
+ // cached assumption about a writable directory survives a rename or symlink
+@@ -288,7 +301,7 @@ void fork_child() {
+ static bool direct_lookup(const char* path, size_t n, bool follow_last, char* host,
+                           struct stat* st_out, bool* have_st) {
+ #if defined(SYS_openat2) && defined(RESOLVE_NO_SYMLINKS)
+-  if (!darwin::g_macos_ssv || path[0] != '/' || n < 10 || path[n - 1] == '/') return false;
++  if (g_make_name || !darwin::g_macos_ssv || path[0] != '/' || n < 10 || path[n - 1] == '/') return false;
+   if (strncmp(path, "/Users/", 7) && strncmp(path, "/Applications/", 14) &&
+       strncmp(path, "/Library/", 9) && strncmp(path, "/private/var/", 13)) return false;
+   for (size_t i = 0; i < n; ++i) {
+@@ -395,6 +408,7 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
+   }
+   int links = 0;
+   size_t pos = 0;
++  bool lazy_gone = false;  // a component was not there: nothing under it is
+   while (true) {
+     while (pending[pos] == '/') ++pos;
+     if (!pending[pos]) break;
+@@ -420,7 +434,10 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
+     if (!append(out, &olen, pending + pos, n)) return darwin::ENAMETOOLONG_;
+     pos = end;
+     const bool firmlink = is_data_firmlink(out);
+-    if (last && !follow_last && !firmlink) break;
++    if (last && !follow_last && !firmlink) {
++      if (g_make_name && !lazy_gone && to_host(out, tmp)) g_make_name(tmp);
++      break;
++    }
+     // A lookup that may pass through no link is left to the walk below, which answers it.
+     const bool cacheable = !prefixed && !no_link_anywhere && is_cacheable_system_path(out, olen);
+     uint64_t ch = 0;
+@@ -446,12 +463,15 @@ static int resolve_impl(const char* guest, bool follow_last, char* host_out, cha
+     }
+     if (!to_host(out, tmp)) return darwin::ENAMETOOLONG_;
+     struct stat st;
+-    if (gone || lstat(tmp, &st) != 0) {
++    if (gone || (lstat(tmp, &st) != 0 &&
++                 (lazy_gone || errno != ENOENT || !g_make_name || !g_make_name(tmp) || lstat(tmp, &st) != 0))) {
++      lazy_gone = true;
+       // Nothing can appear on a Mac's sealed volume, so what is missing there stays so: dyld
+       // asks for every library of the shared cache by name, at each launch.
+       if (!gone && errno == ENOENT) {
+         gone = true;
+-        if (cacheable && darwin::g_macos_ssv) sys_cache_insert(out, olen, ch, cgen, 3, nullptr, 0);
++        if (cacheable && darwin::g_macos_ssv && !g_make_name)
++          sys_cache_insert(out, olen, ch, cgen, 3, nullptr, 0);
+       }
+       if (last && missing) *missing = gone;
+       // Once an intermediate component does not exist (ENOENT), none of its
+diff --git a/kernel/path.h b/kernel/path.h
+index 0dde29539..e59d194fc 100644
+--- a/kernel/path.h
++++ b/kernel/path.h
+@@ -207,6 +207,11 @@ int resolve_stat(const char* guest, bool follow_last, char* host_out, struct sta
+ // the sealed macOS system volume. Zero for a miss, a link or a mutable path.
+ uint64_t cached_sealed_directory_inode(const char* guest);
+ 
++// Lazy names (names.h): make has a host path that is not there made if it is listed; more says
++// whether entries of a host folder are not made yet. Null when there are none.
++void set_names(bool (*make)(const char*), bool (*more)(const char*));
++bool more_names(const char* host_dir);
++
+ // Resolved host paths. After link fails, return the Linux errno or zero for
+ // a shared WebKit cache body (NetworkCache on iOS, WebKitCache on macOS),
+ // /private/var/jb backups, same-directory target-derived `.tmp`, `.<uuid>`, or `_partial` staged
 diff --git a/kernel/plain_pages.h b/kernel/plain_pages.h
 new file mode 100644
 index 000000000..ff38e6fd7
@@ -4128,6 +3709,839 @@ index 000000000..dd1c0847f
 +int reserve(int fd, Store* store);
 +
 +}  // namespace idroid::prealloc
+diff --git a/kernel/proc.cpp b/kernel/proc.cpp
+index d73461f4f..d1e238c5d 100644
+--- a/kernel/proc.cpp
++++ b/kernel/proc.cpp
+@@ -47,6 +47,9 @@
+ #include <vector>
+ 
+ #include "commpage.h"
++#include "crypto_check.h"
++#include "lazy.h"
++#include "names.h"
+ #include "diskimage.h"
+ #include "cred.h"
+ #include "cpu_topo.h"
+@@ -640,6 +643,43 @@ void exec_affinity(const char* path) {
+ // The strings added to a program's environment, into `out` (room for 20): the --system-env
+ // ones, the --guest-env ones unless --only names other programs (some daemons do not survive
+ // a changed environment), and the panel's, which every program gets. Returns how many.
++bool user_app_executable(const char* gpath, size_t* app_prefix_len = nullptr) {
++  if (!gpath) return false;
++  const bool user_bundle = strncmp(gpath, "/var/containers/Bundle/Application/", 35) == 0 ||
++                           strncmp(gpath, "/private/var/containers/Bundle/Application/", 43) == 0;
++  if (!user_bundle || strstr(gpath, ".appex/") != nullptr || strstr(gpath, "/Frameworks/") != nullptr)
++    return false;
++  const char* app_dir = strstr(gpath, ".app/");
++  if (!app_dir) return false;
++  const size_t prefix_len = static_cast<size_t>((app_dir - gpath) + 5);
++  if (strchr(gpath + prefix_len, '/') != nullptr) return false;
++  if (app_prefix_len) *app_prefix_len = prefix_len;
++  return true;
++}
++
++bool system_ui_app_executable(const char* gpath) {
++  if (!gpath) return false;
++  if (strncmp(gpath, "/Applications/", 14) != 0) return false;
++  if (strstr(gpath, ".appex/") != nullptr || strstr(gpath, "/Frameworks/") != nullptr) return false;
++  const char* app_dir = strstr(gpath, ".app/");
++  if (!app_dir) return false;
++  const size_t prefix_len = static_cast<size_t>((app_dir - gpath) + 5);
++  return strchr(gpath + prefix_len, '/') == nullptr;
++}
++
++bool flutter_app_executable(const char* gpath) {
++  size_t prefix_len = 0;
++  if (!user_app_executable(gpath, &prefix_len)) return false;
++  char opt_out[path::kMax];
++  if (path::resolve("/private/var/idroid/allow-wide-gamut", true, opt_out) == 0 && access(opt_out, F_OK) == 0)
++    return false;
++  char fw_guest[path::kMax], fw_host[path::kMax];
++  const int written = snprintf(fw_guest, sizeof fw_guest, "%.*sFrameworks/Flutter.framework/Flutter",
++                               static_cast<int>(prefix_len), gpath);
++  if (written <= 0 || static_cast<size_t>(written) >= sizeof fw_guest) return false;
++  return path::resolve(fw_guest, true, fw_host) == 0 && access(fw_host, R_OK) == 0;
++}
++
+ int guest_env(const char* gpath, const char** out) {
+   int n = 0;
+   const bool traced = only_matches(gpath);
+@@ -724,6 +764,41 @@ int guest_env(const char* gpath, const char** out) {
+     if (path::resolve("/usr/libexec/idroid-sensors.dylib", true, host) == 0 && access(host, R_OK) == 0)
+       out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-sensors.dylib";
+   }
++  if (!strcmp(gpath, "/usr/libexec/idroid-daemon")) {
++    char host[path::kMax];
++    if (path::resolve("/usr/libexec/ipa-register.dylib", true, host) == 0 && access(host, R_OK) == 0)
++      out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/ipa-register.dylib";
++  }
++  const bool is_user_app = user_app_executable(gpath);
++  const bool is_ui_app = is_user_app || system_ui_app_executable(gpath);
++  if (is_ui_app) {
++    int sensors_idx = -1;
++    for (int i = 0; i < n; ++i) {
++      if (strcmp(out[i], "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-sensors.dylib") == 0) {
++        sensors_idx = i;
++      } else if (std::string_view(out[i]).starts_with("DYLD_INSERT_LIBRARIES=")) {
++        return n;
++      }
++    }
++    char no_back[path::kMax], no_clip[path::kMax], host[path::kMax];
++    const bool back_enabled =
++        !(path::resolve("/private/var/idroid/no-back-bridge", true, no_back) == 0 && access(no_back, F_OK) == 0);
++    const bool clip_enabled =
++        !(path::resolve("/private/var/idroid/no-clipboard-sync", true, no_clip) == 0 && access(no_clip, F_OK) == 0);
++    if ((back_enabled || clip_enabled) &&
++        path::resolve("/usr/libexec/ipabox-back.dylib", true, host) == 0 && access(host, R_OK) == 0) {
++      if (sensors_idx >= 0)
++        out[sensors_idx] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-sensors.dylib:/usr/libexec/ipabox-back.dylib";
++      else
++        out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/ipabox-back.dylib";
++    } else if (is_user_app && flutter_app_executable(gpath) &&
++               path::resolve("/usr/libexec/ipabox-flutter.dylib", true, host) == 0 && access(host, R_OK) == 0) {
++      if (sensors_idx >= 0)
++        out[sensors_idx] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-sensors.dylib:/usr/libexec/ipabox-flutter.dylib";
++      else
++        out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/ipabox-flutter.dylib";
++    }
++  }
+   return n;
+ }
+ 
+@@ -901,6 +976,39 @@ uint32_t pty_owner(unsigned n) {
+   return v ? v - 1 : cred().ruid;
+ }
+ 
++namespace {
++bool is_core_system_daemon(const char* base) {
++  if (!base || !*base) return true;
++  if (strncmp(base, "idroid-", 7) == 0 || strncmp(base, "ipabox-", 7) == 0) return true;
++  static constexpr const char* kCore[] = {
++      "launchd", "xpcproxy",
++      "ipa-launch", "ipa-board",
++      "logd", "logd_helper", "notifyd", "usermanagerd", "GSSCred",
++      "runningboardd", "containermanagerd", "containermanagerd_system",
++      "amfid", "cfprefsd", "keybagd", "configd", "powerd",
++      "distnoted", "fseventsd", "seld", "timed", "wifid", "bluetoothd",
++      "UserEventAgent", "aonsensed", "powerexceptionsd", "PerfPowerServices",
++      "WirelessRadioManagerd",
++  };
++  for (const char* name : kCore) {
++    if (strcmp(base, name) == 0) return true;
++  }
++  return false;
++}
++
++bool is_tweak_target_path(const char* p) {
++  if (!p) return false;
++  if (strcmp(p, "/System/Library/CoreServices/SpringBoard.app/SpringBoard") == 0) return true;
++  if (!strstr(p, ".app/")) return false;
++  return strncmp(p, "/Applications/", 14) == 0 ||
++         strncmp(p, "/System/Applications/", 21) == 0 ||
++         strncmp(p, "/var/containers/Bundle/Application/", 35) == 0 ||
++         strncmp(p, "/private/var/containers/Bundle/Application/", 43) == 0 ||
++         strncmp(p, "/var/jb/Applications/", 21) == 0 ||
++         strncmp(p, "/private/var/jb/Applications/", 29) == 0;
++}
++}  // namespace
++
+ // The daemons tweaks are loaded into, besides SpringBoard and the apps: those a tweak's
+ // filter names by executable. fwprep lists them before the boot (tools/fwprep/pkgjobs.go),
+ // one name a line; a tweak installed later reaches a daemon at the next boot.
+@@ -918,9 +1026,9 @@ void load_tweak_daemons() {
+   for (char* line = buf; line && *line && g->tweak_daemon_count < kMaxTweakDaemons;) {
+     char* nl = strchr(line, '\n');
+     if (nl) *nl = 0;
+-    // Never launchd, which every process hangs on, nor iDroid's own daemons.
++    // Never launchd, core boot daemons, or iDroid/IpaBox's own daemons.
+     if (*line && !strchr(line, '/') && strlen(line) < sizeof g->tweak_daemons[0].name &&
+-        strcmp(line, "launchd") != 0 && strncmp(line, "idroid-", 7) != 0) {
++        !is_core_system_daemon(line)) {
+       snprintf(g->tweak_daemons[g->tweak_daemon_count++].name, sizeof g->tweak_daemons[0].name, "%s", line);
+       logf("ikernel: tweaks may be loaded into %s", line);
+     }
+@@ -939,6 +1047,19 @@ uint8_t tweak_daemon(const char* gpath) {
+   return 0;
+ }
+ 
++bool tweaks_allowed_for_self() {
++  if (!g_tweaks_enabled || !g_packages_enabled || safe_mode_active()) return false;
++  if (!g_exe_path[0]) return false;
++  const char* base = strrchr(g_exe_path, '/');
++  base = base ? base + 1 : g_exe_path;
++  if (is_core_system_daemon(base)) return false;
++  if (is_tweak_target_path(g_exe_path)) return true;
++  if (!g) return false;
++  const uint8_t d = self().tweak_daemon ? self().tweak_daemon : tweak_daemon(g_exe_path);
++  return d != 0 &&
++         g->tweak_daemons[d - 1].crashes.load(std::memory_order_acquire) < kTweakDaemonCrashes;
++}
++
+ void init_first(int32_t pid) {
+   // Keep orphaned host children in this guest system, so its first process can reap
+   // them and release their tasks even when their original parent has already exited.
+@@ -1580,16 +1701,7 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
+       }
+     }
+ 
+-    auto is_tweak_target = [](const char* p) -> bool {
+-      if (strcmp(p, "/System/Library/CoreServices/SpringBoard.app/SpringBoard") == 0) return true;
+-      if (!strstr(p, ".app/")) return false;
+-      return strncmp(p, "/Applications/", 14) == 0 ||
+-             strncmp(p, "/System/Applications/", 21) == 0 ||
+-             strncmp(p, "/var/containers/Bundle/Application/", 35) == 0 ||
+-             strncmp(p, "/private/var/containers/Bundle/Application/", 43) == 0 ||
+-             strncmp(p, "/var/jb/Applications/", 21) == 0 ||
+-             strncmp(p, "/private/var/jb/Applications/", 29) == 0;
+-    };
++
+     auto host_exists = [](const char* gpath) -> bool {
+       char hp[path::kMax];
+       return path::resolve(gpath, true, hp) == 0 && access(hp, R_OK) == 0;
+@@ -1597,6 +1709,7 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
+     auto dir_has_dylib = [](const char* gdir) -> bool {
+       char hp[path::kMax];
+       if (path::resolve(gdir, true, hp) != 0) return false;
++      names::listing(hp);
+       DIR* dir = opendir(hp);
+       if (!dir) return false;
+       bool found = false;
+@@ -1655,8 +1768,10 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
+         }
+       }
+     }
++    const char* exe_base = strrchr(path_buf, '/');
++    exe_base = exe_base ? exe_base + 1 : path_buf;
+     if (systemhook_active && tweaks_opt_in && !safe_mode_env && !safe_mode_active &&
+-        is_springboard &&
++        (is_springboard || daemon_target) && !is_core_system_daemon(exe_base) &&
+         !host_exists("/var/mobile/.eksafemode") &&
+         !host_exists("/var/jb/var/mobile/.eksafemode") &&
+         !host_exists("/var/jb/usr/lib/ellekit/.safemode")) {
+@@ -1675,10 +1790,13 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
+         }
+         return false;
+       };
+-      if (root_has_loader(kRhRoot) || root_has_loader("/var/jb")) self().tweak_injected = true;
++      if (root_has_loader(kRhRoot) || root_has_loader("/var/jb")) {
++        self().tweak_injected = true;
++        if (daemon_target) self().tweak_daemon = daemon;
++      }
+     }
+     if (!systemhook_active && tweaks_opt_in && !safe_mode_env && !safe_mode_active &&
+-        (is_tweak_target(path_buf) || daemon_target) &&
++        (is_tweak_target_path(path_buf) || daemon_target) &&
+         !host_exists("/var/mobile/.eksafemode") &&
+         !host_exists("/var/jb/var/mobile/.eksafemode") &&
+         !host_exists("/var/jb/usr/lib/ellekit/.safemode")) {
+@@ -1752,6 +1870,7 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
+   trap::end_open_exec();
+   trap::reset_darwin_proc_prio();
+   ILOG(kLoad, "exec %s: fd0 %s", resolved, fcntl(0, F_GETFD) >= 0 ? "open" : "closed");
++  lazy::exec(resolved);
+   bsd_aio::reset();
+   gpu::reset();
+   loader::stop_cache_prefetch();
+@@ -1760,6 +1879,7 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
+   sysv_shm::release(self_pid());
+   iosurface::reset();
+   commpage::install();
++  crypto_check::exec(resolved, argc, argv);
+   loader::Image exe;
+   if (int e = loader::map_executable(resolved, &exe)) {
+     logf("ikernel: cannot load %s: errno %d", resolved, e);
+@@ -1915,11 +2035,12 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
+ 
+   ILOG(kLoad, "exec %s: dyld %#llx sp %#llx", resolved, (unsigned long long)dyld.entry,
+        (unsigned long long)sp);
++  lazy::record_cache();
+   threads::GuestRegs r{};
+   r.pc = dyld.entry;
+   r.sp = sp;
+   wait_task_hold();  // pid_suspend while this process was being made
+-  if (readahead::should_prefetch_app(resolved, spawned_as_app())) {
++  if (!lazy::enabled() && readahead::should_prefetch_app(resolved, spawned_as_app())) {
+     readahead::begin_launch_window();
+     loader::start_cache_prefetch();
+   }
+@@ -1990,6 +2111,7 @@ void on_exit(int status) {
+   if (g) {
+     if (self().pid == 1 || log_on(Log::kLoad))
+       logf("ikernel: pid %d (%s) exits, status %#x", self().pid, self().path, status);
++    crypto_check::exit(status);
+     if (Table::TweakDaemon* daemon =
+             self().tweak_injected && self().tweak_daemon ? &g->tweak_daemons[self().tweak_daemon - 1] : nullptr) {
+       // launchd starts a crashed daemon again; one that crashes with tweaks every time
+diff --git a/kernel/proc.h b/kernel/proc.h
+index ac883b634..63d474e75 100644
+--- a/kernel/proc.h
++++ b/kernel/proc.h
+@@ -669,6 +669,7 @@ extern const char* g_e_core_programs;
+ extern bool g_packages_enabled;  // read-only boot decision for the installer
+ extern bool g_tweaks_enabled;
+ bool safe_mode_active();         // true after SpringBoard crashes twice with tweaks
++bool tweaks_allowed_for_self();  // per-process check for kern.idroid.tweaks sysctl
+ // Writes the marker this boot's HomeReady reads and consumes to know why SpringBoard was put in
+ // safe mode: how many times it crashed with tweaks, whether the culprit is exact, and the
+ // culprit's path. A later boot clears any marker left over before it starts a fresh system, so
+diff --git a/kernel/signals.cpp b/kernel/signals.cpp
+index 73534982a..2fcb58884 100644
+--- a/kernel/signals.cpp
++++ b/kernel/signals.cpp
+@@ -45,6 +45,7 @@
+ #include "loader.h"
+ #include "lock.h"
+ #include "log.h"
++#include "lazy.h"
+ #include "memobj.h"
+ #include "proc.h"
+ #include "pthread_cancel.h"
+@@ -796,6 +797,11 @@ inline void call_stop(ThreadHost* th, ucontext_t* uc) {
+ 
+ inline void call_leave(ThreadHost* th, ucontext_t* uc) {
+   call_stop(th, uc);
++  // Apple ARM64's TPIDRRO_EL0 is read-only from EL0 (only mutated via set_cthread,
++  // which updates th->tsd). Restore x18 if guest assembly (e.g. anti-cheat) clobbered it.
++  if (th->tsd && uc->uc_mcontext.regs[18] != th->tsd) {
++    uc->uc_mcontext.regs[18] = th->tsd;
++  }
+   // Fast path after the SEQ_CST exchange above: skip atomic RMWs and signal delivery when
+   // no pending signal, autoreap state, or syscall restart/sigsuspend restore is active.
+   const uint32_t work =
+@@ -807,6 +813,19 @@ inline void call_leave(ThreadHost* th, ucontext_t* uc) {
+   if (__builtin_expect(work != 0, 0)) deliver_pending_guest_signal(th, uc);
+ }
+ 
++// lazy::on_fault, with the wait for the store counted as a system call: thread_suspend can take the
++// thread there, and the thread then stops before its access goes again.
++bool fetch_fault(ucontext_t* uc, uint64_t addr) {
++  ThreadHost* th = vm::in_guest(uc->uc_mcontext.pc) ? current_thread() : nullptr;
++  if (!th) return lazy::on_fault(addr);
++  call_enter(th, uc);
++  const bool fetched = lazy::on_fault(addr);
++  const int32_t was = __atomic_exchange_n(&th->call_state, 0, __ATOMIC_SEQ_CST);
++  if (was == 2 || load(&th->suspend_count) > 0) park(th, uc);
++  th->in_call = nullptr;
++  return fetched;
++}
++
+ }  // namespace
+ 
+ void stop_if_suspended(ThreadHost* th, ucontext_t* uc) {
+@@ -1641,6 +1660,33 @@ void log_guest_frames(uint64_t fp) {
+ 
+ namespace {
+ 
++// Async-signal-safe frame-pointer walk for host (libikernel.so) frames.
++void log_host_frames(const ucontext_t* uc) {
++  const uint64_t base = static_cast<uint64_t>(getauxval(AT_PHDR)) & ~0xfffull;
++  const uint64_t pc = uc->uc_mcontext.pc;
++  const uint64_t lr = uc->uc_mcontext.regs[30];
++  const uint64_t sp = uc->uc_mcontext.sp;
++  uint64_t fp = uc->uc_mcontext.regs[29];
++  auto off = [base](uint64_t a) -> uint64_t { return (base && a >= base) ? (a - base) : a; };
++  logf("  host pc %#llx (+%#llx) lr %#llx (+%#llx)",
++       (unsigned long long)pc, (unsigned long long)off(pc),
++       (unsigned long long)lr, (unsigned long long)off(lr));
++  const uint64_t stack_limit = sp + (256ull << 10);
++  if (stack_limit < sp) return;
++  for (int i = 0; i < 24 && (fp & 7) == 0 && fp >= sp && fp + 16 <= stack_limit && !vm::in_guest(fp); ++i) {
++    uint64_t pair[2];
++    memcpy(pair, reinterpret_cast<const void*>(fp), sizeof pair);
++    const uint64_t ret = pair[1] & 0x0000007FFFFFFFFFull;
++    logf("  host %2d %#llx (+%#llx)", i, (unsigned long long)ret, (unsigned long long)off(ret));
++    if (pair[0] <= fp || pair[0] + 16 > stack_limit) break;
++    fp = pair[0];
++  }
++}
++
++}  // namespace
++
++namespace {
++
+ // A C string of the guest's, for the log: up to cap - 1 bytes, as far as it can be read.
+ void read_guest_string(uint64_t addr, char* out, size_t cap) {
+   size_t n = 0;
+@@ -2054,6 +2100,10 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
+   int saved = errno;
+   int self = static_cast<int>(gettid());
+   if (si->si_code == SI_USER) {
++    const uint64_t host_base = static_cast<uint64_t>(getauxval(AT_PHDR)) & ~0xfffull;
++    logf("ikernel: thread dump (%s pid %d host_pid %d dsc_base %#llx host_base %#llx):",
++         g_exe_path, proc::self_pid(), static_cast<int>(getpid()),
++         (unsigned long long)loader::g_cache.base, (unsigned long long)host_base);
+     int fd = open("/proc/self/task", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+     char buf[4096];
+     for (long n; fd >= 0 && (n = syscall(SYS_getdents64, fd, buf, sizeof buf)) > 0;) {
+@@ -2079,6 +2129,7 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
+   ucontext_t* g = vm::in_guest(uc->uc_mcontext.pc) ? uc : th ? th->in_call : nullptr;
+   if (!g) {
+     logf("ikernel: thread %d (%s pid %d): not in guest code", self, g_exe_path, proc::self_pid());
++    log_host_frames(uc);
+   } else {
+     auto& m = g->uc_mcontext;
+     logf("ikernel: thread %d (%s pid %d): %s pc %#llx lr %#llx x16 %lld x0 %#llx x1 %#llx x2 %#llx", self,
+@@ -2086,6 +2137,7 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
+          (unsigned long long)m.regs[30], (long long)m.regs[16], (unsigned long long)m.regs[0],
+          (unsigned long long)m.regs[1], (unsigned long long)m.regs[2]);
+     log_guest_frames(m.regs[29]);
++    if (g != uc) log_host_frames(uc);
+   }
+   errno = saved;
+ }
+@@ -2106,7 +2158,10 @@ extern "C" void idroid_fast_svc_dispatch(ThreadHost* th, ucontext_t* uc) {
+ }
+ 
+ bool try_heal_zero_x18_tsd_fault(ucontext_t* uc, uint64_t faddr, uint64_t tsd) {
+-  if (!uc || !tsd || uc->uc_mcontext.regs[18] != 0 || faddr >= 0x1000) return false;
++  if (!uc || !tsd) return false;
++  const uint64_t bad_x18 = uc->uc_mcontext.regs[18];
++  if (bad_x18 == tsd) return false;
++  if (bad_x18 == 0 && faddr >= 0x1000) return false;
+   const uint64_t pc = uc->uc_mcontext.pc;
+   if ((pc & 3) || !vm::range_in_guest(pc, 4)) return false;
+   uint32_t insn = 0;
+@@ -2118,29 +2173,45 @@ bool try_heal_zero_x18_tsd_fault(ucontext_t* uc, uint64_t faddr, uint64_t tsd) {
+   const uint32_t rn = (insn >> 5) & 31;
+   if (rn >= 31) return false;
+   if (rn == 18) {
++    if (faddr < bad_x18 || (faddr - bad_x18) >= 0x2000) return false;
+     uc->uc_mcontext.regs[18] = tsd;
+     return true;
+   }
+   uint32_t cur_reg = rn;
+-  uint64_t expected_val = 0;
++  uint64_t add_offset = 0;
+   bool masked_low3 = false;
+-  for (uint32_t k = 1; k <= 6; ++k) {
++  for (uint32_t k = 1; k <= 24; ++k) {
+     if (pc < vm::guest_lo() + 4ull * k || !vm::range_in_guest(pc - 4ull * k, 4)) break;
+     uint32_t prev = 0;
+     if (!read_guest(pc - 4ull * k, &prev, sizeof prev)) break;
+-    if ((prev & 0x7c000000u) == 0x14000000u || (prev & 0xfe000000u) == 0x54000000u ||
+-        (prev & 0x7e000000u) == 0x34000000u || (prev & 0x7e000000u) == 0x36000000u ||
+-        (prev & 0xfe1ffc1fu) == 0xd61f0000u) {
++    // Stop on unconditional branches, indirect jumps, and returns.
++    if ((prev & 0xFC000000u) == 0x14000000u ||
++        (prev & 0xFE1FFC1Fu) == 0xD61F0000u ||
++        (prev & 0xFFFFFC1Fu) == 0xD65F0000u) {
+       break;
+     }
++    // Allow walking past calls (bl / blr) only when tracking a callee-saved register (x19..x28).
++    if ((prev & 0xFC000000u) == 0x94000000u ||
++        (prev & 0xFEFFF000u) == 0xD63F0000u) {
++      if (cur_reg < 19 || cur_reg > 28) break;
++      continue;
++    }
+     if (prev == (0xAA1203E0u | cur_reg)) {  // mov x<cur_reg>, x18 (rewritten mrs tpidrro_el0)
+-      if (uc->uc_mcontext.regs[rn] != expected_val) return false;
++      const uint64_t bad_base = (masked_low3 ? (bad_x18 & ~7ull) : bad_x18) + add_offset;
++      if (uc->uc_mcontext.regs[rn] != bad_base) return false;
++      if (faddr < bad_base || (faddr - bad_base) >= 0x2000) return false;
+       uc->uc_mcontext.regs[18] = tsd;
+-      uc->uc_mcontext.regs[rn] = (masked_low3 ? (tsd & ~7ull) : tsd) + expected_val;
++      uc->uc_mcontext.regs[rn] = (masked_low3 ? (tsd & ~7ull) : tsd) + add_offset;
+       return true;
+     }
++    if ((prev & 0xFFE0FFE0u) == 0xAA0003E0u && (prev & 31) == cur_reg) {  // mov xD, xS
++      const uint32_t rm = (prev >> 16) & 31;
++      if (rm >= 31) break;
++      cur_reg = rm;
++      continue;
++    }
+     if ((prev & 0xFFFFFC00u) == 0x927DF000u && (prev & 31) == cur_reg) {  // and xD, xS, #-8
+-      if (expected_val != 0) break;
++      if (add_offset != 0) break;
+       masked_low3 = true;
+       cur_reg = (prev >> 5) & 31;
+       if (cur_reg >= 31) break;
+@@ -2148,13 +2219,33 @@ bool try_heal_zero_x18_tsd_fault(ucontext_t* uc, uint64_t faddr, uint64_t tsd) {
+     }
+     if ((prev & 0xFF800000u) == 0x91000000u && (prev & 31) == cur_reg) {  // add xD, xS, #imm12
+       uint32_t sh = ((prev >> 22) & 1) ? 12u : 0u;
+-      expected_val += static_cast<uint64_t>((prev >> 10) & 0xfffu) << sh;
++      add_offset += static_cast<uint64_t>((prev >> 10) & 0xfffu) << sh;
+       cur_reg = (prev >> 5) & 31;
+       if (cur_reg >= 31) break;
+       continue;
+     }
+     if ((prev & 31) == cur_reg) break;
+   }
++  // Shared-cache fallback for non-zero clobbered x18 (e.g. anti-cheat writes 0xa51c to x18
++  // before calling into Foundation/CoreFoundation, where mov x21, x18 occurred in an earlier
++  // basic block or caller and the faulting load reads [x21, #0x1b8] -> 0xa6d4).
++  if (bad_x18 >= 0x100 &&
++      pc >= vm::kSharedRegionBase && pc < vm::kSharedRegionBase + 0x200000000ull) {
++    const uint64_t rval = uc->uc_mcontext.regs[rn];
++    bool matched = false;
++    bool masked = false;
++    if (rval == bad_x18) {
++      matched = true;
++    } else if (rval == (bad_x18 & ~7ull)) {
++      matched = true;
++      masked = true;
++    }
++    if (matched && faddr >= rval && (faddr - rval) < 0x2000) {
++      uc->uc_mcontext.regs[18] = tsd;
++      uc->uc_mcontext.regs[rn] = masked ? (tsd & ~7ull) : tsd;
++      return true;
++    }
++  }
+   return false;
+ }
+ 
+@@ -2269,6 +2360,13 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx, int fr
+     }
+     return;
+   }
++  // A part of the dyld cache not fetched yet: the store fetches it, and the access goes again.
++  if (sig == SIGSEGV || sig == SIGBUS) {
++    const int saved_errno = errno;
++    const bool fetched = fetch_fault(uc, reinterpret_cast<uint64_t>(si->si_addr));
++    errno = saved_errno;
++    if (fetched) return;
++  }
+   if (sig == SIGSEGV) {
+     // Preserve host errno if a synchronous fault happens inside a kernel syscall helper.
+     const int saved_errno = errno;
+diff --git a/kernel/trap.cpp b/kernel/trap.cpp
+index 41955c7c6..63e09b414 100644
+--- a/kernel/trap.cpp
++++ b/kernel/trap.cpp
+@@ -13,6 +13,7 @@
+ #include "darwin.h"
+ #include "gen/trap_names.inc"
+ #include "launch_boost.h"
++#include "lazy.h"
+ #include "log.h"
+ #include "pthread_cancel.h"
+ #include "signals.h"
+@@ -178,14 +179,21 @@ static void call(ucontext_t* uc) {
+   }
+   const bool cancelable = c.th != nullptr && is_cancelable_bsd(n, a[0]);
+   Sys r;
++  auto run_bsd = [&] {
++    Sys res = bsd(c, n, a);
++    // The host's kernel read a part of the dyld cache not fetched yet: fetch it, and again.
++    for (int i = 0; i < 4 && __builtin_expect(res.err == darwin::EFAULT_, 0) && lazy::fill_args(a, 6); ++i)
++      res = bsd(c, n, a);
++    return res;
++  };
+   if (__builtin_expect(cancelable, 0)) {
+     pthread_cancel::CancelPointGuard cancel_guard(&c.th->cancel_flags);
+     // XNU's __pthread_testcancel(1) calls unix_syscall_return(EINTR) directly (carry=1, x0=EINTR)
+     // even for ulock_wait/ulock_wait2 with ULF_NO_ERRNO, while mid-wait interruption goes through
+     // ulock_result (carry=0, x0=-EINTR); verified against XNU in tests/abi/expected/pthread_cancel.txt.
+-    r = cancel_guard.should_cancel_now() ? Sys::fail(darwin::EINTR_) : bsd(c, n, a);
++    r = cancel_guard.should_cancel_now() ? Sys::fail(darwin::EINTR_) : run_bsd();
+   } else {
+-    r = bsd(c, n, a);
++    r = run_bsd();
+   }
+   ILOG(kTrap, "[%d] %s(%#llx, %#llx, %#llx, %#llx) = %s%#llx", c.th ? c.th->host_tid : 0,
+        bsd_name(n), (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2],
+diff --git a/kernel/vm.cpp b/kernel/vm.cpp
+index b456d8e67..fc8b7ed08 100644
+--- a/kernel/vm.cpp
++++ b/kernel/vm.cpp
+@@ -19,10 +19,12 @@
+ 
+ #include "commpage.h"
+ #include "identity.h"
++#include "lazy.h"
+ #include "lock.h"
+ #include "log.h"
+ #include "maps_reader.h"
+ #include "memobj.h"
++#include "plain_pages.h"
+ #include "shm.h"
+ #include "signals.h"
+ 
+@@ -509,6 +511,7 @@ uint64_t allocate(uint64_t len, uint64_t hint, uint64_t align, bool heap) {
+ void release(uint64_t addr, uint64_t len) {
+   len = round_up(len);
+   memobj::on_unmap(addr, len);
++  lazy::forget(addr, len);
+   note_ro_cache_write(addr, len);
+   ILOG(kVm, "release %#llx+%#llx", (unsigned long long)addr, (unsigned long long)len);
+   mmap(reinterpret_cast<void*>(addr), len, PROT_NONE,
+@@ -748,6 +751,7 @@ static int map_region(uint64_t* addr_io, uint64_t size, uint64_t mask, uint32_t
+     return 3;
+   }
+   if (!claimed) mark(addr, len, true);
++  if (!staged && prot == (PROT_READ | PROT_WRITE)) memobj::g_plain.add(addr, addr + len);
+   memobj::bump_maps_gen(addr, addr + len);
+   *addr_io = addr;
+   ILOG(kVm, "vm_map %s %#llx+%#llx flags %#x prot %d", staged ? "staged" : "anon", (unsigned long long)addr,
+@@ -806,14 +810,22 @@ int protect(uint64_t a, uint64_t size, int prot) {
+                            addr + len <= cur_reg.hi && !cur_reg.shared && (cur_reg.prot & PROT_EXEC);
+   memobj::on_protect(addr, len, prot);
+   struct BumpOnExit {
+-    ~BumpOnExit() { memobj::bump_maps_gen(); }
+-  } bump;
++    uint64_t addr, len;
++    int prot;
++    ~BumpOnExit() {
++      lazy::after_protect(addr, len, prot);  // the cache's holes stay PROT_NONE
++      memobj::bump_maps_gen();
++    }
++  } bump{addr, len, prot};
+   void* at = reinterpret_cast<void*>(addr);
+   if (was_exec_ro) {
+     // Keep PROT_EXEC intact while a live private dyld_shared_cache code page is made writable
+     // so concurrent threads executing in the same 16 KiB page do not fault.
+     int rwx = prot | PROT_EXEC;
+-    if (mprotect(at, len, rwx) == 0 || promote_private_exec_anon(at, addr, len, rwx)) return 0;
++    if (mprotect(at, len, rwx) == 0 || promote_private_exec_anon(at, addr, len, rwx)) {
++      bump.prot = rwx;  // what the lazy store gives a page back
++      return 0;
++    }
+   }
+   if (mprotect(at, len, prot) == 0) return 0;
+   // Recover from Android SELinux EACCES (FILE__EXECMOD) when restoring PROT_EXEC on a dirtied
+@@ -843,6 +855,7 @@ int deallocate(uint64_t a, uint64_t size) {
+ bool write_code(uint64_t addr, const void* bytes, size_t n, bool cache_kept) {
+   uint64_t page = round_down(addr), len = round_up(addr + n) - page;
+   memobj::prepare_write(page, len);
++  memobj::g_plain.forget(page, page + len);
+   if (!cache_kept) note_ro_cache_write(page, len);
+   void* at = reinterpret_cast<void*>(page);
+   if (mprotect(at, len, PROT_READ | PROT_WRITE | PROT_EXEC) == 0) {
+diff --git a/tests/host/hookstests.c b/tests/host/hookstests.c
+index 037fa6388..a998c1139 100644
+--- a/tests/host/hookstests.c
++++ b/tests/host/hookstests.c
+@@ -205,6 +205,12 @@ static void testProgramsWithoutTweaks(void) {
+     assert(idroidNeverLoadsTweaks("GSSCred"));
+     assert(idroidNeverLoadsTweaks("usermanagerd"));
+     assert(idroidNeverLoadsTweaks("logd"));
++    assert(idroidNeverLoadsTweaks("logd_helper"));
++    assert(idroidNeverLoadsTweaks("ipabox-daemon"));
++    assert(idroidNeverLoadsTweaks("runningboardd"));
++    assert(idroidNeverLoadsTweaks("containermanagerd"));
++    assert(idroidNeverLoadsTweaks("amfid"));
++    assert(idroidNeverLoadsTweaks("cfprefsd"));
+     assert(!idroidNeverLoadsTweaks("SpringBoard"));
+     assert(!idroidNeverLoadsTweaks("GSSCredential"));
+ }
+diff --git a/tests/host/identitytest.cpp b/tests/host/identitytest.cpp
+index b81611306..9b81d010f 100644
+--- a/tests/host/identitytest.cpp
++++ b/tests/host/identitytest.cpp
+@@ -139,7 +139,7 @@ int main() {
+           if (!fgets(buf, sizeof buf, f)) buf[0] = 0;
+           fclose(f);
+         }
+-        if (!strstr(buf, "|iPad17,3|v2\n")) {
++        if (!strstr(buf, "|iPad17,3|v3\n")) {
+           fprintf(stderr, "FAIL overridden iPad marker: %s\n", buf);
+           ++ofails;
+         }
+@@ -251,21 +251,34 @@ int main() {
+   expect_model_refused("iPhone100,1");
+   expect_model_refused("iPhone19,2 ");
+ 
+-  for (const char* model : {"iPhone16,2", "iPhone19,2", "iPad17,3", "iPod9,1", "iPhone20,1"}) {
+-    if (!identity::configure_device_model(model)) {
+-      fprintf(stderr, "FAIL model %s: refused\n", model);
++  struct ExpectedModel {
++    const char* model;
++    const char* board;
++    const char* target;
++    const char* host;
++  };
++  const ExpectedModel kModels[] = {
++      {"iPhone16,2", "D84AP", "D84", "iPhone"},
++      {"iPhone19,2", "V63AP", "V63", "iPhone"},
++      {"iPad17,3", "J820AP", "J820", "iPad"},
++      {"iPod9,1", "D27AP", "D27", "iPod"},
++      {"iPhone20,1", "D27AP", "D27", "iPhone"},
++  };
++  for (const auto& exp : kModels) {
++    if (!identity::configure_device_model(exp.model)) {
++      fprintf(stderr, "FAIL model %s: refused\n", exp.model);
+       ++failures;
+       continue;
+     }
+     const auto& id = identity::get();
+-    if (strcmp(id.machine, model) != 0 || strcmp(id.board, "D27AP") != 0 ||
+-        strcmp(id.target_type, "D27") != 0 || strcmp(id.hostname, "iPhone") != 0 ||
++    if (strcmp(id.machine, exp.model) != 0 || strcmp(id.board, exp.board) != 0 ||
++        strcmp(id.target_type, exp.target) != 0 || strcmp(id.hostname, exp.host) != 0 ||
+         !identity::model_overridden()) {
+       fprintf(stderr, "FAIL model %s: got machine='%s' board='%s' target='%s' host='%s'\n",
+-              model, id.machine, id.board, id.target_type, id.hostname);
++              exp.model, id.machine, id.board, id.target_type, id.hostname);
+       ++failures;
+     } else {
+-      printf("ok model %s\n", model);
++      printf("ok model %s\n", exp.model);
+     }
+   }
+ 
+diff --git a/tests/host/iokittest.cpp b/tests/host/iokittest.cpp
+index 5872531c9..6d1d371dc 100644
+--- a/tests/host/iokittest.cpp
++++ b/tests/host/iokittest.cpp
+@@ -5072,13 +5072,23 @@ int main() {
+       g_test_mac = false;
+       g_test_model_overridden = true;
+       snprintf(g_test_identity.machine, sizeof g_test_identity.machine, "iPhone16,2");
++      snprintf(g_test_identity.board, sizeof g_test_identity.board, "D84AP");
++      snprintf(g_test_identity.target_type, sizeof g_test_identity.target_type, "D84");
++      snprintf(g_test_identity.product_name, sizeof g_test_identity.product_name, "iPhone 15 Pro Max");
++      snprintf(g_test_identity.marketing_name, sizeof g_test_identity.marketing_name, "iPhone 15 Pro Max");
++      snprintf(g_test_identity.model_number, sizeof g_test_identity.model_number, "MU683");
++      snprintf(g_test_identity.regulatory_model, sizeof g_test_identity.regulatory_model, "A2849");
+       iokit::set_serial("");
+ 
+       std::string match;
+       putCStr(match, "<dict><key>IONameMatch</key><string>product</string></dict>");
+       const uint64_t prodNode = ask_port(2873, mig::Kobj::kIoMain, 0, match);
+       const std::string wantModel("iPhone16,2\0", 11);
+-      const std::string wantCompat("D27AP\0iPhone16,2\0AppleARM\0", 26);
++      const std::string wantCompat("D84AP\0iPhone16,2\0AppleARM\0", 26);
++      const std::string wantTarget("D84\0", 4);
++      const std::string wantProductName("iPhone 15 Pro Max\0", 18);
++      const std::string wantModelNum("MU683\0", 6);
++      const std::string wantRegModel("A2849\0", 6);
+       auto check_b = [&](const char* label, uint32_t node, const char* key, const std::string& want) {
+         if (propBytes(node, key) != want) {
+           printf("FAIL device-model %s (%s)\n", label, key);
+@@ -5089,12 +5099,18 @@ int main() {
+         printf("FAIL device-model find product\n");
+         ++cfails;
+       } else {
++        check_b("product", static_cast<uint32_t>(prodNode), "product-name", wantProductName);
++        check_b("product", static_cast<uint32_t>(prodNode), "product-description", wantProductName);
++        check_b("product", static_cast<uint32_t>(prodNode), "marketing-name", wantProductName);
+         check_b("product", static_cast<uint32_t>(prodNode), "sub-product-type", wantModel);
+         check_b("product", static_cast<uint32_t>(prodNode), "fdr-product-type", wantModel);
+       }
+       for (auto [label, node] : {std::pair<const char*, uint32_t>{"ped", pedNode}, {"arm", armNode}}) {
+         check_b(label, node, "model", wantModel);
+         check_b(label, node, "compatible", wantCompat);
++        check_b(label, node, "target-type", wantTarget);
++        check_b(label, node, "model-number", wantModelNum);
++        check_b(label, node, "regulatory-model-number", wantRegModel);
+       }
+       fflush(stdout);
+       _exit(cfails ? 1 : 0);
+diff --git a/tests/host/panelvistest.cpp b/tests/host/panelvistest.cpp
+new file mode 100644
+index 000000000..6fde61ffa
+--- /dev/null
++++ b/tests/host/panelvistest.cpp
+@@ -0,0 +1,108 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++// Host unit test for panel attachment visibility tracking (hostlink::panel_visible /
++// wait_panel_visible) backed by the shared memory arena.
++#include <pthread.h>
++#include <unistd.h>
++
++#include <atomic>
++#include <cstdarg>
++#include <cstdio>
++#include <cstdlib>
++
++#include "../../kernel/hostlink.h"
++#include "../../kernel/shm.h"
++#include "../../kernel/signals.h"
++
++namespace idroid {
++void logf(const char*, ...) {}
++[[noreturn]] void fatal(const char* fmt, ...) {
++  va_list ap;
++  va_start(ap, fmt);
++  vfprintf(stderr, fmt, ap);
++  va_end(ap);
++  fputc('\n', stderr);
++  abort();
++}
++int create_host_thread(pthread_t* t, const pthread_attr_t* a, void* (*fn)(void*), void* arg) {
++  return pthread_create(t, a, fn, arg);
++}
++bool guest_signal_has_pending(ThreadHost* th) { return th && th->pending_sigs != 0; }
++}  // namespace idroid
++
++static int fail(const char* what) {
++  fprintf(stderr, "panelvistest: FAIL: %s\n", what);
++  return 1;
++}
++
++struct WaitArgs {
++  uint32_t seen_gen;
++  int timeout_ms;
++  bool ok;
++  bool vis;
++  uint32_t gen;
++};
++
++static void* waiter_thread(void* arg) {
++  auto* a = static_cast<WaitArgs*>(arg);
++  a->ok = idroid::hostlink::wait_panel_visible(a->seen_gen, a->timeout_ms, &a->vis, &a->gen);
++  return nullptr;
++}
++
++int main() {
++  idroid::shm::init();
++  idroid::hostlink::init_panel_visibility();
++
++  uint32_t gen = 0;
++  // Starts visible at boot (gen 1) before any panel client connects.
++  if (!idroid::hostlink::panel_visible(&gen) || gen != 1)
++    return fail("initial state not visible gen=1");
++
++  // Waiting with seen=0 returns immediately with the initial visible state.
++  bool vis = false;
++  uint32_t wgen = 0;
++  if (!idroid::hostlink::wait_panel_visible(0, 0, &vis, &wgen) || !vis || wgen != 1)
++    return fail("seen=0 did not return initial visible state");
++
++  // Waiting with seen=1 times out cleanly when nothing changes.
++  if (idroid::hostlink::wait_panel_visible(1, 20, &vis, &wgen))
++    return fail("seen=1 unexpectedly woke without a transition");
++
++  // First and second clients connect: stays visible, generation unchanged.
++  idroid::hostlink::panel_client_connected();
++  idroid::hostlink::panel_client_connected();
++  if (!idroid::hostlink::panel_visible(&gen) || gen != 1)
++    return fail("connecting clients changed visible state");
++
++  // One client leaves while another remains: still visible.
++  idroid::hostlink::panel_client_disconnected();
++  if (!idroid::hostlink::panel_visible(&gen) || gen != 1)
++    return fail("partial disconnect hid panel");
++
++  // Spawn a waiter before the last client disconnects; verify it wakes with visible=false.
++  WaitArgs w1{1, 2000, false, true, 0};
++  pthread_t t1;
++  if (pthread_create(&t1, nullptr, waiter_thread, &w1) != 0) return fail("pthread_create t1");
++  usleep(20000);
++  idroid::hostlink::panel_client_disconnected();
++  pthread_join(t1, nullptr);
++  if (!w1.ok || w1.vis || w1.gen != 2) return fail("last disconnect did not wake waiter with hidden");
++  if (idroid::hostlink::panel_visible(&gen) || gen != 2) return fail("state not hidden gen=2");
++
++  // Duplicate disconnect does not underflow or bump generation.
++  idroid::hostlink::panel_client_disconnected();
++  if (idroid::hostlink::panel_visible(&gen) || gen != 2) return fail("extra disconnect corrupted state");
++
++  // Spawn a waiter before a client reconnects; verify it wakes with visible=true.
++  WaitArgs w2{2, 2000, false, false, 0};
++  pthread_t t2;
++  if (pthread_create(&t2, nullptr, waiter_thread, &w2) != 0) return fail("pthread_create t2");
++  usleep(20000);
++  idroid::hostlink::panel_client_connected();
++  pthread_join(t2, nullptr);
++  if (!w2.ok || !w2.vis || w2.gen != 3) return fail("reconnect did not wake waiter with visible");
++  if (!idroid::hostlink::panel_visible(&gen) || gen != 3) return fail("state not visible gen=3");
++
++  printf("panelvistest: done\n");
++  return 0;
++}
 diff --git a/tests/host/plainpagestest.cpp b/tests/host/plainpagestest.cpp
 new file mode 100644
 index 000000000..6de51a1ba
@@ -4223,3 +4637,87 @@ index 000000000..6de51a1ba
 +  printf("%s\n", fails ? "FAILED" : "ALL OK");
 +  return fails != 0;
 +}
+diff --git a/tests/host/sysctltest.cpp b/tests/host/sysctltest.cpp
+index ae1dfe1d7..1dfb01bce 100644
+--- a/tests/host/sysctltest.cpp
++++ b/tests/host/sysctltest.cpp
+@@ -37,6 +37,7 @@ namespace idroid::proc {
+ bool g_packages_enabled = false;
+ bool g_tweaks_enabled = false;
+ bool safe_mode_active() { return false; }
++bool tweaks_allowed_for_self() { return g_tweaks_enabled && !safe_mode_active(); }
+ static Cred caller{};
+ static Info target{};
+ static char executable[path::kMax];
+@@ -104,6 +105,8 @@ bool wait_location(uint32_t, int, Fix*, uint32_t*, int64_t*, ThreadHost*) { retu
+ namespace hostlink {
+ bool sensor_interval_of(Sensor, uint32_t*) { return false; }
+ void sensor_interval(Sensor, uint32_t) {}
++bool panel_visible(uint32_t*) { return true; }
++bool wait_panel_visible(uint32_t, int, bool*, uint32_t*, ThreadHost*) { return false; }
+ }
+ namespace trap {
+ Sys resolve4(const uint64_t*) { return Sys::fail(darwin::ENOSYS_); }
+diff --git a/tests/host/test_gpu_block_return.py b/tests/host/test_gpu_block_return.py
+index e59d4d746..e12461297 100644
+--- a/tests/host/test_gpu_block_return.py
++++ b/tests/host/test_gpu_block_return.py
+@@ -63,6 +63,8 @@ struct Host {
+     assert(answered == posted);
+     cleared = offset;
+   }
++  std::vector<int> held_block_fds_;
++  bool release_dma_buf_block(uint64_t, uint64_t, int) { return true; }
+ ''' + methods('  struct BlockReturn {', '  void release_loop()') + r'''
+   std::array<BlockReturn, kReturnSlots> returns_{};
+   std::vector<PendingSurfaceBlock> pending_surface_blocks_;
+diff --git a/tests/host/threadinfotest.cpp b/tests/host/threadinfotest.cpp
+index a33e87f3e..2816bf565 100644
+--- a/tests/host/threadinfotest.cpp
++++ b/tests/host/threadinfotest.cpp
+@@ -2962,6 +2962,45 @@ int main() {
+                 uc_null.uc_mcontext.regs[18] == 0 && uc_null.uc_mcontext.regs[0] == 0,
+             "try_heal_zero_x18_tsd_fault rejects unrelated null store when x18 is cleared");
+ 
++      // Non-zero clobbered x18 (e.g. tersafe anti-cheat sets x18 = 0xa51c) with bl + callee-saved x21.
++      code[8] = 0xAA1203F5u;   // mov x21, x18 (rewritten mrs x21, tpidrro_el0)
++      code[9] = 0x94000001u;   // bl +4
++      code[10] = 0xF940DE80u;  // ldr x0, [x21, #0x1b8]
++      ucontext_t uc_nz{};
++      uc_nz.uc_mcontext.pc = gbase + 2048 + 40;
++      uc_nz.uc_mcontext.regs[18] = 0xa51cull;
++      uc_nz.uc_mcontext.regs[21] = 0xa51cull;
++      check(try_heal_zero_x18_tsd_fault(&uc_nz, 0xa6d4ull, 0x16fe00000ull) &&
++                uc_nz.uc_mcontext.regs[18] == 0x16fe00000ull &&
++                uc_nz.uc_mcontext.regs[21] == 0x16fe00000ull,
++            "try_heal_zero_x18_tsd_fault heals non-zero clobbered x18 across bl via callee-saved x21");
++
++      // Non-zero clobbered x18 inside shared-cache region when mov x21, x18 happened earlier.
++      const uint64_t sc_addr = vm::kSharedRegionBase + 0x5ffc80ull;
++      if (mmap(reinterpret_cast<void*>(vm::kSharedRegionBase + 0x5fc000ull), 0x8000,
++               PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) != MAP_FAILED) {
++        *reinterpret_cast<uint32_t*>(sc_addr) = 0xF940DE80u;  // ldr x0, [x21, #0x1b8]
++        ucontext_t uc_sc{};
++        uc_sc.uc_mcontext.pc = sc_addr;
++        uc_sc.uc_mcontext.regs[18] = 0xa51cull;
++        uc_sc.uc_mcontext.regs[21] = 0xa51cull;
++        check(try_heal_zero_x18_tsd_fault(&uc_sc, 0xa6d4ull, 0x16fe00000ull) &&
++                  uc_sc.uc_mcontext.regs[18] == 0x16fe00000ull &&
++                  uc_sc.uc_mcontext.regs[21] == 0x16fe00000ull,
++              "try_heal_zero_x18_tsd_fault heals non-zero clobbered x18 in shared cache fallback");
++        munmap(reinterpret_cast<void*>(vm::kSharedRegionBase + 0x5fc000ull), 0x8000);
++      }
++
++      // Unrelated wild-pointer crash when x18 is clobbered must NOT be masked.
++      ucontext_t uc_wild{};
++      uc_wild.uc_mcontext.pc = gbase + 2048 + 20;
++      uc_wild.uc_mcontext.regs[18] = 0xa51cull;
++      uc_wild.uc_mcontext.regs[0] = 0xdeadbeefull;
++      check(!try_heal_zero_x18_tsd_fault(&uc_wild, 0xdeadbeefull, 0x16fe00000ull) &&
++                uc_wild.uc_mcontext.regs[18] == 0xa51cull &&
++                uc_wild.uc_mcontext.regs[0] == 0xdeadbeefull,
++            "try_heal_zero_x18_tsd_fault rejects unrelated wild pointer when x18 is clobbered");
++
+       munmap(reinterpret_cast<void*>(gbase), 0x4000);
+     }
+ 

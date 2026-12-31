@@ -784,6 +784,11 @@ public class ContainerActivity extends Activity {
         }
         displayManager = (android.hardware.display.DisplayManager) getSystemService(DISPLAY_SERVICE);
         powerManager = getSystemService(android.os.PowerManager.class);
+        // Android's turn is cut, not animated: PanelView turns the picture back inside the window
+        // at once, so iOS's own rotation is the one animation (#5981).
+        WindowManager.LayoutParams winAttrs = getWindow().getAttributes();
+        winAttrs.rotationAnimation = WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT;
+        getWindow().setAttributes(winAttrs);
         orientationLock = new OrientationLockSync(
                 this,
                 this::syncRequestedOrientation,

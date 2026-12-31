@@ -149,18 +149,23 @@ final class Locales {
         cmd.add(root.getPath());
         cmd.add("-reducetransparency");
         cmd.add(want);
+        Process p = null;
         try {
             Pin.wrap(cmd);
-            Process p = new ProcessBuilder(cmd)
+            p = new ProcessBuilder(cmd)
                     .redirectErrorStream(true)
                     .redirectOutput(ProcessBuilder.Redirect.appendTo(new File(root.getParentFile(), "fwprep-locale.log")))
                     .start();
-            if (!BootWait.exited(p, 15)) p.destroy();
-            else if (p.exitValue() != 0) Log.w(TAG, "fwprep locale -reducetransparency failed (files/fwprep-locale.log)");
+            if (GuestFiles.awaitHelper(p, 15, "fwprep locale timed out") && p.exitValue() != 0)
+                Log.w(TAG, "fwprep locale -reducetransparency failed (files/fwprep-locale.log)");
         } catch (IOException e) {
-            Log.w(TAG, "cannot update Reduce Transparency", e);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+            Log.w(TAG, "cannot set Reduce Transparency", e);
+        } finally {
+            if (p != null) {
+                try { p.getInputStream().close(); } catch (IOException ignored) { }
+                try { p.getOutputStream().close(); } catch (IOException ignored) { }
+                try { p.getErrorStream().close(); } catch (IOException ignored) { }
+            }
         }
     }
 

@@ -40,7 +40,18 @@ import java.util.concurrent.TimeUnit;
 final class CameraLink implements Closeable {
     private static final String TAG = "IpaBoxCamera";
     static final int REQUEST = 71;
+    static final int CMD_STILL_FLASH_OFF = 1;
+    static final int CMD_STILL_FLASH_ON = 3;
+    static final int CMD_STILL_FLASH_AUTO = 4;
+    static final int CMD_ENABLE_SCENE_META = 5;
+    static final int CMD_TARGET_FPS = 6;
     private static final int LIMIT = 5;
+
+    static boolean isStillCommand(int cmd) {
+        return cmd == CMD_STILL_FLASH_OFF
+                || cmd == CMD_STILL_FLASH_ON
+                || cmd == CMD_STILL_FLASH_AUTO;
+    }
 
     private final Context appContext;
     private volatile Activity activity;
@@ -51,7 +62,12 @@ final class CameraLink implements Closeable {
 
     private static final class Client {
         final LocalSocket socket;
+        final int peerPid;
         final boolean front;
+        final boolean wide;
+        volatile boolean sceneMetaEnabled;
+        volatile int requestedMinFps;
+        volatile int requestedMaxFps;
         boolean asked; // UI thread only, once per guest connection
         final CameraMetering.Point point = new CameraMetering.Point();
         int bias;
@@ -60,13 +76,20 @@ final class CameraLink implements Closeable {
         Size lockedSourcePreview;
         Size lockedSourceStill;
 
-        Client(LocalSocket socket, boolean front) {
+        Client(LocalSocket socket, int peerPid, boolean front, boolean wide) {
             this.socket = socket;
+            this.peerPid = peerPid;
             this.front = front;
+            this.wide = wide;
         }
     }
 
     private LocalSocket bound;
+    private final java.util.Set<LocalSocket> encoders = new java.util.HashSet<>();
+    private final java.util.Set<LocalSocket> zoomPeers = new java.util.HashSet<>();
+    private long zoomEpoch;
+    private volatile long currentZoomEpoch;
+    private volatile float activeMaxGuestZoom = 1.0f;
     private volatile Client current;
     private volatile boolean closed;
     private volatile boolean paused;
@@ -184,18 +207,90 @@ final class CameraLink implements Closeable {
     private void handleClient(LocalSocket peer) {
         Client client = null;
         try (LocalSocket socket = peer) {
-            if (socket.getPeerCredentials().getUid() != android.os.Process.myUid()) return;
+            android.net.Credentials creds = socket.getPeerCredentials();
+            if (creds.getUid() != android.os.Process.myUid()) return;
+            int peerPid = creds.getPid();
             socket.setSoTimeout(5000);
             java.io.InputStream in = new LocalSocketInput(socket.getInputStream());
             int mode = in.read();
-            if (mode != 5 && mode != 7) return;
+            if (mode == VideoEncoderLink.MODE_CAMERA_AVC
+                    || mode == VideoEncoderLink.MODE_SCREEN_HEVC
+                    || mode == VideoEncoderLink.MODE_CARPLAY_AVC) {
+                int cameraRate = 30;
+                synchronized (this) {
+                    if (closed) return;
+                    encoders.add(socket);
+                    if (mode == VideoEncoderLink.MODE_CAMERA_AVC && !paused && current != null
+                            && current.peerPid == peerPid && current.requestedMaxFps >= 60) {
+                        cameraRate = 60;
+                    }
+                }
+                try {
+                    VideoEncoderLink.serve(socket, mode, cameraRate);
+                } finally {
+                    synchronized (this) {
+                        encoders.remove(socket);
+                    }
+                }
+                return;
+            }
+            if (mode == 10) {
+                final Client owner;
+                final long peerEpoch;
+                synchronized (this) {
+                    if (closed) return;
+                    owner = current;
+                    peerEpoch = zoomEpoch;
+                    if (owner == null || owner.front) {
+                        byte[] unavailable = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
+                                .putFloat(1.0f).array();
+                        socket.getOutputStream().write(unavailable);
+                        return;
+                    }
+                    zoomPeers.add(socket);
+                }
+                try {
+                    float maxZoom = activeMaxGuestZoom;
+                    if (peerEpoch != currentZoomEpoch) return;
+                    byte[] handshake = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
+                            .putFloat(maxZoom).array();
+                    socket.getOutputStream().write(handshake);
+                    socket.setSoTimeout(0);
+                    int tag;
+                    while ((tag = in.read()) == 1) {
+                        byte[] raw = new byte[4];
+                        if (!readFully(in, raw)) break;
+                        float zoom = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).getFloat();
+                        if (Float.isFinite(zoom) && zoom > 0f) {
+                            handler.post(() -> {
+                                if (peerEpoch == currentZoomEpoch && current == owner && activeSource != null) {
+                                    activeSource.setGuestZoom(zoom);
+                                }
+                            });
+                        }
+                    }
+                } finally {
+                    synchronized (this) {
+                        zoomPeers.remove(socket);
+                    }
+                }
+                return;
+            }
+            if (mode != 5 && mode != 6 && mode != 7) return;
             socket.setSoTimeout(0);
-            client = new Client(socket, mode == 7);
+            client = new Client(socket, peerPid, mode == 7, mode == 6);
             Client previous;
+            java.util.List<LocalSocket> staleZoomPeers = null;
             synchronized (this) {
                 if (closed) return;
                 previous = current;
                 current = client;
+                currentZoomEpoch = ++zoomEpoch;
+                activeMaxGuestZoom = 1.0f;
+                if (!zoomPeers.isEmpty()) staleZoomPeers = new java.util.ArrayList<>(zoomPeers);
+            }
+            if (staleZoomPeers != null) {
+                for (LocalSocket zp : staleZoomPeers) disconnect(zp);
             }
             if (previous != null) {
                 handler.post(() -> releaseSourceIf(previous));
@@ -211,8 +306,18 @@ final class CameraLink implements Closeable {
             DataInputStream commands = new DataInputStream(in);
             for (;;) {
                 int command = commands.read();
-                if (command == 1) handler.post(() -> captureStill(active));
-                else if (command >= 128) {
+                if (isStillCommand(command)) {
+                    final int flashMode = command;
+                    handler.post(() -> captureStill(active, flashMode));
+                } else if (command == CMD_ENABLE_SCENE_META) {
+                    active.sceneMetaEnabled = true;
+                } else if (command == CMD_TARGET_FPS) {
+                    int minFps = commands.readUnsignedByte();
+                    int maxFps = commands.readUnsignedByte();
+                    active.requestedMinFps = minFps;
+                    active.requestedMaxFps = maxFps;
+                    handler.post(() -> applyTargetFps(active, minFps, maxFps));
+                } else if (command >= 128) {
                     int width = commands.readUnsignedShort(), height = commands.readUnsignedShort();
                     handler.post(() -> meter(active, command, width, height));
                 } else if (command == CameraMetering.CLEAR_POINT || command >= 64) {
@@ -227,14 +332,33 @@ final class CameraLink implements Closeable {
             if (client != null) {
                 Client finishing = client;
                 boolean wasCurrent;
+                java.util.List<LocalSocket> staleZoomPeers = null;
                 synchronized (this) {
                     wasCurrent = (current == finishing);
-                    if (wasCurrent) current = null;
+                    if (wasCurrent) {
+                        current = null;
+                        currentZoomEpoch = ++zoomEpoch;
+                        activeMaxGuestZoom = 1.0f;
+                        if (!zoomPeers.isEmpty()) staleZoomPeers = new java.util.ArrayList<>(zoomPeers);
+                    }
+                }
+                if (staleZoomPeers != null) {
+                    for (LocalSocket zp : staleZoomPeers) disconnect(zp);
                 }
                 if (wasCurrent) Log.i(TAG, "stream ended" + (paused ? " while away" : ""));
                 if (wasCurrent) handler.post(() -> releaseSourceIf(finishing));
             }
         }
+    }
+
+    private static boolean readFully(InputStream in, byte[] dst) throws IOException {
+        int off = 0;
+        while (off < dst.length) {
+            int n = in.read(dst, off, dst.length - off);
+            if (n < 0) return false;
+            off += n;
+        }
+        return true;
     }
 
     private boolean requiresPermissionForConfiguredMode() {
@@ -349,7 +473,7 @@ final class CameraLink implements Closeable {
         activeSource = createSource(mode);
         final CameraFrameSource startedSource = activeSource;
 
-        startedSource.start(client.front, client.lockedSourcePreview, client.lockedSourceStill,
+        startedSource.start(client.front, client.wide, client.lockedSourcePreview, client.lockedSourceStill,
                 new CameraFrameSource.FrameSink() {
                     @Override
                     public void onConfigured(
@@ -373,8 +497,12 @@ final class CameraLink implements Closeable {
                                 client.sentWireStill = new Size(wireStillW, wireStillH);
                                 client.lockedSourcePreview = new Size(sourcePreviewW, sourcePreviewH);
                                 client.lockedSourceStill = new Size(sourceStillW, sourceStillH);
+                                activeMaxGuestZoom = client.front ? 1.0f : startedSource.maxGuestZoom();
                                 if (client.point.hasPoint() || client.bias != 0) {
                                     startedSource.updateMetering(client.point, client.bias, client.point.hasPoint());
+                                }
+                                if (client.requestedMaxFps > 0 || client.requestedMinFps > 0) {
+                                    startedSource.setTargetFps(client.requestedMinFps, client.requestedMaxFps);
                                 }
                             } catch (IOException e) {
                                 disconnect(client.socket);
@@ -385,6 +513,8 @@ final class CameraLink implements Closeable {
                                 || client.sentWireStill.getHeight() != wireStillH) {
                             Log.w(TAG, "Stream dimensions changed mid-session; disconnecting");
                             disconnect(client.socket);
+                        } else {
+                            activeMaxGuestZoom = client.front ? 1.0f : startedSource.maxGuestZoom();
                         }
                     }
 
@@ -465,9 +595,14 @@ final class CameraLink implements Closeable {
                 });
     }
 
-    private void captureStill(Client client) {
+    private void captureStill(Client client, int flashMode) {
         if (current != client || activeClient != client || activeSource == null) return;
-        activeSource.requestStill();
+        activeSource.requestStill(flashMode);
+    }
+
+    private void applyTargetFps(Client client, int minFps, int maxFps) {
+        if (current != client || activeClient != client || activeSource == null) return;
+        activeSource.setTargetFps(minFps, maxFps);
     }
 
     private void meter(Client client, int command, int width, int height) {
@@ -600,6 +735,7 @@ final class CameraLink implements Closeable {
     private void releaseSource() {
         activeClient = null;
         activeMode = -1;
+        activeMaxGuestZoom = 1.0f;
         if (activeSource != null) {
             activeSource.stop();
             activeSource = null;
@@ -655,16 +791,26 @@ final class CameraLink implements Closeable {
 
     @Override public void close() {
         Client peer;
+        java.util.List<LocalSocket> openEncoders;
+        java.util.List<LocalSocket> openZoomPeers;
         synchronized (this) {
             if (closed) return;
             closed = true;
             peer = current;
             current = null;
+            currentZoomEpoch = ++zoomEpoch;
+            activeMaxGuestZoom = 1.0f;
+            openEncoders = new java.util.ArrayList<>(encoders);
+            encoders.clear();
+            openZoomPeers = new java.util.ArrayList<>(zoomPeers);
+            zoomPeers.clear();
             shutdown(bound);  // wake accept(); the listener thread owns the descriptors
             bound = null;
             notifyAll();
         }
         if (peer != null) disconnect(peer.socket);
+        for (LocalSocket enc : openEncoders) disconnect(enc);
+        for (LocalSocket zp : openZoomPeers) disconnect(zp);
         CameraManager manager = appContext.getSystemService(CameraManager.class);
         if (manager != null) manager.unregisterAvailabilityCallback(availability);
         releaseNow();

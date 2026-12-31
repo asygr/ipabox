@@ -34,6 +34,7 @@ import java.util.function.BooleanSupplier;
 final class BluetoothCarPlay extends BroadcastReceiver {
     // Device role of the Wireless iAP service observed on 24B156. The
     // guest-facing accessory end uses the complementary UUID in BluetoothSink.
+    private static final String TAG = "IpaBoxCarPlay";
     private static final UUID DEVICE = UUID.fromString("00000000-deca-fade-deca-deafdecacafe");
     private static final long REATTACH_WINDOW_MS = 90_000L;
     private static final long PENDING_RETIRE_MS = 1_500L;
@@ -89,6 +90,7 @@ final class BluetoothCarPlay extends BroadcastReceiver {
                     });
             BluetoothAdapter adapter = BluetoothLink.adapter(activity);
             if (adapter == null || !adapter.isEnabled()) {
+                android.util.Log.w(TAG, "CarPlay listener needs an enabled Bluetooth adapter");
                 close();
                 return;
             }
@@ -99,8 +101,10 @@ final class BluetoothCarPlay extends BroadcastReceiver {
                     null, Context.RECEIVER_EXPORTED);
             registered = true;
             main.postDelayed(timeout, BluetoothDiscovery.BondWindow.VISIBLE_SECONDS * 1000L);
+            android.util.Log.i(TAG, "CarPlay listening for Wireless iAP");
             new Thread(() -> accept(adapter), "bt-carplay-listen").start();
         } catch (RuntimeException unavailable) {
+            android.util.Log.w(TAG, "CarPlay listener unavailable", unavailable);
             close();
         }
     }
@@ -108,27 +112,61 @@ final class BluetoothCarPlay extends BroadcastReceiver {
     private void accept(BluetoothAdapter adapter) {
         try (BluetoothServerSocket listener = adapter.listenUsingRfcommWithServiceRecord("Wireless iAP", DEVICE)) {
             server = listener;
+            android.util.Log.i(TAG, "Wireless iAP RFCOMM listening");
             if (!active()) return;
             while (active()) {
                 BluetoothSocket incoming = listener.accept();
                 if (incoming == null) break;
+                android.util.Log.i(TAG, "Wireless iAP RFCOMM connection accepted");
                 if (!main.post(() -> offer(incoming))) release(incoming);
             }
         } catch (IOException | RuntimeException unavailable) {
-            if (active()) main.post(this::close);
+            if (active()) {
+                android.util.Log.w(TAG, "Wireless iAP RFCOMM listener failed", unavailable);
+                main.post(this::close);
+            }
         }
     }
 
     private static boolean bonded(BluetoothSocket s) {
+        return bondRefusal(s) == null;
+    }
+
+    // Reads each Bluetooth value once so the refusal log matches the check that rejected the socket (#5809).
+    static String bondRefusal(BluetoothSocket s) {
         BluetoothDevice peer = s.getRemoteDevice();
-        return s.isConnected() && s.getConnectionType() == BluetoothSocket.TYPE_RFCOMM
-                && peer != null && peer.getBondState() == BluetoothDevice.BOND_BONDED
-                && (Build.VERSION.SDK_INT < 37 || peer.getBondStatus(BluetoothDevice.TRANSPORT_BREDR) != null);
+        boolean connected = s.isConnected();
+        if (!connected) return "bond check failed (connected=false)";
+        int type = s.getConnectionType();
+        if (type != BluetoothSocket.TYPE_RFCOMM) {
+            return "bond check failed (connected=true type=" + type + ")";
+        }
+        if (peer == null) return "bond check failed (connected=true type=" + type + " bondState=no-device)";
+        int state = peer.getBondState();
+        if (state != BluetoothDevice.BOND_BONDED) {
+            return "bond check failed (connected=true type=" + type + " bondState=" + state + ")";
+        }
+        if (Build.VERSION.SDK_INT >= 37) {
+            Object bredr = peer.getBondStatus(BluetoothDevice.TRANSPORT_BREDR);
+            if (bredr == null) {
+                return "bond check failed (connected=true type=" + type + " bondState=" + state
+                        + " getBondStatus(BREDR)=null)";
+            }
+        }
+        return null;
     }
 
     private void offer(BluetoothSocket socket) {
         try {
-            if (active() && acceptAllowed.getAsBoolean() && BluetoothLink.permitted(activity) && bonded(socket)) {
+            String refusal = null;
+            if (!active()) refusal = "inquiry ended";
+            else if (!acceptAllowed.getAsBoolean()) refusal = "panel is not in front";
+            else if (!BluetoothLink.permitted(activity)) refusal = "Bluetooth permission not granted";
+            else {
+                String bondRefusal = bondRefusal(socket);
+                if (bondRefusal != null) refusal = bondRefusal;
+            }
+            if (refusal == null) {
                 Session live = activeSession;
                 BluetoothDevice peer = socket.getRemoteDevice();
                 if (live != null && peer != null && peer.equals(live.peer)) {
@@ -142,9 +180,13 @@ final class BluetoothCarPlay extends BroadcastReceiver {
                     }
                 }
                 release(incoming.replace(socket));
+                android.util.Log.i(TAG, "CarPlay accessory offered");
                 return;
             }
-        } catch (RuntimeException unavailable) { }
+            android.util.Log.i(TAG, "CarPlay connection refused: " + refusal);
+        } catch (RuntimeException unavailable) {
+            android.util.Log.w(TAG, "CarPlay connection check failed", unavailable);
+        }
         release(socket);
     }
 

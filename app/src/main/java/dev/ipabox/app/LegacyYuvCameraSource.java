@@ -45,6 +45,11 @@ final class LegacyYuvCameraSource implements CameraFrameSource {
 
     private int generation;
     private boolean running;
+    private boolean front;
+    private boolean wide;
+    private int targetMinFps;
+    private int targetMaxFps;
+    private float maxZoom = 1.0f;
     private FrameSink sink;
 
     private CameraDevice camera;
@@ -174,12 +179,20 @@ final class LegacyYuvCameraSource implements CameraFrameSource {
     }
 
     @Override
-    @SuppressLint("MissingPermission")
     public void start(boolean front, Size lockedPreview, Size lockedStill, FrameSink sink) {
+        start(front, false, lockedPreview, lockedStill, sink);
+    }
+
+    @Override
+    @SuppressLint("MissingPermission")
+    public void start(boolean front, boolean wide, Size lockedPreview, Size lockedStill, FrameSink sink) {
         stop();
+        this.front = front;
+        this.wide = wide;
         this.sink = sink;
         this.running = true;
         this.pendingPreviewShots = 0;
+        this.maxZoom = 1.0f;
         final int opened = ++generation;
 
         CameraManager manager = appContext.getSystemService(CameraManager.class);
@@ -188,8 +201,8 @@ final class LegacyYuvCameraSource implements CameraFrameSource {
             return;
         }
         try {
-            boolean preferWide = !front && ContainerDevice.current(appContext).isPhone()
-                    && ContainerSettings.isCameraPreferWideEnabled(appContext);
+            boolean preferWide = !front && (wide || (ContainerDevice.current(appContext).isPhone()
+                    && ContainerSettings.isCameraPreferWideEnabled(appContext)));
             CameraSelection<String> selection = new CameraSelection<>(
                     front ? CameraSelection.Request.FRONT
                             : preferWide ? CameraSelection.Request.PREFER_WIDE : CameraSelection.Request.BACK);
@@ -239,6 +252,12 @@ final class LegacyYuvCameraSource implements CameraFrameSource {
                         }
                         camera = device;
                         cameraInfo = info;
+                        if (!front && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            Range<Float> zRange = info.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+                            if (zRange != null && zRange.getUpper() != null && zRange.getUpper() > 1.0f) {
+                                maxZoom = zRange.getUpper();
+                            }
+                        }
                         cameraRotation = rotation;
                         copyRotation = softwareRotation;
                         rotationDegrees = degrees;
@@ -280,14 +299,38 @@ final class LegacyYuvCameraSource implements CameraFrameSource {
 
     @Override
     public void requestStill() {
+        requestStill(CameraLink.CMD_STILL_FLASH_OFF);
+    }
+
+    @Override
+    public void requestStill(int flashMode) {
         if (!running || session == null) return;
         if (stillReader == null) {
             pendingPreviewShots++;
             return;
         }
         try {
-            CaptureRequest shot = request(CameraDevice.TEMPLATE_STILL_CAPTURE, stillReader.getSurface());
-            session.capture(shot, new CameraCaptureSession.CaptureCallback() {
+            CaptureRequest.Builder builder = requestBuilder(CameraDevice.TEMPLATE_STILL_CAPTURE, stillReader.getSurface());
+            if (!front && !torchOn && cameraInfo != null) {
+                Boolean hasFlash = cameraInfo.get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+                if (Boolean.TRUE.equals(hasFlash)) {
+                    int[] aeModes = cameraInfo.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES);
+                    if (flashMode == CameraLink.CMD_STILL_FLASH_ON) {
+                        if (hasAeMode(aeModes, CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH)) {
+                            builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH);
+                            builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF);
+                        } else {
+                            builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
+                            builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_SINGLE);
+                        }
+                    } else if (flashMode == CameraLink.CMD_STILL_FLASH_AUTO
+                            && hasAeMode(aeModes, CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH)) {
+                        builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH);
+                        builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF);
+                    }
+                }
+            }
+            session.capture(builder.build(), new CameraCaptureSession.CaptureCallback() {
                 @Override
                 public void onCaptureFailed(CameraCaptureSession s, CaptureRequest req, CaptureFailure failure) {
                     if (running && sink != null) sink.onError(false);
@@ -296,6 +339,45 @@ final class LegacyYuvCameraSource implements CameraFrameSource {
         } catch (CameraAccessException | IllegalStateException e) {
             if (sink != null) sink.onError(true);
         }
+    }
+
+    @Override
+    public void setTargetFps(int minFps, int maxFps) {
+        targetMinFps = minFps;
+        targetMaxFps = maxFps;
+        if (session == null || camera == null || reader == null || cameraInfo == null) return;
+        try {
+            session.setRepeatingRequest(request(CameraDevice.TEMPLATE_PREVIEW, reader.getSurface()), null, handler);
+        } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
+            Log.w(TAG, "Cannot update target FPS", e);
+        }
+    }
+
+    @Override
+    public float maxGuestZoom() {
+        return maxZoom;
+    }
+
+    @Override
+    public void setGuestZoom(float zoom) {
+        if (front || Build.VERSION.SDK_INT < Build.VERSION_CODES.R || cameraInfo == null) return;
+        Range<Float> range = cameraInfo.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+        if (range == null || range.getLower() == null || range.getUpper() == null) return;
+        float clamped = Math.max(range.getLower(), Math.min(range.getUpper(), zoom));
+        if (zoomRatio != null && Math.abs(zoomRatio - clamped) < 0.005f) return;
+        zoomRatio = clamped;
+        if (session == null || camera == null || reader == null) return;
+        try {
+            session.setRepeatingRequest(request(CameraDevice.TEMPLATE_PREVIEW, reader.getSurface()), null, handler);
+        } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
+            Log.w(TAG, "Cannot update zoom ratio", e);
+        }
+    }
+
+    private static boolean hasAeMode(int[] modes, int target) {
+        if (modes == null) return false;
+        for (int m : modes) if (m == target) return true;
+        return false;
     }
 
     @Override
@@ -494,6 +576,24 @@ final class LegacyYuvCameraSource implements CameraFrameSource {
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && zoomRatio != null) {
             builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio);
+        }
+        if (cameraInfo != null && targetMaxFps > 0) {
+            Range<Integer>[] fpsRanges = cameraInfo.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+            if (fpsRanges != null && fpsRanges.length > 0) {
+                int maxCap = targetMaxFps >= 60 ? 60 : 30;
+                Range<Integer> best = null;
+                for (Range<Integer> r : fpsRanges) {
+                    int lo = r.getLower();
+                    int hi = r.getUpper();
+                    if (hi > maxCap) continue;
+                    if (best == null || hi > best.getUpper() || (hi == best.getUpper() && lo > best.getLower())) {
+                        best = r;
+                    }
+                }
+                if (best != null) {
+                    builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, best);
+                }
+            }
         }
         if (torchOn) builder.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH);
         applyMetering(builder);

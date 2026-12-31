@@ -1481,15 +1481,29 @@ static void* listen_main(void* arg) {
   pthread_mutex_lock(&g_lock);
   hint_init_for_tid((int32_t)syscall(SYS_gettid));
   pthread_mutex_unlock(&g_lock);
+  char name[64];
+  const size_t n = ipabox_display_socket_name(name, sizeof name);
+  if (n == 0) return NULL;
   struct sockaddr_un sa = {0};
   sa.sun_family = AF_UNIX;
-  const size_t n = strlen(IPABOX_DISPLAY_LINK_NAME);
-  memcpy(sa.sun_path + 1, IPABOX_DISPLAY_LINK_NAME, n);
-  int ls = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
-  if (ls < 0 || bind(ls, (struct sockaddr*)&sa, (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + n)) != 0 ||
-      listen(ls, 1) != 0) {
-    LOGI("display link: cannot listen: %s", strerror(errno));
-    if (ls >= 0) close(ls);
+  memcpy(sa.sun_path + 1, name, n);
+  const socklen_t len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + n);
+  int ls = -1;
+  for (int tries = 0; tries < 25; ++tries) {
+    ls = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (ls < 0) break;
+    if (bind(ls, (struct sockaddr*)&sa, len) == 0 && listen(ls, 1) == 0) break;
+    int why = errno;
+    close(ls);
+    ls = -1;
+    if (why != EADDRINUSE) {
+      errno = why;
+      break;
+    }
+    usleep(200000);
+  }
+  if (ls < 0) {
+    LOGI("display link: cannot listen on @%s: %s", name, strerror(errno));
     return NULL;
   }
   for (;;) {

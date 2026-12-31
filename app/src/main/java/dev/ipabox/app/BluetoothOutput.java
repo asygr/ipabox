@@ -48,9 +48,18 @@ final class BluetoothOutput implements BluetoothSink.Output, Runnable {
     private final LocalSocket socket;
     private final FileDescriptor fd;
     private final int generation;
+    private static final class TrackHandle {
+        final AudioTrack track;
+        int refs = 1;  // owned by BluetoothOutput.track until retired by pause()
+
+        TrackHandle(AudioTrack track) {
+            this.track = track;
+        }
+    }
+
     private volatile boolean stopped;
     private volatile boolean blurred; // the panel has lost its focus since this link opened
-    private AudioTrack track;
+    private TrackHandle track; // guarded by this
     private long nextRouteCheckAtMs;
     private AudioFocusRequest focusRequest;
     private int focusGeneration;
@@ -371,8 +380,16 @@ final class BluetoothOutput implements BluetoothSink.Output, Runnable {
         }
     }
 
+    private void releaseRef(TrackHandle handle) {
+        boolean destroy;
+        synchronized (this) {
+            destroy = --handle.refs == 0;
+        }
+        if (destroy) handle.track.release();
+    }
+
     @Override public void play(int rate, short[] samples, int count) throws IOException {
-        AudioTrack player;
+        TrackHandle handle;
         boolean checkRoute;
         float gain;
         boolean needVolumeUpdate;
@@ -385,7 +402,7 @@ final class BluetoothOutput implements BluetoothSink.Output, Runnable {
                         rate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT);
                 int bufBytes = Math.max(Math.max(minBytes, 4), rate * BUFFER_MS / 1000 * 4);
                 bufBytes += (4 - bufBytes % 4) % 4;
-                track = new AudioTrack.Builder()
+                AudioTrack created = new AudioTrack.Builder()
                         .setAudioAttributes(MEDIA)
                         .setAudioFormat(new AudioFormat.Builder()
                                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
@@ -395,25 +412,33 @@ final class BluetoothOutput implements BluetoothSink.Output, Runnable {
                         .setTransferMode(AudioTrack.MODE_STREAM)
                         .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_NONE)
                         .build();
-                if (!track.setPreferredDevice(target)) throw new IOException();
-                if (Build.VERSION.SDK_INT >= 31) {
-                    int bufFrames = Math.max(1, track.getBufferSizeInFrames());
-                    int startFrames = Math.min(
-                            Math.max(1, rate * START_THRESHOLD_MS / 1000),
-                            Math.max(1, bufFrames / 2));
-                    track.setStartThresholdInFrames(startFrames);
+                try {
+                    if (!created.setPreferredDevice(target)) throw new IOException();
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        int bufFrames = Math.max(1, created.getBufferSizeInFrames());
+                        int startFrames = Math.min(
+                                Math.max(1, rate * START_THRESHOLD_MS / 1000),
+                                Math.max(1, bufFrames / 2));
+                        created.setStartThresholdInFrames(startFrames);
+                    }
+                    focusLostForBurst = false;
+                    acquireKeepAliveLocked();
+                    appliedGain = -1f;
+                    created.setVolume(focusGain);
+                    appliedGain = focusGain;
+                    created.play();
+                } catch (IOException | RuntimeException e) {
+                    releaseKeepAliveLocked();
+                    created.release();
+                    throw e;
                 }
-                focusLostForBurst = false;
-                acquireKeepAliveLocked();
-                appliedGain = -1f;
-                track.setVolume(focusGain);
-                appliedGain = focusGain;
-                track.play();
+                track = new TrackHandle(created);
                 nextRouteCheckAtMs = 0L;
             } else {
                 retryFocusIfNeededLocked(SystemClock.elapsedRealtime());
             }
-            player = track;
+            handle = track;
+            handle.refs++;
             long now = SystemClock.elapsedRealtime();
             checkRoute = now >= nextRouteCheckAtMs;
             if (checkRoute) nextRouteCheckAtMs = now + ROUTE_CHECK_INTERVAL_MS;
@@ -421,39 +446,50 @@ final class BluetoothOutput implements BluetoothSink.Output, Runnable {
             needVolumeUpdate = gain != appliedGain;
             if (needVolumeUpdate) appliedGain = gain;
         }
-        // The preferred device is only a hint. Verify the actual routes immediately after
-        // start and every 250ms thereafter to avoid per-packet AudioPolicyService Binder stalls.
-        if (checkRoute) {
-            List<AudioDeviceInfo> routes = player.getRoutedDevices();
-            if (routes.size() != 1 || !matches(routes.get(0), device)) throw new IOException();
-        }
-        if (needVolumeUpdate) {
-            try {
-                player.setVolume(gain);
-            } catch (IllegalStateException e) {
-                throw new IOException(e);
+        // Defer AudioTrack.release() until active play exits (#5659).
+        try {
+            AudioTrack player = handle.track;
+            // The preferred device is only a hint. Verify the actual routes immediately after
+            // start and every 250ms thereafter to avoid per-packet AudioPolicyService Binder stalls.
+            if (checkRoute) {
+                List<AudioDeviceInfo> routes = player.getRoutedDevices();
+                if (routes.size() != 1 || !matches(routes.get(0), device)) throw new IOException();
             }
+            if (needVolumeUpdate) {
+                try {
+                    player.setVolume(gain);
+                } catch (IllegalStateException e) {
+                    throw new IOException(e);
+                }
+            }
+            if (stopped || player.write(samples, 0, count) != count) throw new IOException();
+        } finally {
+            releaseRef(handle);
         }
-        if (stopped || player.write(samples, 0, count) != count) throw new IOException();
     }
 
-    @Override public synchronized void pause() {
-        AudioTrack player = track;
-        track = null;
-        nextRouteCheckAtMs = 0L;
-        releaseKeepAliveLocked();
-        if (player != null) {
+    @Override public void pause() {
+        TrackHandle handle;
+        synchronized (this) {
+            handle = track;
+            track = null;
+            nextRouteCheckAtMs = 0L;
+            releaseKeepAliveLocked();
+        }
+        if (handle != null) {
             try {
-                player.pause();
-                player.flush();
+                handle.track.pause();
+                handle.track.flush();
             } finally {
-                player.release();
+                releaseRef(handle);
             }
         }
     }
 
-    synchronized void stop() {
-        stopped = true;
+    void stop() {
+        synchronized (this) {
+            stopped = true;
+        }
         pause();
         if (car != null) car.close();
         BluetoothLink.shutdown(fd);

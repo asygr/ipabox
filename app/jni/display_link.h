@@ -71,9 +71,21 @@
 //
 // Plain C, so the app's native side, the relay and the host all include it.
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <unistd.h>
 
 #define IPABOX_DISPLAY_LINK_NAME "ipabox-display"
+
+// Qualify the abstract socket name with the process UID so Android multi-user
+// and app-clone instances never collide on the global abstract namespace.
+static inline size_t ipabox_display_socket_name(char* out, size_t size) {
+  if (!out || size == 0) return 0;
+  int n = snprintf(out, size, "%s-%u", IPABOX_DISPLAY_LINK_NAME, (unsigned)getuid());
+  if (n <= 0 || (size_t)n >= size) return 0;
+  return (size_t)n;
+}
 
 enum {
   kDisplayBuffer = 0x46424449,    // 'IDBF'

@@ -59,15 +59,16 @@ final class AmbientLight implements SensorEventListener {
                 + (cct != null ? cct.getName() + " (" + cct.getStringType() + ")" : "none"));
     }
 
-    /** iOS wants a sample every `us` microseconds; 0: none. */
+    /** iOS wants a sample every `us` microseconds; 0 (or negative): none (#5342). */
     synchronized void rate(int us) {
-        if (micros == us) return;
+        int next = us <= 0 ? 0 : us;
+        if (micros == next) return;
         if (lux == null) {
-            if (us == 0) {
+            if (next == 0) {
                 resetState();
                 return;
             }
-            micros = us;
+            micros = next;
             float[] xy = chromaticity(DAYLIGHT_K);
             float y = 100f;
             sink.sensor(System.nanoTime(), MotionSensors.AMBIENT_LIGHT,
@@ -75,13 +76,17 @@ final class AmbientLight implements SensorEventListener {
             return;
         }
         if (micros != 0) manager.unregisterListener(this);
-        if (us == 0) {
+        if (next == 0) {
             resetState();
             return;
         }
-        micros = us;
-        int at = Math.max(us, FASTEST_US);
-        manager.registerListener(this, lux, at, handler);
+        int at = Math.max(next, FASTEST_US);
+        if (!manager.registerListener(this, lux, at, handler)) {
+            Log.w(TAG, "light sensor registration declined");
+            resetState();
+            return;
+        }
+        micros = next;
         if (cct != null) manager.registerListener(this, cct, at, handler);
     }
 

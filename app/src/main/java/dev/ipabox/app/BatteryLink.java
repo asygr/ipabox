@@ -129,12 +129,19 @@ final class BatteryLink {
                         return;
                     }
                 }
+                // Always send the battery record first (#5315).
+                byte[] battery = fresh.contains(MAGIC) ? last.get(MAGIC) : null;
+                if (battery != null) {
+                    reports.write(battery, 0, battery.length);
+                }
                 for (java.util.Map.Entry<Integer, byte[]> e : last.entrySet()) {
-                    if (!fresh.contains(e.getKey())) continue;
+                    int key = e.getKey();
+                    if (key == MAGIC || !fresh.contains(key)) continue;
                     byte[] record = e.getValue();
                     reports.write(record, 0, record.length);
                 }
                 fresh.clear();
+                if (reports.size() == 0) continue;
                 s = socket;
             }
             try {

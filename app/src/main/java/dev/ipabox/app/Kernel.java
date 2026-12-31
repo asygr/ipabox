@@ -341,7 +341,7 @@ final class Kernel {
         boolean packages = !safe;
         String defaultSer = defaultSerial(c);
         String bootSerial = safe ? defaultSer : resolveBootSerial(defaultSer, customSerial, extra);
-        String bootModel = (safe ? device.model : deviceModel) + "\t3";
+        String bootModel = (safe ? device.model : deviceModel) + "\t4";
         Runnable guestPrep = () -> {
             if (!safe) {
                 syncAppliedSerial(home, bootSerial);
@@ -397,10 +397,15 @@ final class Kernel {
             cmd.add("--system-env");
             cmd.add("CA_DISABLE_ASYNCHRONOUS=1");
         }
-        // Disable EDR/HDR headroom so iOS renders SDR content at full brightness from the very
-        // first frame instead of ~25% brightness during the first ~8 seconds after boot.
+        // iOS/iPadOS boots present SDR (ADATASPACE_SRGB) directly to Android with no Apple DCP
+        // hardware display-pipeline compensation LUT: pin EDR headroom to 1.0 (LCD panels
+        // otherwise climb above 1.0 during HDR media, dimming SDR UI by 1/headroom) and disable
+        // HDR display-pipeline pre-compensation so HDRProcessing does not burn an uninverted
+        // shadow lift into SDR tone-mapped frames (#5626).
         cmd.add("--system-env");
-        cmd.add("CA_DISPLAY_EDR_HEADROOM=1");
+        cmd.add("CA_DISPLAY_EDR_HEADROOM=1.0");
+        cmd.add("--system-env");
+        cmd.add("CA_DISABLE_HDR_DISPLAY_COMPENSATION=1");
         if (!safe) {
             Locales.reduceTransparency(c, root, cpuCompositor || ContainerSettings.isLiteModeEnabled(c));
         }

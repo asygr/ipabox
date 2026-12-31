@@ -1,1013 +1,3 @@
-diff --git a/tools/fwprep/cache.go b/tools/fwprep/cache.go
-index a88eee6c3..8f1570b64 100644
---- a/tools/fwprep/cache.go
-+++ b/tools/fwprep/cache.go
-@@ -706,12 +706,18 @@ const (
- // back to hit, so one check does for both. An address read with no selector goes to miss as it
- // is, and _cache_getImp has such a check of its own. start and end are the section's.
- func emptySlotCheck(b []byte, off, start, end uint64) uint32 {
--	if le.Uint32(b[off:]) != bucketSign || off < start+12 ||
--		le.Uint32(b[off-12:]) != bucketLoad || le.Uint32(b[off-8:]) != bucketCompare {
-+	return emptySlotCheckAt(func(at uint64) uint32 { return le.Uint32(b[at:]) }, off, start, end)
-+}
-+
-+// emptySlotCheckAt is emptySlotCheck with the section's words read by word (the file offset of
-+// a word in the section): for a piece of code without the rest of its section.
-+func emptySlotCheckAt(word func(uint64) uint32, off, start, end uint64) uint32 {
-+	if word(off) != bucketSign || off < start+12 ||
-+		word(off-12) != bucketLoad || word(off-8) != bucketCompare {
- 		return 0
- 	}
- 	target := func(at uint64, w uint32) uint64 { return at + uint64(int64(int32(w<<8)>>13)*4) } // imm19
--	bne := le.Uint32(b[off-4:])
-+	bne := word(off - 4)
- 	if bne&branchCondMask != branchNE {
- 		return 0
- 	}
-@@ -719,7 +725,7 @@ func emptySlotCheck(b []byte, off, start, end uint64) uint32 {
- 	if next < start || next+4 > end {
- 		return 0
- 	}
--	cbz := le.Uint32(b[next:])
-+	cbz := word(next)
- 	if cbz&branchCondMask != cbzX9 {
- 		return 0
- 	}
-@@ -1732,6 +1738,9 @@ func refreshCachePatches(root string) error {
- 	if b, err := os.ReadFile(stamp); err == nil && string(b) == version {
- 		return nil
- 	}
-+	if err := fetchPatchTargets(root, dir); err != nil {
-+		return err
-+	}
- 	if err := patchCache(dir); err != nil {
- 		return err
- 	}
-@@ -2150,23 +2159,62 @@ func cloneCache(src, dir string) error {
- 	return nil
- }
- 
-+// rewriteForCPU makes the code rewrites of o in the cache in dir, which is already prepared
-+// (rebased and patched), for example on a device with other processor features. It does not
-+// rebase or patch again; rewriteCode leaves what is rewritten already.
-+func rewriteForCPU(dir string, o Options) error {
-+	all, err := filepath.Glob(filepath.Join(dir, "dyld_shared_cache_arm64e*"))
-+	if err != nil {
-+		return err
-+	}
-+	n := 0
-+	for _, p := range all {
-+		if !cacheFileName.MatchString(filepath.Base(p)) {
-+			continue
-+		}
-+		if err := mapFile(p, func(b []byte) error {
-+			if !strings.HasPrefix(string(b[:7]), "dyld_v1") {
-+				return nil
-+			}
-+			plain, err := plainMappings(b)
-+			if err != nil {
-+				return err
-+			}
-+			for _, m := range plain {
-+				if m.initp&4 != 0 {
-+					n += rewriteCode(b, m, o, nil)
-+				}
-+			}
-+			return nil
-+		}); err != nil {
-+			return fmt.Errorf("%s: %w", filepath.Base(p), err)
-+		}
-+	}
-+	fmt.Printf("rewrote %d instructions (ldar %v, nopauth %v, nolse2 %v, softpacga %v)\n", n, o.Ldar, o.NoPauth, o.NoLse2, o.SoftPacga)
-+	return nil
-+}
-+
- func cacheCmd(args []string) error {
- 	fl := flag.NewFlagSet("cache", flag.ExitOnError)
- 	from := fl.String("from", "", "the firmware's cache directory, copied into DIR first (DIR is otherwise prepared in place)")
- 	patchOnly := fl.Bool("patch-only", false, "only the code patches, in a prepared DIR")
-+	cpuOnly := fl.Bool("cpu-only", false, "only the rewrites for this device's processor, in a DIR prepared on another device")
- 	o := HostOptions()
- 	fl.BoolVar(&o.Ldar, "ldar", o.Ldar, "rewrite LDAPR to LDAR, for a device without RCpc (the default on such a device)")
- 	fl.BoolVar(&o.SoftPacga, "softpacga", o.SoftPacga, "have ikernel compute PACGA, for a device whose cores do not agree on it (the default on such a device)")
- 	fl.BoolVar(&o.NoPauth, "nopauth", o.NoPauth, "rewrite XPACI and the stubs' BRAA, for a device without PAuth (the default on such a device)")
- 	fl.BoolVar(&o.NoLse2, "nolse2", o.NoLse2, "make objc_msgSend check for a method cache's entry read in halves, for a device without LSE2 (the default on such a device)")
- 	fl.Parse(args)
--	if fl.NArg() != 1 || (*from != "" && *patchOnly) {
-+	if fl.NArg() != 1 || (*from != "" && (*patchOnly || *cpuOnly)) || (*patchOnly && *cpuOnly) {
- 		usage()
- 	}
- 	dir := fl.Arg(0)
- 	if *patchOnly {
- 		return patchCache(dir)
- 	}
-+	if *cpuOnly {
-+		return rewriteForCPU(dir, o)
-+	}
- 	if *from != "" {
- 		if err := cloneCache(*from, dir); err != nil {
- 			return err
-diff --git a/tools/fwprep/data.go b/tools/fwprep/data.go
-index babee6eb4..e75af425d 100644
---- a/tools/fwprep/data.go
-+++ b/tools/fwprep/data.go
-@@ -678,15 +678,23 @@ func checkDiskHeader(image string) error {
- // enabled makes launchd hold their MachServices while respawning them every 10 s, stalling
- // clients such as appstored (45 s SystemAppMigrator timeout) and generating crash loops
- // during boot. Labels the system has disabled itself are kept.
--func disableDaemons(dir string, watch bool) error { return disableDaemonsBut(dir, watch, nil) }
-+func disableDaemons(dir string, watch bool) error { return disableDaemonsMode(dir, watch, false, nil, nil) }
- 
- // disableDaemonsBut leaves enabled the jobs a package's IOKit service brings back
- // (iokitsvc.go, restoredJobs).
- func disableDaemonsBut(dir string, watch bool, restored map[string]bool) error {
--	return disableSystemDaemons(dir, watch, false, false, restored)
-+	return disableDaemonsMode(dir, watch, false, nil, restored)
- }
- 
- func disableSystemDaemons(dir string, watch, tv, vision bool, restored map[string]bool) error {
-+	return disableSystemDaemonsMode(dir, watch, tv, vision, false, nil, restored)
-+}
-+
-+func disableDaemonsMode(dir string, watch, lite bool, extraLite []string, restored map[string]bool) error {
-+	return disableSystemDaemonsMode(dir, watch, false, false, lite, extraLite, restored)
-+}
-+
-+func disableSystemDaemonsMode(dir string, watch, tv, vision, lite bool, extraLite []string, restored map[string]bool) error {
- 	if err := os.MkdirAll(dir, 0o755); err != nil {
- 		return err
- 	}
-@@ -714,6 +722,12 @@ func disableSystemDaemons(dir string, watch, tv, vision bool, restored map[strin
- 		// 125/3 Mach timebase. ikernel now scales host ticks to 24 MHz.
- 		delete(disabled, "com.apple.healthlited")
- 	}
-+	for _, label := range liteDisabledLabels {
-+		delete(disabled, label)
-+	}
-+	for _, label := range extraLite {
-+		delete(disabled, label)
-+	}
- 	for _, label := range systemDisabledLabels(watch, tv, vision) {
- 		if restored[label] {
- 			delete(disabled, label)
-@@ -721,6 +735,18 @@ func disableSystemDaemons(dir string, watch, tv, vision bool, restored map[strin
- 		}
- 		disabled[label] = true
- 	}
-+	if lite && !watch {
-+		for _, label := range liteDisabledLabels {
-+			if !restored[label] {
-+				disabled[label] = true
-+			}
-+		}
-+		for _, label := range extraLite {
-+			if !restored[label] {
-+				disabled[label] = true
-+			}
-+		}
-+	}
- 	b, err := plist.MarshalIndent(disabled, plist.XMLFormat, "\t")
- 	if err != nil {
- 		return err
-diff --git a/tools/fwprep/launchd.go b/tools/fwprep/launchd.go
-index eaaa3ab30..c092a2749 100644
---- a/tools/fwprep/launchd.go
-+++ b/tools/fwprep/launchd.go
-@@ -3,6 +3,7 @@
- package main
- 
- import (
-+	"bytes"
- 	"crypto/sha256"
- 	"encoding/hex"
- 	"errors"
-@@ -454,6 +455,114 @@ var launchdReenabledLabels = append([]string{
- // (data.go).
- var launchdDisabledAppExtensions = []string{}
- 
-+// Extra daemons disabled only when IpaBox Container Lite Mode (-lite) is enabled.
-+var liteDisabledLabels = []string{
-+	// Live wallpapers, Lock Screen Live Activities, Focus, proactive schedulers (chronod stays on so SpringBoard/runningboardd never spin retrying WidgetKit timelines).
-+	"com.apple.dasd",
-+	"com.apple.duetexpertd",
-+	"com.apple.photoanalysisd",
-+	"com.apple.liveactivitiesd",
-+	"com.apple.donotdisturbd",
-+	// Find My & unused stock-app background sync / telephony / navigation daemons.
-+	"com.apple.findmy.findmylocated",
-+	"com.apple.icloud.findmydeviced",
-+	"com.apple.icloud.searchpartyd",
-+	"com.apple.findmy.findmybeaconingd",
-+	"com.apple.icloudmailagent",
-+	"com.apple.remindd",
-+	"com.apple.calaccessd",
-+	"com.apple.callhistoryd",
-+	"com.apple.sosd",
-+	"com.apple.safetyalertsd",
-+	"com.apple.navd",
-+	"com.apple.destinationd",
-+	"com.apple.mapssyncd",
-+	"com.apple.OTATaskingAgent",
-+	"com.apple.bookassetd",
-+	// HomeKit & CompanionLink (disabled together to avoid homed -> rapportd retry storms; sharingd stays enabled for Share Sheet).
-+	"com.apple.homed",
-+	"com.apple.rapportd",
-+}
-+
-+var liteDisabledBinaryNames = map[string]bool{
-+	"mobilerepaird":                               true,
-+	"ACCHWComponentAuthService":                   true,
-+	"PerfPowerTelemetryClientRegistrationService": true,
-+	"symptomsd-diag":                              true,
-+	"coreidvd":                                    true,
-+	"itunescloudd":                                true,
-+	"AppSSODaemon":                                true,
-+	"TilesService":                                true,
-+	"ContextService":                              true,
-+	"NeighborhoodActivityConduit":                 true,
-+	"WiFiCloudAssetsXPCService":                   true,
-+	"AppIntentsLiveEvaluation":                    true,
-+	"pipelined":                                   true,
-+	"countryd":                                    true,
-+}
-+
-+func jobBinaryBase(job map[string]any) string {
-+	if prog, ok := job["Program"].(string); ok && prog != "" {
-+		return filepath.Base(prog)
-+	}
-+	if args, ok := job["ProgramArguments"].([]any); ok && len(args) > 0 {
-+		if first, ok := args[0].(string); ok && first != "" {
-+			return filepath.Base(first)
-+		}
-+	}
-+	return ""
-+}
-+
-+func isLitePrunedJob(job map[string]any) bool {
-+	base := jobBinaryBase(job)
-+	if base == "" {
-+		return false
-+	}
-+	if liteDisabledBinaryNames[base] {
-+		return true
-+	}
-+	return strings.HasPrefix(base, "PerfPowerTelemetry") ||
-+		strings.HasPrefix(base, "WiFiCloudAssets") ||
-+		strings.HasPrefix(base, "AppIntentsLive")
-+}
-+
-+func collectLiteMatchedLabelsFromRoot(root string) []string {
-+	xpcDir := filepath.Join(root, "System/Library/xpc")
-+	cachePath := filepath.Join(xpcDir, "launchd.plist")
-+	origPath := cachePath + ".orig"
-+	path := origPath
-+	if _, err := os.Stat(origPath); err != nil {
-+		path = cachePath
-+	}
-+	raw, err := os.ReadFile(path)
-+	if err != nil {
-+		return nil
-+	}
-+	var doc map[string]any
-+	if _, err := plist.Unmarshal(raw, &doc); err != nil {
-+		return nil
-+	}
-+	lds, ok := doc["LaunchDaemons"].(map[string]any)
-+	if !ok {
-+		return nil
-+	}
-+	var labels []string
-+	for _, rawJob := range lds {
-+		job, ok := rawJob.(map[string]any)
-+		if !ok {
-+			continue
-+		}
-+		label, _ := job["Label"].(string)
-+		if label == "" || launchdCoreKeepLabels[label] {
-+			continue
-+		}
-+		if isLitePrunedJob(job) {
-+			labels = append(labels, label)
-+		}
-+	}
-+	return labels
-+}
-+
- // Daemons that keep their eager RunAtLoad through the prune. A client that asks for a Mach
- // service launchd only starts on demand gets an answer only if launchd can start it then;
- // the ones here are asked for before anything else is running that could.
-@@ -642,7 +751,9 @@ func jobProgram(job map[string]any) string {
- // removed from LaunchDaemons (so launchd never registers their MachServices or spawns them
- // on demand), and other daemons lose eager RunAtLoad/KeepAlive and normally LaunchEvents
- // while keeping their MachServices intact so they still launch on demand.
--func pruneLaunchdCache(root string) error {
-+func pruneLaunchdCache(root string) error { return pruneLaunchdCacheMode(root, false) }
-+
-+func pruneLaunchdCacheMode(root string, lite bool) error {
- 	xpcDir := filepath.Join(root, "System/Library/xpc")
- 	cachePath := filepath.Join(xpcDir, "launchd.plist")
- 	origPath := cachePath + ".orig"
-@@ -662,7 +773,10 @@ func pruneLaunchdCache(root string) error {
- 	watch := isWatch(root)
- 	vision := isVision(root)
- 	appCryptex := watch || hasAppCryptex(root)
--	wantStamp := launchdPruneStamp(root)
-+	wantStamp := launchdPruneStamp(root) + appModeStamp(root)
-+	if lite && !watch {
-+		wantStamp = strings.TrimSuffix(wantStamp, "\n") + "-lite7\n"
-+	}
- 	current := stampErr == nil && string(stamp) == wantStamp
- 	if origErr == nil {
- 		if current {
-@@ -711,7 +825,11 @@ func pruneLaunchdCache(root string) error {
- 	}
- 
- 	tv := isTV(root)
--	pruneSystemJobs(doc, watch, appCryptex, tv, vision)
-+	removedDaemons, removedAppex := pruneSystemJobsCounts(doc, watch, appCryptex, tv, vision, lite)
-+	fmt.Fprintf(os.Stderr, "fwprep: launchd pruned (lite=%v, removed_daemons=%d, removed_appex=%d)\n", lite, removedDaemons, removedAppex)
-+	if appMode(root) {
-+		pruneAppMode(doc, ipaBoard(root), !gestaltCached(root))
-+	}
- 	if jobs, ok := doc["LaunchDaemons"].(map[string]any); origErr == nil && !watch && (!ok || !hasNativeJobs(jobs)) {
- 		return fmt.Errorf("launchd.plist.orig has no usable LaunchDaemons after pruning; restore the matching firmware's original and retry")
- 	}
-@@ -736,6 +854,116 @@ func pruneLaunchdCache(root string) error {
- 	return writeFileAtomic(stampPath, []byte(wantStamp))
- }
- 
-+// appModeFile names the one app iOS opens at boot (guest/applaunch).
-+const appModeFile = "private/var/idroid/app-mode"
-+
-+// appMode says whether the root boots into one app: appModeFile is there and not empty.
-+func appMode(root string) bool {
-+	b, err := os.ReadFile(filepath.Join(root, appModeFile))
-+	return err == nil && len(bytes.TrimSpace(b)) > 0
-+}
-+
-+// Bump whenever appModeDisabledLabels, ipaBoardJobs, ipaBoardServices, ipaBoardHeld or the extensions pruneAppMode removes change.
-+const appModePruneVersion = "app-v9\n"
-+
-+// appModeStamp is what app mode adds to .launchd.pruned: turning app mode on or off, or
-+// gestaltCache coming or going, prunes again from .orig.
-+func appModeStamp(root string) string {
-+	if ipaBoard(root) {
-+		if !gestaltCached(root) {
-+			return appModePruneVersion + "board gestalt\n"
-+		}
-+		return appModePruneVersion + "board\n"
-+	}
-+	if appMode(root) {
-+		return appModePruneVersion
-+	}
-+	return ""
-+}
-+
-+// Daemons app mode removes as well: background work for the Home Screen, accounts and
-+// apps other than the one it opens. Not com.apple.sleepd: SpringBoard and mobiletimerd look
-+// up com.apple.sleepd.sleepserver again at once when it is missing, about once a
-+// millisecond each, and with launchd keep three processors busy.
-+var appModeDisabledLabels = []string{
-+	"com.apple.ABDatabaseDoctor",
-+	"com.apple.CallHistorySyncHelper",
-+	"com.apple.OTATaskingAgent",
-+	"com.apple.symptomsd-diag",
-+	"com.apple.mobilerepaird",
-+	"com.apple.biomesyncd",
-+	"com.apple.remindd",
-+	"com.apple.safetyalertsd",
-+	"com.apple.bookassetd",
-+	"com.apple.photoanalysisd",
-+	// Siri. Its speech models are never downloaded (com.apple.assetsubscriptiond is off in
-+	// every mode). com.apple.siriactionsd stays.
-+	"com.apple.assistantd",
-+	"com.apple.assistant_service",
-+	"com.apple.assistant_cdmd",
-+	"com.apple.siriinferenced",
-+	"com.apple.siri.sirireaderd",
-+	"com.apple.SiriTTSTrainingAgent",
-+	"com.apple.speechmodeltrainingd",
-+	"com.apple.speechmaintenanced",
-+	"com.apple.systemvoiceassistant",
-+	"com.apple.campo",
-+}
-+
-+// appModeKeptExtensions are the posters app mode keeps: the ones PosterBoard falls back on.
-+var appModeKeptExtensions = map[string]bool{
-+	"/System/Library/ExtensionKit/Extensions/NullPoster.appex":    true,
-+	"/System/Library/ExtensionKit/Extensions/LoadingPoster.appex": true,
-+	"/System/Library/ExtensionKit/Extensions/LegacyPoster.appex":  true,
-+}
-+
-+// pruneAppMode takes out of a pruned cache what the Home Screen alone uses: the daemons in
-+// appModeDisabledLabels and the widget and poster (wallpaper) extensions. The Home Screen
-+// then has no widgets and no wallpaper. With board, SpringBoard's job runs ipa-board and
-+// keeps only ipaBoardServices, with ipaBoardHeld added, and of the other daemons only ipaBoardJobs stay, and
-+// gestaltJob with gestalt.
-+func pruneAppMode(doc map[string]any, board, gestalt bool) {
-+	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok {
-+		off := map[string]bool{}
-+		for _, l := range appModeDisabledLabels {
-+			off[l] = true
-+		}
-+		for key, rawJob := range lds {
-+			job, _ := rawJob.(map[string]any)
-+			label, _ := job["Label"].(string)
-+			if off[label] || board && !ipaBoardJobs[label] && !(gestalt && label == gestaltJob) {
-+				delete(lds, key)
-+			} else if board && label == "com.apple.SpringBoard" {
-+				job["ProgramArguments"] = []any{"/" + ipaBoardExe}
-+				delete(job, "Program")
-+				services := map[string]any{}
-+				if all, ok := job["MachServices"].(map[string]any); ok {
-+					for _, name := range ipaBoardServices {
-+						if v, ok := all[name]; ok {
-+							services[name] = v
-+						}
-+					}
-+				}
-+				for _, name := range ipaBoardHeld {
-+					services[name] = true
-+				}
-+				job["MachServices"] = services
-+			}
-+		}
-+	}
-+	if appex, ok := doc["AppExtensions"].(map[string]any); ok {
-+		for key := range appex {
-+			name := filepath.Base(key)
-+			if appModeKeptExtensions[key] || !strings.HasSuffix(name, ".appex") {
-+				continue
-+			}
-+			if strings.Contains(name, "Widget") || strings.Contains(name, "Poster") {
-+				delete(appex, key)
-+			}
-+		}
-+	}
-+}
-+
- // On a watch the system application is Carousel, and the daemons that keep a phone in
- // touch with its watch are the watch's own: they stay.
- var watchKeepLabels = map[string]bool{
-@@ -809,20 +1037,33 @@ func disabledLabels(watch bool) []string {
- 	return append(out, accountServiceLabels...)
- }
- 
--func pruneLaunchdDoc(doc map[string]any) { pruneLaunchdDocWith(doc, false, true, false) }
-+func pruneLaunchdDoc(doc map[string]any) { pruneLaunchdDocMode(doc, false, false) }
- 
--func pruneLaunchdDocFor(doc map[string]any, watch bool) { pruneLaunchdDocWith(doc, watch, true, false) }
-+func pruneLaunchdDocFor(doc map[string]any, watch bool) { pruneLaunchdDocMode(doc, watch, false) }
- 
- func pruneLaunchdDocWith(doc map[string]any, watch, appCryptex, tv bool) {
--	pruneSystemJobs(doc, watch, appCryptex, tv, false)
-+	_, _ = pruneSystemJobsCounts(doc, watch, appCryptex, tv, false, false)
-+}
-+
-+func pruneLaunchdDocMode(doc map[string]any, watch, lite bool) {
-+	_, _ = pruneSystemJobsCounts(doc, watch, true, false, false, lite)
- }
- 
- func pruneSystemJobs(doc map[string]any, watch, appCryptex, tv, vision bool) {
-+	_, _ = pruneSystemJobsCounts(doc, watch, appCryptex, tv, vision, false)
-+}
-+
-+func pruneSystemJobsCounts(doc map[string]any, watch, appCryptex, tv, vision, lite bool) (removedDaemons, removedAppex int) {
- 	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok {
- 		disabled := map[string]bool{}
- 		for _, l := range systemDisabledLabels(watch, tv, vision) {
- 			disabled[l] = true
- 		}
-+		if lite && !watch {
-+			for _, l := range liteDisabledLabels {
-+				disabled[l] = true
-+			}
-+		}
- 		for key, rawJob := range lds {
- 			job, ok := rawJob.(map[string]any)
- 			if !ok {
-@@ -841,19 +1082,20 @@ func pruneSystemJobs(doc map[string]any, watch, appCryptex, tv, vision bool) {
- 			if launchdCoreKeepLabels[label] || launchdEagerLabels[label] || (watch && watchKeepLabels[label]) || (tv && (label == "com.apple.PineBoard" || label == "com.apple.BreadBoard")) {
- 				continue
- 			}
--			if disabled[label] || (!watch && !appCryptex && strings.HasPrefix(jobProgram(job), appCryptexPrefix)) {
-+			if disabled[label] || (!watch && !appCryptex && strings.HasPrefix(jobProgram(job), appCryptexPrefix)) || (lite && !watch && isLitePrunedJob(job)) {
- 				delete(lds, key)
-+				removedDaemons++
- 				continue
- 			}
- 			// Keep MachServices (and all other attributes) so user-facing daemons start on demand.
--			if watch || !launchdStartupLabels[label] {
-+			if watch || lite || !launchdStartupLabels[label] {
- 				delete(job, "RunAtLoad")
- 			}
- 			delete(job, "KeepAlive")
- 			// On iOS, weatherd and osanalyticshelper rely on their LaunchEvents XPC
- 			// activity declarations (osanalyticshelper asserts on its XPC activities
- 			// when LaunchEvents is stripped).
--			if watch || (label != "com.apple.weatherd" && label != "com.apple.osanalytics.osanalyticshelper") {
-+			if watch || lite || (label != "com.apple.weatherd" && label != "com.apple.osanalytics.osanalyticshelper") {
- 				delete(job, "LaunchEvents")
- 			}
- 			// registry.go strips filesystems:e-apfs so usermanagerd boots on the single Data
-@@ -883,9 +1125,13 @@ func pruneSystemJobs(doc map[string]any, watch, appCryptex, tv, vision bool) {
- 	}
- 	if appex, ok := doc["AppExtensions"].(map[string]any); ok {
- 		for _, key := range launchdDisabledAppExtensions {
--			delete(appex, key)
-+			if _, ok := appex[key]; ok {
-+				delete(appex, key)
-+				removedAppex++
-+			}
- 		}
- 	}
-+	return removedDaemons, removedAppex
- }
- 
- // GuestFiles installs the bundled daemons in /usr/libexec before launchd starts.
-@@ -894,6 +1140,8 @@ const installerJobKey = "/System/Library/LaunchDaemons/dev.idroid.installd.plist
- const dnsJobKey = "/System/Library/LaunchDaemons/dev.idroid.dns.plist"
- const locationJobKey = "/System/Library/LaunchDaemons/dev.idroid.location.plist"
- const cellularJobKey = "/System/Library/LaunchDaemons/dev.idroid.cellular.plist"
-+const ipaboxDaemonJobKey = "/System/Library/LaunchDaemons/dev.ipabox.daemon.plist"
-+const appLaunchJobKey = "/System/Library/LaunchDaemons/dev.ipa.launch.plist"
- const mdnsJobKey = "/System/Library/LaunchDaemons/com.apple.mDNSResponder.plist"
- 
- func daemonJob(takeDnssd bool) map[string]any {
-@@ -944,8 +1192,32 @@ func cellularJob() map[string]any {
- 	}
- }
- 
--// Bump whenever daemonJob, installerJob, locationJob, cellularJob, or the DNS job definition changes.
--const ownJobsStampVersion = "own-v4"
-+func ipaboxDaemonJob() map[string]any {
-+	return map[string]any{
-+		"Label":            "dev.ipabox.daemon",
-+		"ProgramArguments": []any{"/usr/libexec/ipabox-daemon"},
-+		"UserName":         "root",
-+		"RunAtLoad":        true,
-+		"KeepAlive":        true,
-+		"ProcessType":      "Background",
-+	}
-+}
-+
-+// appLaunchJob runs ipa-launch (guest/applaunch) from the start. It ends at once unless
-+// /private/var/idroid/app-mode names an app, and is not started again after it ends by itself.
-+func appLaunchJob() map[string]any {
-+	return map[string]any{
-+		"Label":            "dev.ipa.launch",
-+		"ProgramArguments": []any{"/usr/libexec/ipa-launch"},
-+		"UserName":         "root",
-+		"RunAtLoad":        true,
-+		"KeepAlive":        map[string]any{"SuccessfulExit": false},
-+		"ProcessType":      "Interactive",
-+	}
-+}
-+
-+// Bump whenever daemonJob, installerJob, locationJob, cellularJob, ipaboxDaemonJob, or the DNS job definition changes.
-+const ownJobsStampVersion = "own-v5"
- 
- func ownJobsStamp(root string, st os.FileInfo) string {
- 	_, daemonErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-daemon"))
-@@ -953,12 +1225,15 @@ func ownJobsStamp(root string, st os.FileInfo) string {
- 	_, dnsErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-dns"))
- 	_, locErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-location"))
- 	_, cellErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-cellular"))
-+	_, ipaErr := os.Stat(filepath.Join(root, "usr/libexec/ipabox-daemon"))
-+	_, launchErr := os.Stat(filepath.Join(root, "usr/libexec/ipa-launch"))
-+	board := ipaBoard(root)
- 	var ino uint64
- 	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
- 		ino = sys.Ino
- 	}
--	return fmt.Sprintf("%s daemon=%t inst=%t dns=%t loc=%t cell=%t size=%d mtime=%d ino=%d\n",
--		ownJobsStampVersion, daemonErr == nil, instErr == nil, dnsErr == nil, locErr == nil, cellErr == nil, st.Size(), st.ModTime().UnixNano(), ino)
-+	return fmt.Sprintf("%s daemon=%t inst=%t dns=%t loc=%t cell=%t ipa=%t launch=%t board=%t size=%d mtime=%d ino=%d\n",
-+		ownJobsStampVersion, daemonErr == nil, instErr == nil, dnsErr == nil, locErr == nil, cellErr == nil, ipaErr == nil, launchErr == nil, board, st.Size(), st.ModTime().UnixNano(), ino)
- }
- 
- // ensureOwnJobs puts iDroid's daemons into /System/Library/xpc/launchd.plist where they are
-@@ -1037,68 +1312,91 @@ func ownJobs(root string, lds map[string]any) bool {
- 				changed = true
- 			}
- 		}
--		return changed
--	}
--	if lds[daemonJobKey] != nil {
--		delete(lds, daemonJobKey)
--		if services != nil {
--			services[service] = true
-+	} else {
-+		if lds[daemonJobKey] != nil {
-+			delete(lds, daemonJobKey)
-+			if services != nil {
-+				services[service] = true
-+			}
-+			changed = true
- 		}
--		changed = true
--	}
- 
--	_, instErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-installd"))
--	if instErr == nil || !isTV(root) {
--		want := installerJob()
--		if !reflect.DeepEqual(lds[installerJobKey], want) {
-+		_, instErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-installd"))
-+		if instErr == nil || !isTV(root) {
-+			want := installerJob()
-+			if !reflect.DeepEqual(lds[installerJobKey], want) {
-+				changed = true
-+			}
-+			lds[installerJobKey] = want
-+		} else if os.IsNotExist(instErr) && lds[installerJobKey] != nil {
-+			delete(lds, installerJobKey)
-+			changed = true
-+		}
-+		_, err := os.Stat(filepath.Join(root, "usr/libexec/idroid-dns"))
-+		if err == nil && services != nil {
-+			// Started with the system, not by its first DNS-SD request: libc's lookups reach
-+			// mDNSResponder through its own socket, and resolve only once idroid-dns has published
-+			// en0's service with its server (guest/dns/idroid-dns.c).
-+			job := map[string]any{
-+				"Label":            "dev.idroid.dns",
-+				"ProgramArguments": []any{"/usr/libexec/idroid-dns"},
-+				"UserName":         "mobile",
-+				"MachServices":     map[string]any{service: true},
-+				"RunAtLoad":        true,
-+				"KeepAlive":        true,
-+			}
-+			changed = changed || services[service] != nil || !reflect.DeepEqual(lds[dnsJobKey], job)
-+			delete(services, service)
-+			lds[dnsJobKey] = job
-+		} else if os.IsNotExist(err) && lds[dnsJobKey] != nil && services != nil {
-+			delete(lds, dnsJobKey)
-+			services[service] = true
-+			changed = true
-+		}
-+		// The location daemon (guest/location), where the app has put it there: it runs from the
-+		// start and is started again unless it ended by itself (an iOS without the interface it
-+		// uses).
-+		_, err = os.Stat(filepath.Join(root, "usr/libexec/idroid-location"))
-+		if err == nil {
-+			job := locationJob()
-+			changed = changed || !reflect.DeepEqual(lds[locationJobKey], job)
-+			lds[locationJobKey] = job
-+		} else if os.IsNotExist(err) && lds[locationJobKey] != nil {
-+			delete(lds, locationJobKey)
-+			changed = true
-+		}
-+		// The daemon that shows the phone's SIM cards (guest/cellular), while its setting is on.
-+		_, err = os.Stat(filepath.Join(root, "usr/libexec/idroid-cellular"))
-+		if err == nil {
-+			job := cellularJob()
-+			changed = changed || !reflect.DeepEqual(lds[cellularJobKey], job)
-+			lds[cellularJobKey] = job
-+		} else if os.IsNotExist(err) && lds[cellularJobKey] != nil {
-+			delete(lds, cellularJobKey)
- 			changed = true
- 		}
--		lds[installerJobKey] = want
--	} else if os.IsNotExist(instErr) && lds[installerJobKey] != nil {
--		delete(lds, installerJobKey)
--		changed = true
--	}
--	_, err := os.Stat(filepath.Join(root, "usr/libexec/idroid-dns"))
--	if err == nil && services != nil {
--		// Started with the system, not by its first DNS-SD request: libc's lookups reach
--		// mDNSResponder through its own socket, and resolve only once idroid-dns has published
--		// en0's service with its server (guest/dns/idroid-dns.c).
--		job := map[string]any{
--			"Label":            "dev.idroid.dns",
--			"ProgramArguments": []any{"/usr/libexec/idroid-dns"},
--			"UserName":         "mobile",
--			"MachServices":     map[string]any{service: true},
--			"RunAtLoad":        true,
--			"KeepAlive":        true,
--		}
--		changed = changed || services[service] != nil || !reflect.DeepEqual(lds[dnsJobKey], job)
--		delete(services, service)
--		lds[dnsJobKey] = job
--	} else if os.IsNotExist(err) && lds[dnsJobKey] != nil && services != nil {
--		delete(lds, dnsJobKey)
--		services[service] = true
--		changed = true
- 	}
--	// The location daemon (guest/location), where the app has put it there: it runs from the
--	// start and is started again unless it ended by itself (an iOS without the interface it
--	// uses).
--	_, err = os.Stat(filepath.Join(root, "usr/libexec/idroid-location"))
-+	_, err := os.Stat(filepath.Join(root, "usr/libexec/ipabox-daemon"))
- 	if err == nil {
--		job := locationJob()
--		changed = changed || !reflect.DeepEqual(lds[locationJobKey], job)
--		lds[locationJobKey] = job
--	} else if os.IsNotExist(err) && lds[locationJobKey] != nil {
--		delete(lds, locationJobKey)
-+		job := ipaboxDaemonJob()
-+		changed = changed || !reflect.DeepEqual(lds[ipaboxDaemonJobKey], job)
-+		lds[ipaboxDaemonJobKey] = job
-+	} else if os.IsNotExist(err) && lds[ipaboxDaemonJobKey] != nil {
-+		delete(lds, ipaboxDaemonJobKey)
- 		changed = true
- 	}
--	// The daemon that shows the phone's SIM cards (guest/cellular), while its setting is on.
--	_, err = os.Stat(filepath.Join(root, "usr/libexec/idroid-cellular"))
-+	// The app-mode launcher (guest/applaunch), where the app has put it there; not with
-+	// ipa-board, which opens the app itself.
-+	_, err = os.Stat(filepath.Join(root, "usr/libexec/ipa-launch"))
-+	if err == nil && ipaBoard(root) {
-+		err = os.ErrNotExist
-+	}
- 	if err == nil {
--		job := cellularJob()
--		changed = changed || !reflect.DeepEqual(lds[cellularJobKey], job)
--		lds[cellularJobKey] = job
--	} else if os.IsNotExist(err) && lds[cellularJobKey] != nil {
--		delete(lds, cellularJobKey)
-+		job := appLaunchJob()
-+		changed = changed || !reflect.DeepEqual(lds[appLaunchJobKey], job)
-+		lds[appLaunchJobKey] = job
-+	} else if os.IsNotExist(err) && lds[appLaunchJobKey] != nil {
-+		delete(lds, appLaunchJobKey)
- 		changed = true
- 	}
- 	return changed
-@@ -1149,6 +1447,7 @@ func jobCmd(args []string) (result error) {
- 	packages := fl.Bool("packages", false, "register the launch daemons of the rootless bootstrap's packages")
- 	islandFill := fl.String("island-fill", "", "yes or no: draw the idle Dynamic Island pill in SpringBoard; empty: leave it")
- 	lockscreen := fl.String("lockscreen", "", "yes or no: keep the phone's lock screen; empty: leave it")
-+	lite := fl.Bool("lite", false, "prune desktop widgets, wallpapers, and non-essential background daemons")
- 	fl.Parse(args)
- 	if *root == "" || fl.NArg() != 0 {
- 		usage()
-@@ -1282,6 +1581,12 @@ func jobCmd(args []string) (result error) {
- 	if err := syncTweakDaemons(*root, *packages && !isWatch(*root)); err != nil {
- 		fmt.Fprintf(os.Stderr, "fwprep: cannot list the daemons tweaks ask for: %v\n", err)
- 	}
-+	if err := removeSiriAssets(*root); err != nil {
-+		fmt.Fprintf(os.Stderr, "fwprep: cannot remove Siri's speech models: %v\n", err)
-+	}
-+	if err := syncIPABoardBundles(*root); err != nil {
-+		fmt.Fprintf(os.Stderr, "fwprep: cannot set ipa-board's accessibility bundles: %v\n", err)
-+	}
- 	// Older installs also need the one-time watch setup default.
- 	if err := seedWatchRestore(*root); err != nil {
- 		fmt.Fprintf(os.Stderr, "fwprep: cannot initialize watch restore status: %v\n", err)
-@@ -1346,9 +1651,14 @@ func jobCmd(args []string) (result error) {
- 	}
- 	stageErr := stageSystemApps(*root)
- 	launchdDB := filepath.Join(*root, "private/var/db/com.apple.xpc.launchd")
--	jobErr := disableDaemonsBut(launchdDB, isWatch(*root), restored)
-+	watch := isWatch(*root)
-+	var extraLite []string
-+	if !watch {
-+		extraLite = collectLiteMatchedLabelsFromRoot(*root)
-+	}
-+	jobErr := disableDaemonsMode(launchdDB, watch, *lite, extraLite, restored)
- 	if jobErr == nil {
--		jobErr = pruneLaunchdCache(*root)
-+		jobErr = pruneLaunchdCacheMode(*root, *lite)
- 	}
- 	if errors.Is(stageErr, errLaunchIndex) {
- 		indexErr := stageErr
-@@ -1390,7 +1700,7 @@ func jobCmd(args []string) (result error) {
- 			// original requests before telling the app to stop CarPlay.
- 			fmt.Fprintf(os.Stderr, "fwprep: retrying without Screen Time usage jobs: %v\n", err)
- 			if err = syncRestoredJobs(*root, withoutUsage); err == nil {
--				err = disableDaemonsBut(launchdDB, isWatch(*root), withoutUsage)
-+				err = disableDaemonsMode(launchdDB, watch, *lite, extraLite, withoutUsage)
- 			}
- 		}
- 		if err != nil {
-diff --git a/tools/fwprep/launchd_test.go b/tools/fwprep/launchd_test.go
-index 621b92cf8..d76f97251 100644
---- a/tools/fwprep/launchd_test.go
-+++ b/tools/fwprep/launchd_test.go
-@@ -5026,6 +5026,91 @@ func TestMacAppCryptexLinksAndDockDefaults(t *testing.T) {
- 	}
- }
- 
-+func TestLiteModeRoundTrip(t *testing.T) {
-+	root := t.TempDir()
-+	xpc := filepath.Join(root, "System/Library/xpc")
-+	if err := os.MkdirAll(xpc, 0o755); err != nil {
-+		t.Fatal(err)
-+	}
-+	sentinel := filepath.Join(root, appCryptexSentinel)
-+	if err := os.MkdirAll(filepath.Dir(sentinel), 0o755); err != nil {
-+		t.Fatal(err)
-+	}
-+	if err := os.WriteFile(sentinel, []byte("macho"), 0o755); err != nil {
-+		t.Fatal(err)
-+	}
-+	const liteLabel = "com.apple.dasd"
-+	const liteKey = "/System/Library/LaunchDaemons/" + liteLabel + ".plist"
-+	const normalKey = "/System/Library/LaunchDaemons/com.apple.lsd.plist"
-+	cachePath := filepath.Join(xpc, "launchd.plist")
-+	doc := map[string]any{
-+		"LaunchDaemons": map[string]any{
-+			liteKey: map[string]any{
-+				"Label":        liteLabel,
-+				"MachServices": map[string]any{liteLabel: true},
-+				"RunAtLoad":    true,
-+			},
-+			normalKey: map[string]any{
-+				"Label":        "com.apple.lsd",
-+				"Program":      "/usr/libexec/lsd",
-+				"MachServices": map[string]any{"com.apple.lsd": true},
-+			},
-+		},
-+	}
-+	if err := writePlist(cachePath, doc); err != nil {
-+		t.Fatal(err)
-+	}
-+	if err := pruneLaunchdCacheMode(root, true); err != nil {
-+		t.Fatalf("pruneLaunchdCacheMode(lite=true): %v", err)
-+	}
-+	jobs, ok := binaryLaunchdJobs(cachePath)
-+	if !ok {
-+		t.Fatal("launchd.plist unreadable after lite prune")
-+	}
-+	if _, present := jobs[liteKey]; present {
-+		t.Errorf("lite daemon %s remained after lite prune", liteLabel)
-+	}
-+	if _, present := jobs[normalKey]; !present {
-+		t.Error("normal daemon removed by lite prune")
-+	}
-+	wantLiteStamp := strings.TrimSuffix(launchdPruneStamp(root), "\n") + "-lite7\n"
-+	if got, err := os.ReadFile(filepath.Join(xpc, ".launchd.pruned")); err != nil || string(got) != wantLiteStamp {
-+		t.Fatalf("lite stamp = %q (%v), want %q", got, err, wantLiteStamp)
-+	}
-+
-+	// Repeat lite call with matching stamp is a no-op.
-+	before, err := os.Stat(cachePath)
-+	if err != nil {
-+		t.Fatal(err)
-+	}
-+	if err := pruneLaunchdCacheMode(root, true); err != nil {
-+		t.Fatalf("repeat pruneLaunchdCacheMode(lite=true): %v", err)
-+	}
-+	after, err := os.Stat(cachePath)
-+	if err != nil {
-+		t.Fatal(err)
-+	}
-+	if !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
-+		t.Error("repeat lite prune rewrote launchd.plist unnecessarily")
-+	}
-+
-+	// Switching back to full mode restores the lite daemon from launchd.plist.orig.
-+	if err := pruneLaunchdCacheMode(root, false); err != nil {
-+		t.Fatalf("pruneLaunchdCacheMode(lite=false): %v", err)
-+	}
-+	jobs, ok = binaryLaunchdJobs(cachePath)
-+	if !ok {
-+		t.Fatal("launchd.plist unreadable after restoring from lite mode")
-+	}
-+	if _, present := jobs[liteKey]; !present {
-+		t.Errorf("lite daemon %s not restored when switching back to full mode", liteLabel)
-+	}
-+	wantFullStamp := launchdPruneStamp(root)
-+	if got, err := os.ReadFile(filepath.Join(xpc, ".launchd.pruned")); err != nil || string(got) != wantFullStamp {
-+		t.Fatalf("full stamp = %q (%v), want %q", got, err, wantFullStamp)
-+	}
-+}
-+
- func TestScreenTimeUsageJobs(t *testing.T) {
- 	for _, product := range []string{"iPhone OS", "Watch OS", "Apple TVOS"} {
- 		t.Run(product, func(t *testing.T) {
-@@ -5456,3 +5541,65 @@ func TestMacUpgradeRepairsApplicationsModeAndFirmlinkAliases(t *testing.T) {
- 		}
- 	}
- }
-+
-+func TestOwnJobsKeepsIpaboxDaemonAndAppLaunchWithUnifiedDaemon(t *testing.T) {
-+	root := t.TempDir()
-+	libexec := filepath.Join(root, "usr/libexec")
-+	if err := os.MkdirAll(libexec, 0o755); err != nil {
-+		t.Fatal(err)
-+	}
-+	for _, name := range []string{"idroid-daemon", "ipabox-daemon", "ipa-launch"} {
-+		if err := os.WriteFile(filepath.Join(libexec, name), []byte("x"), 0o755); err != nil {
-+			t.Fatal(err)
-+		}
-+	}
-+	lds := map[string]any{
-+		mdnsJobKey:      map[string]any{"MachServices": map[string]any{"com.apple.dnssd.service": true}},
-+		installerJobKey: map[string]any{"Label": "legacy-inst"},
-+		dnsJobKey:       map[string]any{"Label": "legacy-dns"},
-+		locationJobKey:  map[string]any{"Label": "legacy-loc"},
-+		cellularJobKey:  map[string]any{"Label": "legacy-cell"},
-+	}
-+	if !ownJobs(root, lds) {
-+		t.Fatal("ownJobs reported no change")
-+	}
-+	if lds[daemonJobKey] == nil || lds[ipaboxDaemonJobKey] == nil || lds[appLaunchJobKey] == nil {
-+		t.Fatalf("missing expected jobs: daemon=%v ipabox=%v launch=%v",
-+			lds[daemonJobKey] != nil, lds[ipaboxDaemonJobKey] != nil, lds[appLaunchJobKey] != nil)
-+	}
-+	for _, legacy := range []string{installerJobKey, dnsJobKey, locationJobKey, cellularJobKey} {
-+		if lds[legacy] != nil {
-+			t.Fatalf("legacy job %s should be removed when idroid-daemon is present", legacy)
-+		}
-+	}
-+
-+	// Verify ensureOwnJobs upgrades a stale own-v4 stamp and restores ipabox-daemon.
-+	xpcDir := filepath.Join(root, "System/Library/xpc")
-+	if err := os.MkdirAll(xpcDir, 0o755); err != nil {
-+		t.Fatal(err)
-+	}
-+	cachePath := filepath.Join(xpcDir, "launchd.plist")
-+	if err := writePlist(cachePath, map[string]any{"LaunchDaemons": map[string]any{
-+		daemonJobKey: daemonJob(false),
-+	}}); err != nil {
-+		t.Fatal(err)
-+	}
-+	if err := os.WriteFile(filepath.Join(xpcDir, ".launchd.own"), []byte("own-v4 stale\n"), 0o644); err != nil {
-+		t.Fatal(err)
-+	}
-+	if err := ensureOwnJobs(root); err != nil {
-+		t.Fatalf("ensureOwnJobs failed: %v", err)
-+	}
-+	jobs, ok := binaryLaunchdJobs(cachePath)
-+	if !ok || jobs[ipaboxDaemonJobKey] == nil || jobs[appLaunchJobKey] == nil {
-+		t.Fatalf("ensureOwnJobs did not restore ipabox-daemon/ipa-launch: ok=%v ipabox=%v launch=%v",
-+			ok, jobs[ipaboxDaemonJobKey] != nil, jobs[appLaunchJobKey] != nil)
-+	}
-+	stamp, err := os.ReadFile(filepath.Join(xpcDir, ".launchd.own"))
-+	if err != nil {
-+		t.Fatal(err)
-+	}
-+	if !strings.HasPrefix(string(stamp), "own-v5 ") {
-+		t.Fatalf("expected own-v5 stamp prefix, got %q", string(stamp))
-+	}
-+}
-diff --git a/tools/fwprep/main.go b/tools/fwprep/main.go
-index f4491054f..b71da6197 100644
---- a/tools/fwprep/main.go
-+++ b/tools/fwprep/main.go
-@@ -5,7 +5,7 @@
- // step is done, on the device and on a computer alike:
- //
- //	fwprep install -firmware DIR -root DIR -ikernel PATH [-device MODEL]   all of it (what the app runs)
--//	fwprep cache [-from SRC | -patch-only] [-ldar] [-nopauth] [-nolse2] DIR      the shared cache (cache.go)
-+//	fwprep cache [-from SRC | -patch-only | -cpu-only] [-ldar] [-nopauth] [-nolse2] DIR      the shared cache (cache.go)
- //	fwprep registry DEVICETREE OUT.bin                       the IOKit registry (registry.go)
- //	fwprep registry -root DIR [DEVICETREE]                   the root's, again if an older fwprep
- //	                                                         made it (what the app runs at boot)
-@@ -89,6 +89,16 @@ func main() {
- 		err = wifiCmd(os.Args[2:])
- 	case "bootstrap":
- 		err = bootstrapCmd(os.Args[2:])
-+	case "ranges":
-+		err = rangesCmd(os.Args[2:])
-+	case "index":
-+		err = indexCmd(os.Args[2:])
-+	case "net-install":
-+		err = netInstallCmd(os.Args[2:])
-+	case "plan":
-+		err = planCmd(os.Args[2:])
-+	case "store":
-+		err = storeCmd(os.Args[2:])
- 	default:
- 		usage()
- 	}
-@@ -111,7 +121,7 @@ func usage() {
-        fwprep mac-apps HOME NAME.dmg
-        fwprep mac-password -root DIR
-        fwprep decrypt IMAGE.aea OUT
--       fwprep cache [-from SRC | -patch-only] [-ldar] [-nopauth] [-nolse2] DIR
-+       fwprep cache [-from SRC | -patch-only | -cpu-only] [-ldar] [-nopauth] [-nolse2] DIR
-        fwprep camera ROOT PROVIDER CAPABILITIES.json [-microphone]
-        fwprep registry DEVICETREE OUT.bin
-        fwprep registry -root DIR [DEVICETREE]
-@@ -122,6 +132,13 @@ func usage() {
-        fwprep locale -root DIR [-locale L] [-languages A,B] [-hour24 yes|no] [-dark yes|no]
-        fwprep wifi -root DIR [-remove]
-        fwprep bootstrap list
--       fwprep bootstrap tar DOWNLOADS > JB.tar`)
-+       fwprep bootstrap tar DOWNLOADS > JB.tar
-+
-+       fwprep ranges [-device MODEL] [-ipsw URL|PATH] [-o FILE] LIST
-+       fwprep index [-device MODEL] [-ipsw URL|FILE] [-keys DIR] [-langs en,...] -o INDEX
-+       fwprep index -from INDEX [-langs en,...] [-skip LIST] -o INDEX
-+       fwprep net-install -root DIR -ikernel PATH [-source "ipsw [URL]" | -source "ipsw-local [PATH]"] [-local-ipsw-socket SOCK]
-+       fwprep plan -index INDEX -cache FILE [-ipsw URL] [-keys DIR] PROFILE...
-+       fwprep store -root DIR [-sock PATH] [-source URL | -source "ipsw [URL]" | -source "ipsw-local [PATH]"] [-local-ipsw-socket SOCK] [-log FILE]`)
- 	os.Exit(2)
- }
-diff --git a/tools/fwprep/with-apfs.sh b/tools/fwprep/with-apfs.sh
-index 033714b91..241d8f410 100755
---- a/tools/fwprep/with-apfs.sh
-+++ b/tools/fwprep/with-apfs.sh
-@@ -23,6 +23,8 @@ fi
- if [ -f go-apfs-meta.patch ]; then
- 	patch -s -f -F 0 -d "$tmp/apfs" -p1 < go-apfs-meta.patch
- fi
-+# IpaEngine: Locate, for fwprep index.
-+patch -s -f -F 0 -d "$tmp/apfs" -p1 < go-apfs-locate.patch
- # Go records replacements in the executable even with -trimpath. Use a relative
- # path so the binary contains neither a local directory nor a random suffix.
- mkdir "$tmp/fwprep"
 diff --git a/tools/fwprep/aea/ranges.go b/tools/fwprep/aea/ranges.go
 new file mode 100644
 index 000000000..b83345291
@@ -1733,6 +723,177 @@ index 000000000..4a36b2004
 +		}
 +	}
 +}
+diff --git a/tools/fwprep/cache.go b/tools/fwprep/cache.go
+index a88eee6c3..8f1570b64 100644
+--- a/tools/fwprep/cache.go
++++ b/tools/fwprep/cache.go
+@@ -706,12 +706,18 @@ const (
+ // back to hit, so one check does for both. An address read with no selector goes to miss as it
+ // is, and _cache_getImp has such a check of its own. start and end are the section's.
+ func emptySlotCheck(b []byte, off, start, end uint64) uint32 {
+-	if le.Uint32(b[off:]) != bucketSign || off < start+12 ||
+-		le.Uint32(b[off-12:]) != bucketLoad || le.Uint32(b[off-8:]) != bucketCompare {
++	return emptySlotCheckAt(func(at uint64) uint32 { return le.Uint32(b[at:]) }, off, start, end)
++}
++
++// emptySlotCheckAt is emptySlotCheck with the section's words read by word (the file offset of
++// a word in the section): for a piece of code without the rest of its section.
++func emptySlotCheckAt(word func(uint64) uint32, off, start, end uint64) uint32 {
++	if word(off) != bucketSign || off < start+12 ||
++		word(off-12) != bucketLoad || word(off-8) != bucketCompare {
+ 		return 0
+ 	}
+ 	target := func(at uint64, w uint32) uint64 { return at + uint64(int64(int32(w<<8)>>13)*4) } // imm19
+-	bne := le.Uint32(b[off-4:])
++	bne := word(off - 4)
+ 	if bne&branchCondMask != branchNE {
+ 		return 0
+ 	}
+@@ -719,7 +725,7 @@ func emptySlotCheck(b []byte, off, start, end uint64) uint32 {
+ 	if next < start || next+4 > end {
+ 		return 0
+ 	}
+-	cbz := le.Uint32(b[next:])
++	cbz := word(next)
+ 	if cbz&branchCondMask != cbzX9 {
+ 		return 0
+ 	}
+@@ -1732,6 +1738,9 @@ func refreshCachePatches(root string) error {
+ 	if b, err := os.ReadFile(stamp); err == nil && string(b) == version {
+ 		return nil
+ 	}
++	if err := fetchPatchTargets(root, dir); err != nil {
++		return err
++	}
+ 	if err := patchCache(dir); err != nil {
+ 		return err
+ 	}
+@@ -2150,23 +2159,62 @@ func cloneCache(src, dir string) error {
+ 	return nil
+ }
+ 
++// rewriteForCPU makes the code rewrites of o in the cache in dir, which is already prepared
++// (rebased and patched), for example on a device with other processor features. It does not
++// rebase or patch again; rewriteCode leaves what is rewritten already.
++func rewriteForCPU(dir string, o Options) error {
++	all, err := filepath.Glob(filepath.Join(dir, "dyld_shared_cache_arm64e*"))
++	if err != nil {
++		return err
++	}
++	n := 0
++	for _, p := range all {
++		if !cacheFileName.MatchString(filepath.Base(p)) {
++			continue
++		}
++		if err := mapFile(p, func(b []byte) error {
++			if !strings.HasPrefix(string(b[:7]), "dyld_v1") {
++				return nil
++			}
++			plain, err := plainMappings(b)
++			if err != nil {
++				return err
++			}
++			for _, m := range plain {
++				if m.initp&4 != 0 {
++					n += rewriteCode(b, m, o, nil)
++				}
++			}
++			return nil
++		}); err != nil {
++			return fmt.Errorf("%s: %w", filepath.Base(p), err)
++		}
++	}
++	fmt.Printf("rewrote %d instructions (ldar %v, nopauth %v, nolse2 %v, softpacga %v)\n", n, o.Ldar, o.NoPauth, o.NoLse2, o.SoftPacga)
++	return nil
++}
++
+ func cacheCmd(args []string) error {
+ 	fl := flag.NewFlagSet("cache", flag.ExitOnError)
+ 	from := fl.String("from", "", "the firmware's cache directory, copied into DIR first (DIR is otherwise prepared in place)")
+ 	patchOnly := fl.Bool("patch-only", false, "only the code patches, in a prepared DIR")
++	cpuOnly := fl.Bool("cpu-only", false, "only the rewrites for this device's processor, in a DIR prepared on another device")
+ 	o := HostOptions()
+ 	fl.BoolVar(&o.Ldar, "ldar", o.Ldar, "rewrite LDAPR to LDAR, for a device without RCpc (the default on such a device)")
+ 	fl.BoolVar(&o.SoftPacga, "softpacga", o.SoftPacga, "have ikernel compute PACGA, for a device whose cores do not agree on it (the default on such a device)")
+ 	fl.BoolVar(&o.NoPauth, "nopauth", o.NoPauth, "rewrite XPACI and the stubs' BRAA, for a device without PAuth (the default on such a device)")
+ 	fl.BoolVar(&o.NoLse2, "nolse2", o.NoLse2, "make objc_msgSend check for a method cache's entry read in halves, for a device without LSE2 (the default on such a device)")
+ 	fl.Parse(args)
+-	if fl.NArg() != 1 || (*from != "" && *patchOnly) {
++	if fl.NArg() != 1 || (*from != "" && (*patchOnly || *cpuOnly)) || (*patchOnly && *cpuOnly) {
+ 		usage()
+ 	}
+ 	dir := fl.Arg(0)
+ 	if *patchOnly {
+ 		return patchCache(dir)
+ 	}
++	if *cpuOnly {
++		return rewriteForCPU(dir, o)
++	}
+ 	if *from != "" {
+ 		if err := cloneCache(*from, dir); err != nil {
+ 			return err
+diff --git a/tools/fwprep/data.go b/tools/fwprep/data.go
+index 589d72bbb..946472f26 100644
+--- a/tools/fwprep/data.go
++++ b/tools/fwprep/data.go
+@@ -683,15 +683,23 @@ func checkDiskHeader(image string) error {
+ // enabled makes launchd hold their MachServices while respawning them every 10 s, stalling
+ // clients such as appstored (45 s SystemAppMigrator timeout) and generating crash loops
+ // during boot. Labels the system has disabled itself are kept.
+-func disableDaemons(dir string, watch bool) error { return disableDaemonsBut(dir, watch, nil) }
++func disableDaemons(dir string, watch bool) error { return disableDaemonsMode(dir, watch, false, nil, nil) }
+ 
+ // disableDaemonsBut leaves enabled the jobs a package's IOKit service brings back
+ // (iokitsvc.go, restoredJobs).
+ func disableDaemonsBut(dir string, watch bool, restored map[string]bool) error {
+-	return disableSystemDaemons(dir, watch, false, false, restored)
++	return disableDaemonsMode(dir, watch, false, nil, restored)
+ }
+ 
+ func disableSystemDaemons(dir string, watch, tv, vision bool, restored map[string]bool) error {
++	return disableSystemDaemonsMode(dir, watch, tv, vision, false, nil, restored)
++}
++
++func disableDaemonsMode(dir string, watch, lite bool, extraLite []string, restored map[string]bool) error {
++	return disableSystemDaemonsMode(dir, watch, false, false, lite, extraLite, restored)
++}
++
++func disableSystemDaemonsMode(dir string, watch, tv, vision, lite bool, extraLite []string, restored map[string]bool) error {
+ 	if err := os.MkdirAll(dir, 0o755); err != nil {
+ 		return err
+ 	}
+@@ -719,6 +727,12 @@ func disableSystemDaemons(dir string, watch, tv, vision bool, restored map[strin
+ 		// 125/3 Mach timebase. ikernel now scales host ticks to 24 MHz.
+ 		delete(disabled, "com.apple.healthlited")
+ 	}
++	for _, label := range liteDisabledLabels {
++		delete(disabled, label)
++	}
++	for _, label := range extraLite {
++		delete(disabled, label)
++	}
+ 	for _, label := range systemDisabledLabels(watch, tv, vision) {
+ 		if restored[label] {
+ 			delete(disabled, label)
+@@ -726,6 +740,18 @@ func disableSystemDaemons(dir string, watch, tv, vision bool, restored map[strin
+ 		}
+ 		disabled[label] = true
+ 	}
++	if lite && !watch {
++		for _, label := range liteDisabledLabels {
++			if !restored[label] {
++				disabled[label] = true
++			}
++		}
++		for _, label := range extraLite {
++			if !restored[label] {
++				disabled[label] = true
++			}
++		}
++	}
+ 	b, err := plist.MarshalIndent(disabled, plist.XMLFormat, "\t")
+ 	if err != nil {
+ 		return err
 diff --git a/tools/fwprep/go-apfs-locate.patch b/tools/fwprep/go-apfs-locate.patch
 new file mode 100644
 index 000000000..296f68576
@@ -3422,6 +2583,785 @@ index 000000000..15537d7bc
 +		t.Fatalf("expected handoff socket removed, stat err=%v", err)
 +	}
 +}
+diff --git a/tools/fwprep/launchd.go b/tools/fwprep/launchd.go
+index 2ce11868f..c93c9519d 100644
+--- a/tools/fwprep/launchd.go
++++ b/tools/fwprep/launchd.go
+@@ -3,6 +3,7 @@
+ package main
+ 
+ import (
++	"bytes"
+ 	"crypto/sha256"
+ 	"encoding/hex"
+ 	"errors"
+@@ -459,6 +460,114 @@ var launchdReenabledLabels = append([]string{
+ // (data.go).
+ var launchdDisabledAppExtensions = []string{}
+ 
++// Extra daemons disabled only when IpaBox Container Lite Mode (-lite) is enabled.
++var liteDisabledLabels = []string{
++	// Live wallpapers, Lock Screen Live Activities, Focus, proactive schedulers (chronod stays on so SpringBoard/runningboardd never spin retrying WidgetKit timelines).
++	"com.apple.dasd",
++	"com.apple.duetexpertd",
++	"com.apple.photoanalysisd",
++	"com.apple.liveactivitiesd",
++	"com.apple.donotdisturbd",
++	// Find My & unused stock-app background sync / telephony / navigation daemons.
++	"com.apple.findmy.findmylocated",
++	"com.apple.icloud.findmydeviced",
++	"com.apple.icloud.searchpartyd",
++	"com.apple.findmy.findmybeaconingd",
++	"com.apple.icloudmailagent",
++	"com.apple.remindd",
++	"com.apple.calaccessd",
++	"com.apple.callhistoryd",
++	"com.apple.sosd",
++	"com.apple.safetyalertsd",
++	"com.apple.navd",
++	"com.apple.destinationd",
++	"com.apple.mapssyncd",
++	"com.apple.OTATaskingAgent",
++	"com.apple.bookassetd",
++	// HomeKit & CompanionLink (disabled together to avoid homed -> rapportd retry storms; sharingd stays enabled for Share Sheet).
++	"com.apple.homed",
++	"com.apple.rapportd",
++}
++
++var liteDisabledBinaryNames = map[string]bool{
++	"mobilerepaird":                               true,
++	"ACCHWComponentAuthService":                   true,
++	"PerfPowerTelemetryClientRegistrationService": true,
++	"symptomsd-diag":                              true,
++	"coreidvd":                                    true,
++	"itunescloudd":                                true,
++	"AppSSODaemon":                                true,
++	"TilesService":                                true,
++	"ContextService":                              true,
++	"NeighborhoodActivityConduit":                 true,
++	"WiFiCloudAssetsXPCService":                   true,
++	"AppIntentsLiveEvaluation":                    true,
++	"pipelined":                                   true,
++	"countryd":                                    true,
++}
++
++func jobBinaryBase(job map[string]any) string {
++	if prog, ok := job["Program"].(string); ok && prog != "" {
++		return filepath.Base(prog)
++	}
++	if args, ok := job["ProgramArguments"].([]any); ok && len(args) > 0 {
++		if first, ok := args[0].(string); ok && first != "" {
++			return filepath.Base(first)
++		}
++	}
++	return ""
++}
++
++func isLitePrunedJob(job map[string]any) bool {
++	base := jobBinaryBase(job)
++	if base == "" {
++		return false
++	}
++	if liteDisabledBinaryNames[base] {
++		return true
++	}
++	return strings.HasPrefix(base, "PerfPowerTelemetry") ||
++		strings.HasPrefix(base, "WiFiCloudAssets") ||
++		strings.HasPrefix(base, "AppIntentsLive")
++}
++
++func collectLiteMatchedLabelsFromRoot(root string) []string {
++	xpcDir := filepath.Join(root, "System/Library/xpc")
++	cachePath := filepath.Join(xpcDir, "launchd.plist")
++	origPath := cachePath + ".orig"
++	path := origPath
++	if _, err := os.Stat(origPath); err != nil {
++		path = cachePath
++	}
++	raw, err := os.ReadFile(path)
++	if err != nil {
++		return nil
++	}
++	var doc map[string]any
++	if _, err := plist.Unmarshal(raw, &doc); err != nil {
++		return nil
++	}
++	lds, ok := doc["LaunchDaemons"].(map[string]any)
++	if !ok {
++		return nil
++	}
++	var labels []string
++	for _, rawJob := range lds {
++		job, ok := rawJob.(map[string]any)
++		if !ok {
++			continue
++		}
++		label, _ := job["Label"].(string)
++		if label == "" || launchdCoreKeepLabels[label] {
++			continue
++		}
++		if isLitePrunedJob(job) {
++			labels = append(labels, label)
++		}
++	}
++	return labels
++}
++
+ // Daemons that keep their eager RunAtLoad through the prune. A client that asks for a Mach
+ // service launchd only starts on demand gets an answer only if launchd can start it then;
+ // the ones here are asked for before anything else is running that could.
+@@ -647,7 +756,9 @@ func jobProgram(job map[string]any) string {
+ // removed from LaunchDaemons (so launchd never registers their MachServices or spawns them
+ // on demand), and other daemons lose eager RunAtLoad/KeepAlive and normally LaunchEvents
+ // while keeping their MachServices intact so they still launch on demand.
+-func pruneLaunchdCache(root string) error {
++func pruneLaunchdCache(root string) error { return pruneLaunchdCacheMode(root, false) }
++
++func pruneLaunchdCacheMode(root string, lite bool) error {
+ 	xpcDir := filepath.Join(root, "System/Library/xpc")
+ 	cachePath := filepath.Join(xpcDir, "launchd.plist")
+ 	origPath := cachePath + ".orig"
+@@ -667,7 +778,10 @@ func pruneLaunchdCache(root string) error {
+ 	watch := isWatch(root)
+ 	vision := isVision(root)
+ 	appCryptex := watch || hasAppCryptex(root)
+-	wantStamp := launchdPruneStamp(root)
++	wantStamp := launchdPruneStamp(root) + appModeStamp(root)
++	if lite && !watch {
++		wantStamp = strings.TrimSuffix(wantStamp, "\n") + "-lite7\n"
++	}
+ 	current := stampErr == nil && string(stamp) == wantStamp
+ 	if origErr == nil {
+ 		if current {
+@@ -716,7 +830,11 @@ func pruneLaunchdCache(root string) error {
+ 	}
+ 
+ 	tv := isTV(root)
+-	pruneSystemJobs(doc, watch, appCryptex, tv, vision)
++	removedDaemons, removedAppex := pruneSystemJobsCounts(doc, watch, appCryptex, tv, vision, lite)
++	fmt.Fprintf(os.Stderr, "fwprep: launchd pruned (lite=%v, removed_daemons=%d, removed_appex=%d)\n", lite, removedDaemons, removedAppex)
++	if appMode(root) {
++		pruneAppMode(doc, ipaBoard(root), !gestaltCached(root))
++	}
+ 	if jobs, ok := doc["LaunchDaemons"].(map[string]any); origErr == nil && !watch && (!ok || !hasNativeJobs(jobs)) {
+ 		return fmt.Errorf("launchd.plist.orig has no usable LaunchDaemons after pruning; restore the matching firmware's original and retry")
+ 	}
+@@ -741,6 +859,116 @@ func pruneLaunchdCache(root string) error {
+ 	return writeFileAtomic(stampPath, []byte(wantStamp))
+ }
+ 
++// appModeFile names the one app iOS opens at boot (guest/applaunch).
++const appModeFile = "private/var/idroid/app-mode"
++
++// appMode says whether the root boots into one app: appModeFile is there and not empty.
++func appMode(root string) bool {
++	b, err := os.ReadFile(filepath.Join(root, appModeFile))
++	return err == nil && len(bytes.TrimSpace(b)) > 0
++}
++
++// Bump whenever appModeDisabledLabels, ipaBoardJobs, ipaBoardServices, ipaBoardHeld or the extensions pruneAppMode removes change.
++const appModePruneVersion = "app-v9\n"
++
++// appModeStamp is what app mode adds to .launchd.pruned: turning app mode on or off, or
++// gestaltCache coming or going, prunes again from .orig.
++func appModeStamp(root string) string {
++	if ipaBoard(root) {
++		if !gestaltCached(root) {
++			return appModePruneVersion + "board gestalt\n"
++		}
++		return appModePruneVersion + "board\n"
++	}
++	if appMode(root) {
++		return appModePruneVersion
++	}
++	return ""
++}
++
++// Daemons app mode removes as well: background work for the Home Screen, accounts and
++// apps other than the one it opens. Not com.apple.sleepd: SpringBoard and mobiletimerd look
++// up com.apple.sleepd.sleepserver again at once when it is missing, about once a
++// millisecond each, and with launchd keep three processors busy.
++var appModeDisabledLabels = []string{
++	"com.apple.ABDatabaseDoctor",
++	"com.apple.CallHistorySyncHelper",
++	"com.apple.OTATaskingAgent",
++	"com.apple.symptomsd-diag",
++	"com.apple.mobilerepaird",
++	"com.apple.biomesyncd",
++	"com.apple.remindd",
++	"com.apple.safetyalertsd",
++	"com.apple.bookassetd",
++	"com.apple.photoanalysisd",
++	// Siri. Its speech models are never downloaded (com.apple.assetsubscriptiond is off in
++	// every mode). com.apple.siriactionsd stays.
++	"com.apple.assistantd",
++	"com.apple.assistant_service",
++	"com.apple.assistant_cdmd",
++	"com.apple.siriinferenced",
++	"com.apple.siri.sirireaderd",
++	"com.apple.SiriTTSTrainingAgent",
++	"com.apple.speechmodeltrainingd",
++	"com.apple.speechmaintenanced",
++	"com.apple.systemvoiceassistant",
++	"com.apple.campo",
++}
++
++// appModeKeptExtensions are the posters app mode keeps: the ones PosterBoard falls back on.
++var appModeKeptExtensions = map[string]bool{
++	"/System/Library/ExtensionKit/Extensions/NullPoster.appex":    true,
++	"/System/Library/ExtensionKit/Extensions/LoadingPoster.appex": true,
++	"/System/Library/ExtensionKit/Extensions/LegacyPoster.appex":  true,
++}
++
++// pruneAppMode takes out of a pruned cache what the Home Screen alone uses: the daemons in
++// appModeDisabledLabels and the widget and poster (wallpaper) extensions. The Home Screen
++// then has no widgets and no wallpaper. With board, SpringBoard's job runs ipa-board and
++// keeps only ipaBoardServices, with ipaBoardHeld added, and of the other daemons only ipaBoardJobs stay, and
++// gestaltJob with gestalt.
++func pruneAppMode(doc map[string]any, board, gestalt bool) {
++	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok {
++		off := map[string]bool{}
++		for _, l := range appModeDisabledLabels {
++			off[l] = true
++		}
++		for key, rawJob := range lds {
++			job, _ := rawJob.(map[string]any)
++			label, _ := job["Label"].(string)
++			if off[label] || board && !ipaBoardJobs[label] && !(gestalt && label == gestaltJob) {
++				delete(lds, key)
++			} else if board && label == "com.apple.SpringBoard" {
++				job["ProgramArguments"] = []any{"/" + ipaBoardExe}
++				delete(job, "Program")
++				services := map[string]any{}
++				if all, ok := job["MachServices"].(map[string]any); ok {
++					for _, name := range ipaBoardServices {
++						if v, ok := all[name]; ok {
++							services[name] = v
++						}
++					}
++				}
++				for _, name := range ipaBoardHeld {
++					services[name] = true
++				}
++				job["MachServices"] = services
++			}
++		}
++	}
++	if appex, ok := doc["AppExtensions"].(map[string]any); ok {
++		for key := range appex {
++			name := filepath.Base(key)
++			if appModeKeptExtensions[key] || !strings.HasSuffix(name, ".appex") {
++				continue
++			}
++			if strings.Contains(name, "Widget") || strings.Contains(name, "Poster") {
++				delete(appex, key)
++			}
++		}
++	}
++}
++
+ // On a watch the system application is Carousel, and the daemons that keep a phone in
+ // touch with its watch are the watch's own: they stay.
+ var watchKeepLabels = map[string]bool{
+@@ -815,20 +1043,33 @@ func disabledLabels(watch bool) []string {
+ 	return append(out, accountServiceLabels...)
+ }
+ 
+-func pruneLaunchdDoc(doc map[string]any) { pruneLaunchdDocWith(doc, false, true, false) }
++func pruneLaunchdDoc(doc map[string]any) { pruneLaunchdDocMode(doc, false, false) }
+ 
+-func pruneLaunchdDocFor(doc map[string]any, watch bool) { pruneLaunchdDocWith(doc, watch, true, false) }
++func pruneLaunchdDocFor(doc map[string]any, watch bool) { pruneLaunchdDocMode(doc, watch, false) }
+ 
+ func pruneLaunchdDocWith(doc map[string]any, watch, appCryptex, tv bool) {
+-	pruneSystemJobs(doc, watch, appCryptex, tv, false)
++	_, _ = pruneSystemJobsCounts(doc, watch, appCryptex, tv, false, false)
++}
++
++func pruneLaunchdDocMode(doc map[string]any, watch, lite bool) {
++	_, _ = pruneSystemJobsCounts(doc, watch, true, false, false, lite)
+ }
+ 
+ func pruneSystemJobs(doc map[string]any, watch, appCryptex, tv, vision bool) {
++	_, _ = pruneSystemJobsCounts(doc, watch, appCryptex, tv, vision, false)
++}
++
++func pruneSystemJobsCounts(doc map[string]any, watch, appCryptex, tv, vision, lite bool) (removedDaemons, removedAppex int) {
+ 	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok {
+ 		disabled := map[string]bool{}
+ 		for _, l := range systemDisabledLabels(watch, tv, vision) {
+ 			disabled[l] = true
+ 		}
++		if lite && !watch {
++			for _, l := range liteDisabledLabels {
++				disabled[l] = true
++			}
++		}
+ 		for key, rawJob := range lds {
+ 			job, ok := rawJob.(map[string]any)
+ 			if !ok {
+@@ -847,19 +1088,20 @@ func pruneSystemJobs(doc map[string]any, watch, appCryptex, tv, vision bool) {
+ 			if launchdCoreKeepLabels[label] || launchdEagerLabels[label] || (watch && watchKeepLabels[label]) || (tv && (label == "com.apple.PineBoard" || label == "com.apple.BreadBoard")) {
+ 				continue
+ 			}
+-			if disabled[label] || (!watch && !appCryptex && strings.HasPrefix(jobProgram(job), appCryptexPrefix)) {
++			if disabled[label] || (!watch && !appCryptex && strings.HasPrefix(jobProgram(job), appCryptexPrefix)) || (lite && !watch && isLitePrunedJob(job)) {
+ 				delete(lds, key)
++				removedDaemons++
+ 				continue
+ 			}
+ 			// Keep MachServices (and all other attributes) so user-facing daemons start on demand.
+-			if watch || !launchdStartupLabels[label] {
++			if watch || lite || !launchdStartupLabels[label] {
+ 				delete(job, "RunAtLoad")
+ 			}
+ 			delete(job, "KeepAlive")
+ 			// On iOS, weatherd and osanalyticshelper rely on their LaunchEvents XPC
+ 			// activity declarations (osanalyticshelper asserts on its XPC activities
+ 			// when LaunchEvents is stripped).
+-			if watch || (label != "com.apple.weatherd" && label != "com.apple.osanalytics.osanalyticshelper") {
++			if watch || lite || (label != "com.apple.weatherd" && label != "com.apple.osanalytics.osanalyticshelper") {
+ 				delete(job, "LaunchEvents")
+ 			}
+ 			// registry.go strips filesystems:e-apfs so usermanagerd boots on the single Data
+@@ -889,9 +1131,13 @@ func pruneSystemJobs(doc map[string]any, watch, appCryptex, tv, vision bool) {
+ 	}
+ 	if appex, ok := doc["AppExtensions"].(map[string]any); ok {
+ 		for _, key := range launchdDisabledAppExtensions {
+-			delete(appex, key)
++			if _, ok := appex[key]; ok {
++				delete(appex, key)
++				removedAppex++
++			}
+ 		}
+ 	}
++	return removedDaemons, removedAppex
+ }
+ 
+ // GuestFiles installs the bundled daemons in /usr/libexec before launchd starts.
+@@ -900,6 +1146,8 @@ const installerJobKey = "/System/Library/LaunchDaemons/dev.idroid.installd.plist
+ const dnsJobKey = "/System/Library/LaunchDaemons/dev.idroid.dns.plist"
+ const locationJobKey = "/System/Library/LaunchDaemons/dev.idroid.location.plist"
+ const cellularJobKey = "/System/Library/LaunchDaemons/dev.idroid.cellular.plist"
++const ipaboxDaemonJobKey = "/System/Library/LaunchDaemons/dev.ipabox.daemon.plist"
++const appLaunchJobKey = "/System/Library/LaunchDaemons/dev.ipa.launch.plist"
+ const mdnsJobKey = "/System/Library/LaunchDaemons/com.apple.mDNSResponder.plist"
+ 
+ func daemonJob(takeDnssd bool) map[string]any {
+@@ -950,8 +1198,32 @@ func cellularJob() map[string]any {
+ 	}
+ }
+ 
+-// Bump whenever daemonJob, installerJob, locationJob, cellularJob, or the DNS job definition changes.
+-const ownJobsStampVersion = "own-v4"
++func ipaboxDaemonJob() map[string]any {
++	return map[string]any{
++		"Label":            "dev.ipabox.daemon",
++		"ProgramArguments": []any{"/usr/libexec/ipabox-daemon"},
++		"UserName":         "root",
++		"RunAtLoad":        true,
++		"KeepAlive":        true,
++		"ProcessType":      "Background",
++	}
++}
++
++// appLaunchJob runs ipa-launch (guest/applaunch) from the start. It ends at once unless
++// /private/var/idroid/app-mode names an app, and is not started again after it ends by itself.
++func appLaunchJob() map[string]any {
++	return map[string]any{
++		"Label":            "dev.ipa.launch",
++		"ProgramArguments": []any{"/usr/libexec/ipa-launch"},
++		"UserName":         "root",
++		"RunAtLoad":        true,
++		"KeepAlive":        map[string]any{"SuccessfulExit": false},
++		"ProcessType":      "Interactive",
++	}
++}
++
++// Bump whenever daemonJob, installerJob, locationJob, cellularJob, ipaboxDaemonJob, or the DNS job definition changes.
++const ownJobsStampVersion = "own-v5"
+ 
+ func ownJobsStamp(root string, st os.FileInfo) string {
+ 	_, daemonErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-daemon"))
+@@ -959,12 +1231,15 @@ func ownJobsStamp(root string, st os.FileInfo) string {
+ 	_, dnsErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-dns"))
+ 	_, locErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-location"))
+ 	_, cellErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-cellular"))
++	_, ipaErr := os.Stat(filepath.Join(root, "usr/libexec/ipabox-daemon"))
++	_, launchErr := os.Stat(filepath.Join(root, "usr/libexec/ipa-launch"))
++	board := ipaBoard(root)
+ 	var ino uint64
+ 	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
+ 		ino = sys.Ino
+ 	}
+-	return fmt.Sprintf("%s daemon=%t inst=%t dns=%t loc=%t cell=%t size=%d mtime=%d ino=%d\n",
+-		ownJobsStampVersion, daemonErr == nil, instErr == nil, dnsErr == nil, locErr == nil, cellErr == nil, st.Size(), st.ModTime().UnixNano(), ino)
++	return fmt.Sprintf("%s daemon=%t inst=%t dns=%t loc=%t cell=%t ipa=%t launch=%t board=%t size=%d mtime=%d ino=%d\n",
++		ownJobsStampVersion, daemonErr == nil, instErr == nil, dnsErr == nil, locErr == nil, cellErr == nil, ipaErr == nil, launchErr == nil, board, st.Size(), st.ModTime().UnixNano(), ino)
+ }
+ 
+ // ensureOwnJobs puts iDroid's daemons into /System/Library/xpc/launchd.plist where they are
+@@ -1043,68 +1318,91 @@ func ownJobs(root string, lds map[string]any) bool {
+ 				changed = true
+ 			}
+ 		}
+-		return changed
+-	}
+-	if lds[daemonJobKey] != nil {
+-		delete(lds, daemonJobKey)
+-		if services != nil {
+-			services[service] = true
++	} else {
++		if lds[daemonJobKey] != nil {
++			delete(lds, daemonJobKey)
++			if services != nil {
++				services[service] = true
++			}
++			changed = true
+ 		}
+-		changed = true
+-	}
+ 
+-	_, instErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-installd"))
+-	if instErr == nil || !isTV(root) {
+-		want := installerJob()
+-		if !reflect.DeepEqual(lds[installerJobKey], want) {
++		_, instErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-installd"))
++		if instErr == nil || !isTV(root) {
++			want := installerJob()
++			if !reflect.DeepEqual(lds[installerJobKey], want) {
++				changed = true
++			}
++			lds[installerJobKey] = want
++		} else if os.IsNotExist(instErr) && lds[installerJobKey] != nil {
++			delete(lds, installerJobKey)
++			changed = true
++		}
++		_, err := os.Stat(filepath.Join(root, "usr/libexec/idroid-dns"))
++		if err == nil && services != nil {
++			// Started with the system, not by its first DNS-SD request: libc's lookups reach
++			// mDNSResponder through its own socket, and resolve only once idroid-dns has published
++			// en0's service with its server (guest/dns/idroid-dns.c).
++			job := map[string]any{
++				"Label":            "dev.idroid.dns",
++				"ProgramArguments": []any{"/usr/libexec/idroid-dns"},
++				"UserName":         "mobile",
++				"MachServices":     map[string]any{service: true},
++				"RunAtLoad":        true,
++				"KeepAlive":        true,
++			}
++			changed = changed || services[service] != nil || !reflect.DeepEqual(lds[dnsJobKey], job)
++			delete(services, service)
++			lds[dnsJobKey] = job
++		} else if os.IsNotExist(err) && lds[dnsJobKey] != nil && services != nil {
++			delete(lds, dnsJobKey)
++			services[service] = true
++			changed = true
++		}
++		// The location daemon (guest/location), where the app has put it there: it runs from the
++		// start and is started again unless it ended by itself (an iOS without the interface it
++		// uses).
++		_, err = os.Stat(filepath.Join(root, "usr/libexec/idroid-location"))
++		if err == nil {
++			job := locationJob()
++			changed = changed || !reflect.DeepEqual(lds[locationJobKey], job)
++			lds[locationJobKey] = job
++		} else if os.IsNotExist(err) && lds[locationJobKey] != nil {
++			delete(lds, locationJobKey)
++			changed = true
++		}
++		// The daemon that shows the phone's SIM cards (guest/cellular), while its setting is on.
++		_, err = os.Stat(filepath.Join(root, "usr/libexec/idroid-cellular"))
++		if err == nil {
++			job := cellularJob()
++			changed = changed || !reflect.DeepEqual(lds[cellularJobKey], job)
++			lds[cellularJobKey] = job
++		} else if os.IsNotExist(err) && lds[cellularJobKey] != nil {
++			delete(lds, cellularJobKey)
+ 			changed = true
+ 		}
+-		lds[installerJobKey] = want
+-	} else if os.IsNotExist(instErr) && lds[installerJobKey] != nil {
+-		delete(lds, installerJobKey)
+-		changed = true
+-	}
+-	_, err := os.Stat(filepath.Join(root, "usr/libexec/idroid-dns"))
+-	if err == nil && services != nil {
+-		// Started with the system, not by its first DNS-SD request: libc's lookups reach
+-		// mDNSResponder through its own socket, and resolve only once idroid-dns has published
+-		// en0's service with its server (guest/dns/idroid-dns.c).
+-		job := map[string]any{
+-			"Label":            "dev.idroid.dns",
+-			"ProgramArguments": []any{"/usr/libexec/idroid-dns"},
+-			"UserName":         "mobile",
+-			"MachServices":     map[string]any{service: true},
+-			"RunAtLoad":        true,
+-			"KeepAlive":        true,
+-		}
+-		changed = changed || services[service] != nil || !reflect.DeepEqual(lds[dnsJobKey], job)
+-		delete(services, service)
+-		lds[dnsJobKey] = job
+-	} else if os.IsNotExist(err) && lds[dnsJobKey] != nil && services != nil {
+-		delete(lds, dnsJobKey)
+-		services[service] = true
+-		changed = true
+ 	}
+-	// The location daemon (guest/location), where the app has put it there: it runs from the
+-	// start and is started again unless it ended by itself (an iOS without the interface it
+-	// uses).
+-	_, err = os.Stat(filepath.Join(root, "usr/libexec/idroid-location"))
++	_, err := os.Stat(filepath.Join(root, "usr/libexec/ipabox-daemon"))
+ 	if err == nil {
+-		job := locationJob()
+-		changed = changed || !reflect.DeepEqual(lds[locationJobKey], job)
+-		lds[locationJobKey] = job
+-	} else if os.IsNotExist(err) && lds[locationJobKey] != nil {
+-		delete(lds, locationJobKey)
++		job := ipaboxDaemonJob()
++		changed = changed || !reflect.DeepEqual(lds[ipaboxDaemonJobKey], job)
++		lds[ipaboxDaemonJobKey] = job
++	} else if os.IsNotExist(err) && lds[ipaboxDaemonJobKey] != nil {
++		delete(lds, ipaboxDaemonJobKey)
+ 		changed = true
+ 	}
+-	// The daemon that shows the phone's SIM cards (guest/cellular), while its setting is on.
+-	_, err = os.Stat(filepath.Join(root, "usr/libexec/idroid-cellular"))
++	// The app-mode launcher (guest/applaunch), where the app has put it there; not with
++	// ipa-board, which opens the app itself.
++	_, err = os.Stat(filepath.Join(root, "usr/libexec/ipa-launch"))
++	if err == nil && ipaBoard(root) {
++		err = os.ErrNotExist
++	}
+ 	if err == nil {
+-		job := cellularJob()
+-		changed = changed || !reflect.DeepEqual(lds[cellularJobKey], job)
+-		lds[cellularJobKey] = job
+-	} else if os.IsNotExist(err) && lds[cellularJobKey] != nil {
+-		delete(lds, cellularJobKey)
++		job := appLaunchJob()
++		changed = changed || !reflect.DeepEqual(lds[appLaunchJobKey], job)
++		lds[appLaunchJobKey] = job
++	} else if os.IsNotExist(err) && lds[appLaunchJobKey] != nil {
++		delete(lds, appLaunchJobKey)
+ 		changed = true
+ 	}
+ 	return changed
+@@ -1155,6 +1453,7 @@ func jobCmd(args []string) (result error) {
+ 	packages := fl.Bool("packages", false, "register the launch daemons of the rootless bootstrap's packages")
+ 	islandFill := fl.String("island-fill", "", "yes or no: draw the idle Dynamic Island pill in SpringBoard; empty: leave it")
+ 	lockscreen := fl.String("lockscreen", "", "yes or no: keep the phone's lock screen; empty: leave it")
++	lite := fl.Bool("lite", false, "prune desktop widgets, wallpapers, and non-essential background daemons")
+ 	fl.Parse(args)
+ 	if *root == "" || fl.NArg() != 0 {
+ 		usage()
+@@ -1288,9 +1587,15 @@ func jobCmd(args []string) (result error) {
+ 	}
+ 	// Before what may fail and end this, too: the list of the daemons tweaks ask for is made
+ 	// of the tweaks there are now, and a boot must not go by the one of an earlier boot.
+-	if err := syncTweakDaemons(*root, *packages && !isWatch(*root)); err != nil {
++	if err := syncTweakDaemons(*root, !isWatch(*root)); err != nil {
+ 		fmt.Fprintf(os.Stderr, "fwprep: cannot list the daemons tweaks ask for: %v\n", err)
+ 	}
++	if err := removeSiriAssets(*root); err != nil {
++		fmt.Fprintf(os.Stderr, "fwprep: cannot remove Siri's speech models: %v\n", err)
++	}
++	if err := syncIPABoardBundles(*root); err != nil {
++		fmt.Fprintf(os.Stderr, "fwprep: cannot set ipa-board's accessibility bundles: %v\n", err)
++	}
+ 	// Older installs also need the one-time watch setup default.
+ 	if err := seedWatchRestore(*root); err != nil {
+ 		fmt.Fprintf(os.Stderr, "fwprep: cannot initialize watch restore status: %v\n", err)
+@@ -1355,9 +1660,14 @@ func jobCmd(args []string) (result error) {
+ 	}
+ 	stageErr := stageSystemApps(*root)
+ 	launchdDB := filepath.Join(*root, "private/var/db/com.apple.xpc.launchd")
+-	jobErr := disableDaemonsBut(launchdDB, isWatch(*root), restored)
++	watch := isWatch(*root)
++	var extraLite []string
++	if !watch {
++		extraLite = collectLiteMatchedLabelsFromRoot(*root)
++	}
++	jobErr := disableDaemonsMode(launchdDB, watch, *lite, extraLite, restored)
+ 	if jobErr == nil {
+-		jobErr = pruneLaunchdCache(*root)
++		jobErr = pruneLaunchdCacheMode(*root, *lite)
+ 	}
+ 	if errors.Is(stageErr, errLaunchIndex) {
+ 		indexErr := stageErr
+@@ -1399,7 +1709,7 @@ func jobCmd(args []string) (result error) {
+ 			// original requests before telling the app to stop CarPlay.
+ 			fmt.Fprintf(os.Stderr, "fwprep: retrying without Screen Time usage jobs: %v\n", err)
+ 			if err = syncRestoredJobs(*root, withoutUsage); err == nil {
+-				err = disableDaemonsBut(launchdDB, isWatch(*root), withoutUsage)
++				err = disableDaemonsMode(launchdDB, watch, *lite, extraLite, withoutUsage)
+ 			}
+ 		}
+ 		if err != nil {
+diff --git a/tools/fwprep/launchd_test.go b/tools/fwprep/launchd_test.go
+index 7d00682bb..5d38450bb 100644
+--- a/tools/fwprep/launchd_test.go
++++ b/tools/fwprep/launchd_test.go
+@@ -5198,6 +5198,91 @@ func TestMacAppCryptexLinksAndDockDefaults(t *testing.T) {
+ 	}
+ }
+ 
++func TestLiteModeRoundTrip(t *testing.T) {
++	root := t.TempDir()
++	xpc := filepath.Join(root, "System/Library/xpc")
++	if err := os.MkdirAll(xpc, 0o755); err != nil {
++		t.Fatal(err)
++	}
++	sentinel := filepath.Join(root, appCryptexSentinel)
++	if err := os.MkdirAll(filepath.Dir(sentinel), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(sentinel, []byte("macho"), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	const liteLabel = "com.apple.dasd"
++	const liteKey = "/System/Library/LaunchDaemons/" + liteLabel + ".plist"
++	const normalKey = "/System/Library/LaunchDaemons/com.apple.lsd.plist"
++	cachePath := filepath.Join(xpc, "launchd.plist")
++	doc := map[string]any{
++		"LaunchDaemons": map[string]any{
++			liteKey: map[string]any{
++				"Label":        liteLabel,
++				"MachServices": map[string]any{liteLabel: true},
++				"RunAtLoad":    true,
++			},
++			normalKey: map[string]any{
++				"Label":        "com.apple.lsd",
++				"Program":      "/usr/libexec/lsd",
++				"MachServices": map[string]any{"com.apple.lsd": true},
++			},
++		},
++	}
++	if err := writePlist(cachePath, doc); err != nil {
++		t.Fatal(err)
++	}
++	if err := pruneLaunchdCacheMode(root, true); err != nil {
++		t.Fatalf("pruneLaunchdCacheMode(lite=true): %v", err)
++	}
++	jobs, ok := binaryLaunchdJobs(cachePath)
++	if !ok {
++		t.Fatal("launchd.plist unreadable after lite prune")
++	}
++	if _, present := jobs[liteKey]; present {
++		t.Errorf("lite daemon %s remained after lite prune", liteLabel)
++	}
++	if _, present := jobs[normalKey]; !present {
++		t.Error("normal daemon removed by lite prune")
++	}
++	wantLiteStamp := strings.TrimSuffix(launchdPruneStamp(root), "\n") + "-lite7\n"
++	if got, err := os.ReadFile(filepath.Join(xpc, ".launchd.pruned")); err != nil || string(got) != wantLiteStamp {
++		t.Fatalf("lite stamp = %q (%v), want %q", got, err, wantLiteStamp)
++	}
++
++	// Repeat lite call with matching stamp is a no-op.
++	before, err := os.Stat(cachePath)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := pruneLaunchdCacheMode(root, true); err != nil {
++		t.Fatalf("repeat pruneLaunchdCacheMode(lite=true): %v", err)
++	}
++	after, err := os.Stat(cachePath)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
++		t.Error("repeat lite prune rewrote launchd.plist unnecessarily")
++	}
++
++	// Switching back to full mode restores the lite daemon from launchd.plist.orig.
++	if err := pruneLaunchdCacheMode(root, false); err != nil {
++		t.Fatalf("pruneLaunchdCacheMode(lite=false): %v", err)
++	}
++	jobs, ok = binaryLaunchdJobs(cachePath)
++	if !ok {
++		t.Fatal("launchd.plist unreadable after restoring from lite mode")
++	}
++	if _, present := jobs[liteKey]; !present {
++		t.Errorf("lite daemon %s not restored when switching back to full mode", liteLabel)
++	}
++	wantFullStamp := launchdPruneStamp(root)
++	if got, err := os.ReadFile(filepath.Join(xpc, ".launchd.pruned")); err != nil || string(got) != wantFullStamp {
++		t.Fatalf("full stamp = %q (%v), want %q", got, err, wantFullStamp)
++	}
++}
++
+ func TestScreenTimeUsageJobs(t *testing.T) {
+ 	for _, product := range []string{"iPhone OS", "Watch OS", "Apple TVOS"} {
+ 		t.Run(product, func(t *testing.T) {
+@@ -5629,6 +5714,68 @@ func TestMacUpgradeRepairsApplicationsModeAndFirmlinkAliases(t *testing.T) {
+ 	}
+ }
+ 
++func TestOwnJobsKeepsIpaboxDaemonAndAppLaunchWithUnifiedDaemon(t *testing.T) {
++	root := t.TempDir()
++	libexec := filepath.Join(root, "usr/libexec")
++	if err := os.MkdirAll(libexec, 0o755); err != nil {
++		t.Fatal(err)
++	}
++	for _, name := range []string{"idroid-daemon", "ipabox-daemon", "ipa-launch"} {
++		if err := os.WriteFile(filepath.Join(libexec, name), []byte("x"), 0o755); err != nil {
++			t.Fatal(err)
++		}
++	}
++	lds := map[string]any{
++		mdnsJobKey:      map[string]any{"MachServices": map[string]any{"com.apple.dnssd.service": true}},
++		installerJobKey: map[string]any{"Label": "legacy-inst"},
++		dnsJobKey:       map[string]any{"Label": "legacy-dns"},
++		locationJobKey:  map[string]any{"Label": "legacy-loc"},
++		cellularJobKey:  map[string]any{"Label": "legacy-cell"},
++	}
++	if !ownJobs(root, lds) {
++		t.Fatal("ownJobs reported no change")
++	}
++	if lds[daemonJobKey] == nil || lds[ipaboxDaemonJobKey] == nil || lds[appLaunchJobKey] == nil {
++		t.Fatalf("missing expected jobs: daemon=%v ipabox=%v launch=%v",
++			lds[daemonJobKey] != nil, lds[ipaboxDaemonJobKey] != nil, lds[appLaunchJobKey] != nil)
++	}
++	for _, legacy := range []string{installerJobKey, dnsJobKey, locationJobKey, cellularJobKey} {
++		if lds[legacy] != nil {
++			t.Fatalf("legacy job %s should be removed when idroid-daemon is present", legacy)
++		}
++	}
++
++	// Verify ensureOwnJobs upgrades a stale own-v4 stamp and restores ipabox-daemon.
++	xpcDir := filepath.Join(root, "System/Library/xpc")
++	if err := os.MkdirAll(xpcDir, 0o755); err != nil {
++		t.Fatal(err)
++	}
++	cachePath := filepath.Join(xpcDir, "launchd.plist")
++	if err := writePlist(cachePath, map[string]any{"LaunchDaemons": map[string]any{
++		daemonJobKey: daemonJob(false),
++	}}); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(xpcDir, ".launchd.own"), []byte("own-v4 stale\n"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	if err := ensureOwnJobs(root); err != nil {
++		t.Fatalf("ensureOwnJobs failed: %v", err)
++	}
++	jobs, ok := binaryLaunchdJobs(cachePath)
++	if !ok || jobs[ipaboxDaemonJobKey] == nil || jobs[appLaunchJobKey] == nil {
++		t.Fatalf("ensureOwnJobs did not restore ipabox-daemon/ipa-launch: ok=%v ipabox=%v launch=%v",
++			ok, jobs[ipaboxDaemonJobKey] != nil, jobs[appLaunchJobKey] != nil)
++	}
++	stamp, err := os.ReadFile(filepath.Join(xpcDir, ".launchd.own"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if !strings.HasPrefix(string(stamp), "own-v5 ") {
++		t.Fatalf("expected own-v5 stamp prefix, got %q", string(stamp))
++	}
++
++}
+ 
+ // TestMacLaunchdPruneDisablesMdwrite verifies both fresh pruning and mac-16 upgrade
+ // refresh remove com.apple.metadata.mdwrite (which otherwise relaunches every 10s
 diff --git a/tools/fwprep/lazypatch.go b/tools/fwprep/lazypatch.go
 new file mode 100644
 index 000000000..a67aeff5d
@@ -3549,6 +3489,60 @@ index 000000000..a67aeff5d
 +	}
 +	return nil
 +}
+diff --git a/tools/fwprep/main.go b/tools/fwprep/main.go
+index f4491054f..b71da6197 100644
+--- a/tools/fwprep/main.go
++++ b/tools/fwprep/main.go
+@@ -5,7 +5,7 @@
+ // step is done, on the device and on a computer alike:
+ //
+ //	fwprep install -firmware DIR -root DIR -ikernel PATH [-device MODEL]   all of it (what the app runs)
+-//	fwprep cache [-from SRC | -patch-only] [-ldar] [-nopauth] [-nolse2] DIR      the shared cache (cache.go)
++//	fwprep cache [-from SRC | -patch-only | -cpu-only] [-ldar] [-nopauth] [-nolse2] DIR      the shared cache (cache.go)
+ //	fwprep registry DEVICETREE OUT.bin                       the IOKit registry (registry.go)
+ //	fwprep registry -root DIR [DEVICETREE]                   the root's, again if an older fwprep
+ //	                                                         made it (what the app runs at boot)
+@@ -89,6 +89,16 @@ func main() {
+ 		err = wifiCmd(os.Args[2:])
+ 	case "bootstrap":
+ 		err = bootstrapCmd(os.Args[2:])
++	case "ranges":
++		err = rangesCmd(os.Args[2:])
++	case "index":
++		err = indexCmd(os.Args[2:])
++	case "net-install":
++		err = netInstallCmd(os.Args[2:])
++	case "plan":
++		err = planCmd(os.Args[2:])
++	case "store":
++		err = storeCmd(os.Args[2:])
+ 	default:
+ 		usage()
+ 	}
+@@ -111,7 +121,7 @@ func usage() {
+        fwprep mac-apps HOME NAME.dmg
+        fwprep mac-password -root DIR
+        fwprep decrypt IMAGE.aea OUT
+-       fwprep cache [-from SRC | -patch-only] [-ldar] [-nopauth] [-nolse2] DIR
++       fwprep cache [-from SRC | -patch-only | -cpu-only] [-ldar] [-nopauth] [-nolse2] DIR
+        fwprep camera ROOT PROVIDER CAPABILITIES.json [-microphone]
+        fwprep registry DEVICETREE OUT.bin
+        fwprep registry -root DIR [DEVICETREE]
+@@ -122,6 +132,13 @@ func usage() {
+        fwprep locale -root DIR [-locale L] [-languages A,B] [-hour24 yes|no] [-dark yes|no]
+        fwprep wifi -root DIR [-remove]
+        fwprep bootstrap list
+-       fwprep bootstrap tar DOWNLOADS > JB.tar`)
++       fwprep bootstrap tar DOWNLOADS > JB.tar
++
++       fwprep ranges [-device MODEL] [-ipsw URL|PATH] [-o FILE] LIST
++       fwprep index [-device MODEL] [-ipsw URL|FILE] [-keys DIR] [-langs en,...] -o INDEX
++       fwprep index -from INDEX [-langs en,...] [-skip LIST] -o INDEX
++       fwprep net-install -root DIR -ikernel PATH [-source "ipsw [URL]" | -source "ipsw-local [PATH]"] [-local-ipsw-socket SOCK]
++       fwprep plan -index INDEX -cache FILE [-ipsw URL] [-keys DIR] PROFILE...
++       fwprep store -root DIR [-sock PATH] [-source URL | -source "ipsw [URL]" | -source "ipsw-local [PATH]"] [-local-ipsw-socket SOCK] [-log FILE]`)
+ 	os.Exit(2)
+ }
 diff --git a/tools/fwprep/names.go b/tools/fwprep/names.go
 new file mode 100644
 index 000000000..36f51c013
@@ -5586,6 +5580,372 @@ index 000000000..0bdf8b9d0
 +		}
 +	}
 +}
+diff --git a/tools/fwprep/pkgjobs.go b/tools/fwprep/pkgjobs.go
+index 61edfaed5..08e680ffd 100644
+--- a/tools/fwprep/pkgjobs.go
++++ b/tools/fwprep/pkgjobs.go
+@@ -2,37 +2,62 @@
+ 
+ package main
+ 
+-// Legacy package launchd cache cleanup.
++// Legacy package launchd cache cleanup and tweak-daemon filter generation.
+ //
+ // Earlier builds copied /var/jb/Library/LaunchDaemons/*.plist statically into
+ // /System/Library/xpc/launchd.plist under synthetic /System/Library/LaunchDaemons/dev.idroid.package.*
+-// keys and maintained a static tweak-daemons list. That caused package upgrades and
+-// `launchctl bootout` calls targeting real plist paths to miss the synthetic cache keys.
++// keys. Package LaunchDaemons are now loaded dynamically at runtime by idroid-daemon under
++// each plist's real path (matching vphone-cli's vphoned).
+ //
+-// Package LaunchDaemons are now loaded dynamically at runtime by idroid-daemon under
+-// each plist's real path (matching vphone-cli's vphoned), and tweak loading is owned by
+-// launchdhook-idroid.dylib + SystemHook-idroid.dylib. fwprep now only cleans up stale
+-// synthetic entries left in launchd.plist or tweak-daemons by earlier versions.
++// Tweak loading is owned by launchdhook-idroid.dylib + SystemHook-idroid.dylib, which query
++// `kern.idroid.tweaks` before dlopen'ing the tweak injector. To prevent injecting tweak loaders
++// into every system daemon during early boot (causing dyld-init XPC deadlocks), fwprep scans
++// installed tweak filter plists under both rootless and RootHide roots and writes the allowed
++// non-core executable names to System/Library/Caches/idroid/tweak-daemons for ikernel.
+ 
+ import (
+ 	"bytes"
+ 	"fmt"
+ 	"os"
+ 	"path/filepath"
++	"sort"
+ 	"strings"
+ 
+ 	"github.com/blacktop/go-plist"
+ )
+ 
+ const (
+-	packageJobKey    = "/System/Library/LaunchDaemons/dev.idroid.package."
+-	tweakDaemonsPath = "System/Library/Caches/idroid/tweak-daemons"
++	packageJobKey       = "/System/Library/LaunchDaemons/dev.idroid.package."
++	tweakDaemonsPath    = "System/Library/Caches/idroid/tweak-daemons"
++	tweakDaemonsMax     = 64
++	tweakDaemonNameSize = 48
++	tweakFilterMaxSize  = 64 << 10
++	bootstrapRecordPath = "private/var/db/idroid/bootstrap.plist"
++	roothideDefaultRoot = "private/var/containers/Bundle/Application/.jbroot-000114514191980C"
+ )
+ 
+ func isPackageJobKey(key string) bool {
+ 	return strings.HasPrefix(key, packageJobKey)
+ }
+ 
++func isCoreSystemDaemon(name string) bool {
++	if strings.HasPrefix(name, "idroid-") || strings.HasPrefix(name, "ipabox-") {
++		return true
++	}
++	switch name {
++	case "launchd", "xpcproxy",
++		"ipa-launch", "ipa-board",
++		"logd", "logd_helper", "notifyd", "usermanagerd", "GSSCred",
++		"runningboardd", "containermanagerd", "containermanagerd_system",
++		"amfid", "cfprefsd", "keybagd", "configd", "powerd",
++		"distnoted", "fseventsd", "seld", "timed", "wifid", "bluetoothd",
++		"UserEventAgent", "aonsensed", "powerexceptionsd", "PerfPowerServices",
++		"WirelessRadioManagerd":
++		return true
++	}
++	return false
++}
++
+ // syncPackageJobs removes any legacy synthetic dev.idroid.package.* entries from
+ // /System/Library/xpc/launchd.plist. Package daemons are loaded dynamically by
+ // idroid-daemon under their real paths instead of statically cached here.
+@@ -81,13 +106,134 @@ func utf16BE(ascii string) []byte {
+ 	return out
+ }
+ 
+-// syncTweakDaemons removes any legacy static tweak-daemons list now that SystemHook owns
+-// tweak injection.
+-func syncTweakDaemons(root string, _ bool) error {
++func addUniqueRoot(roots *[]string, seen map[string]bool, p string) {
++	if !seen[p] {
++		seen[p] = true
++		*roots = append(*roots, p)
++	}
++}
++
++func collectRootHideRoots(root string, roots *[]string, seen map[string]bool) {
++	addUniqueRoot(roots, seen, filepath.Join(root, roothideDefaultRoot))
++	matches, err := filepath.Glob(filepath.Join(root, "private/var/containers/Bundle/Application/.jbroot-*"))
++	if err != nil {
++		return
++	}
++	sort.Strings(matches)
++	for _, m := range matches {
++		addUniqueRoot(roots, seen, m)
++	}
++}
++
++func tweakBootstrapRoots(root string) []string {
++	var roots []string
++	seen := map[string]bool{}
++	recordPath := filepath.Join(root, bootstrapRecordPath)
++	if raw, err := os.ReadFile(recordPath); err == nil {
++		var doc map[string]any
++		if _, err := plist.Unmarshal(raw, &doc); err == nil && doc != nil {
++			if installed, ok := doc["installed"].(bool); ok && !installed {
++				return nil
++			}
++			layout, _ := doc["layout"].(string)
++			switch layout {
++			case "rootless":
++				return []string{filepath.Join(root, "private/var/jb")}
++			case "roothide":
++				collectRootHideRoots(root, &roots, seen)
++				return roots
++			}
++		}
++	}
++	addUniqueRoot(&roots, seen, filepath.Join(root, "private/var/jb"))
++	collectRootHideRoots(root, &roots, seen)
++	return roots
++}
++
++func tweakDaemons(root string) []string {
++	seen := map[string]bool{}
++	for _, jbRoot := range tweakBootstrapRoots(root) {
++		for _, sub := range []string{"usr/lib/TweakInject", "Library/MobileSubstrate/DynamicLibraries"} {
++			dir := filepath.Join(jbRoot, sub)
++			entries, err := os.ReadDir(dir)
++			if err != nil {
++				continue
++			}
++			for _, e := range entries {
++				name, ok := strings.CutSuffix(e.Name(), ".plist")
++				if !ok {
++					continue
++				}
++				if _, err := os.Stat(filepath.Join(dir, name+".dylib")); err != nil {
++					continue
++				}
++				st, err := os.Lstat(filepath.Join(dir, e.Name()))
++				if err != nil || !st.Mode().IsRegular() || st.Size() > tweakFilterMaxSize {
++					continue
++				}
++				raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
++				if err != nil {
++					continue
++				}
++				var doc map[string]any
++				if _, err := plist.Unmarshal(raw, &doc); err != nil {
++					fmt.Printf("tweak %s: its filter is not a property list: %v\n", name, err)
++					continue
++				}
++				filter, _ := doc["Filter"].(map[string]any)
++				executables, _ := filter["Executables"].([]any)
++				for _, x := range executables {
++					exe, _ := x.(string)
++					if exe == "" || strings.ContainsAny(exe, "/\n\r\x00") || len(exe) >= tweakDaemonNameSize ||
++						isCoreSystemDaemon(exe) {
++						continue
++					}
++					if !seen[exe] {
++						fmt.Printf("tweak %s: asks for %s\n", name, exe)
++					}
++					seen[exe] = true
++				}
++			}
++		}
++	}
++	names := make([]string, 0, len(seen))
++	for name := range seen {
++		names = append(names, name)
++	}
++	sort.Strings(names)
++	if len(names) > tweakDaemonsMax {
++		fmt.Printf("tweaks ask for %d daemons: only the first %d are listed\n", len(names), tweakDaemonsMax)
++		names = names[:tweakDaemonsMax]
++	}
++	return names
++}
++
++// syncTweakDaemons writes the non-core daemon executables requested by installed tweak filters
++// when enabled, or removes any stale list otherwise.
++func syncTweakDaemons(root string, enable bool) error {
+ 	path := filepath.Join(root, tweakDaemonsPath)
+-	err := os.Remove(path)
+-	if os.IsNotExist(err) {
++	var want []byte
++	if enable {
++		if names := tweakDaemons(root); len(names) > 0 {
++			want = []byte(strings.Join(names, "\n") + "\n")
++		}
++	}
++	have, err := os.ReadFile(path)
++	if err != nil && !os.IsNotExist(err) {
++		return err
++	}
++	if string(have) == string(want) && (err == nil) == (want != nil) {
+ 		return nil
+ 	}
+-	return err
++	if want == nil {
++		err := os.Remove(path)
++		if os.IsNotExist(err) {
++			return nil
++		}
++		return err
++	}
++	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
++		return err
++	}
++	return writeFileAtomic(path, want)
+ }
+diff --git a/tools/fwprep/pkgjobs_test.go b/tools/fwprep/pkgjobs_test.go
+index 854301969..c71859e7b 100644
+--- a/tools/fwprep/pkgjobs_test.go
++++ b/tools/fwprep/pkgjobs_test.go
+@@ -60,7 +60,21 @@ func TestSyncPackageJobsPrunesLegacySyntheticEntries(t *testing.T) {
+ 	}
+ }
+ 
+-func TestSyncTweakDaemonsRemovesLegacyList(t *testing.T) {
++func writeTweakFixture(t *testing.T, dir, name string, executables []string) {
++	t.Helper()
++	if err := os.MkdirAll(dir, 0o755); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(dir, name+".dylib"), []byte("dylib"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	filter := map[string]any{"Filter": map[string]any{"Executables": executables}}
++	if err := writePlist(filepath.Join(dir, name+".plist"), filter); err != nil {
++		t.Fatal(err)
++	}
++}
++
++func TestSyncTweakDaemonsRemovesStaleAndDisabledLists(t *testing.T) {
+ 	root := t.TempDir()
+ 	list := filepath.Join(root, tweakDaemonsPath)
+ 	if err := os.MkdirAll(filepath.Dir(list), 0o755); err != nil {
+@@ -69,16 +83,120 @@ func TestSyncTweakDaemonsRemovesLegacyList(t *testing.T) {
+ 	if err := os.WriteFile(list, []byte("mediaserverd\n"), 0o644); err != nil {
+ 		t.Fatal(err)
+ 	}
++	// No tweaks installed: removes stale list.
+ 	if err := syncTweakDaemons(root, true); err != nil {
+ 		t.Fatal(err)
+ 	}
+ 	if _, err := os.Stat(list); !os.IsNotExist(err) {
+-		t.Fatalf("expected legacy tweak-daemons list removed, got %v", err)
++		t.Fatalf("expected stale tweak-daemons list removed, got %v", err)
+ 	}
+ 	// Idempotent when already absent.
+ 	if err := syncTweakDaemons(root, false); err != nil {
+ 		t.Fatal(err)
+ 	}
++	// Tombstone bootstrap.plist (installed=false) ignores tweaks and removes list.
++	rec := filepath.Join(root, bootstrapRecordPath)
++	if err := os.MkdirAll(filepath.Dir(rec), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	if err := writePlist(rec, map[string]any{"installed": false, "layout": "roothide"}); err != nil {
++		t.Fatal(err)
++	}
++	writeTweakFixture(t, filepath.Join(root, roothideDefaultRoot, "Library/MobileSubstrate/DynamicLibraries"),
++		"MediaTweak", []string{"mediaserverd"})
++	if err := os.MkdirAll(filepath.Dir(list), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(list, []byte("mediaserverd\n"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	if err := syncTweakDaemons(root, true); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := os.Stat(list); !os.IsNotExist(err) {
++		t.Fatalf("expected tweak-daemons removed when installed=false, got %v", err)
++	}
++	// enable=false removes list even when tweaks are installed.
++	if err := writePlist(rec, map[string]any{"installed": true, "layout": "roothide"}); err != nil {
++		t.Fatal(err)
++	}
++	if err := syncTweakDaemons(root, true); err != nil {
++		t.Fatal(err)
++	}
++	if err := syncTweakDaemons(root, false); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := os.Stat(list); !os.IsNotExist(err) {
++		t.Fatalf("expected tweak-daemons removed when enable=false, got %v", err)
++	}
++}
++
++func TestSyncTweakDaemonsCollectsRootlessAndRootHideFilteringCoreDaemons(t *testing.T) {
++	// Case 1: no bootstrap.plist -> scans both rootless and RootHide roots.
++	root := t.TempDir()
++	writeTweakFixture(t, filepath.Join(root, "private/var/jb/usr/lib/TweakInject"),
++		"RootlessTweak", []string{"mediaserverd", "runningboardd", "ipabox-daemon", "amfid"})
++	writeTweakFixture(t, filepath.Join(root, roothideDefaultRoot, "Library/MobileSubstrate/DynamicLibraries"),
++		"RootHideTweak", []string{"backboardd", "cfprefsd", "launchd", "idroid-daemon", "mediaserverd"})
++	// Symlink plist must be ignored.
++	rhDir := filepath.Join(root, roothideDefaultRoot, "Library/MobileSubstrate/DynamicLibraries")
++	if err := os.WriteFile(filepath.Join(rhDir, "SymTweak.dylib"), []byte("dylib"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	targetPlist := filepath.Join(root, "outside.plist")
++	if err := writePlist(targetPlist, map[string]any{"Filter": map[string]any{"Executables": []string{"callservicesd"}}}); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.Symlink(targetPlist, filepath.Join(rhDir, "SymTweak.plist")); err != nil {
++		t.Fatal(err)
++	}
++
++	if err := syncTweakDaemons(root, true); err != nil {
++		t.Fatal(err)
++	}
++	got, err := os.ReadFile(filepath.Join(root, tweakDaemonsPath))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if string(got) != "backboardd\nmediaserverd\n" {
++		t.Fatalf("unexpected tweak-daemons: %q", string(got))
++	}
++
++	// Case 2: bootstrap.plist selects roothide only.
++	rec := filepath.Join(root, bootstrapRecordPath)
++	if err := os.MkdirAll(filepath.Dir(rec), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	if err := writePlist(rec, map[string]any{"installed": true, "layout": "roothide"}); err != nil {
++		t.Fatal(err)
++	}
++	writeTweakFixture(t, filepath.Join(root, "private/var/jb/usr/lib/TweakInject"),
++		"RootlessOnly", []string{"audiomxd"})
++	if err := syncTweakDaemons(root, true); err != nil {
++		t.Fatal(err)
++	}
++	got, err = os.ReadFile(filepath.Join(root, tweakDaemonsPath))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if string(got) != "backboardd\nmediaserverd\n" {
++		t.Fatalf("roothide record should ignore rootless-only tweak, got %q", string(got))
++	}
++
++	// Case 3: bootstrap.plist selects rootless only.
++	if err := writePlist(rec, map[string]any{"installed": true, "layout": "rootless"}); err != nil {
++		t.Fatal(err)
++	}
++	if err := syncTweakDaemons(root, true); err != nil {
++		t.Fatal(err)
++	}
++	got, err = os.ReadFile(filepath.Join(root, tweakDaemonsPath))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if string(got) != "audiomxd\nmediaserverd\n" {
++		t.Fatalf("rootless record should ignore roothide-only tweak, got %q", string(got))
++	}
+ }
+ 
+ func TestOwnJobsUnifiedDaemonReplacesLegacyDaemons(t *testing.T) {
 diff --git a/tools/fwprep/progress.go b/tools/fwprep/progress.go
 new file mode 100644
 index 000000000..e163dca34
@@ -7300,3 +7660,16 @@ index 000000000..177a8c73c
 +		t.Error("goes on for a process that is gone")
 +	}
 +}
+diff --git a/tools/fwprep/with-apfs.sh b/tools/fwprep/with-apfs.sh
+index 033714b91..241d8f410 100755
+--- a/tools/fwprep/with-apfs.sh
++++ b/tools/fwprep/with-apfs.sh
+@@ -23,6 +23,8 @@ fi
+ if [ -f go-apfs-meta.patch ]; then
+ 	patch -s -f -F 0 -d "$tmp/apfs" -p1 < go-apfs-meta.patch
+ fi
++# IpaEngine: Locate, for fwprep index.
++patch -s -f -F 0 -d "$tmp/apfs" -p1 < go-apfs-locate.patch
+ # Go records replacements in the executable even with -trimpath. Use a relative
+ # path so the binary contains neither a local directory nor a random suffix.
+ mkdir "$tmp/fwprep"

@@ -1424,7 +1424,7 @@ fun AppleAlertDialog(
             shadowElevation = 18.dp,
             border = if (apple.isDark) BorderStroke(0.5.dp, apple.separator) else null,
             modifier = Modifier
-                .padding(horizontal = 24.dp)
+                .padding(horizontal = 24.dp, vertical = 24.dp)
                 .width(if (wide) 336.dp else 312.dp),
         ) {
             Column(
@@ -1434,7 +1434,9 @@ fun AppleAlertDialog(
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
                 ) {
                     Text(
                         text = title,
@@ -1453,7 +1455,11 @@ fun AppleAlertDialog(
                     }
                     if (content != null) {
                         Spacer(modifier = Modifier.height(14.dp))
-                        Box(modifier = Modifier.fillMaxWidth()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false),
+                        ) {
                             content()
                         }
                     }

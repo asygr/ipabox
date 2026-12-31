@@ -193,6 +193,28 @@ final class VolumeSync {
         }
     }
 
+    /** Nearest Android stream step for a normalized 0..1 volume level (#5524). */
+    static int toStep(float volume, int maxVolume) {
+        if (maxVolume <= 0) return 0;
+        int step = Math.round(volume * maxVolume);
+        if (step < 0) return 0;
+        if (step > maxVolume) return maxVolume;
+        return step;
+    }
+
+    /** Normalized 0..1 level actually applied to Android after integer step quantization. */
+    static float quantize(float volume, int maxVolume) {
+        if (maxVolume <= 0) return volume;
+        return toStep(volume, maxVolume) / (float) maxVolume;
+    }
+
+    /** Whether Android's current normalized level differs from the last sent level by a real step. */
+    static boolean hasChanged(float current, float sent, int maxVolume) {
+        if (sent < 0f) return true;
+        if (maxVolume <= 0) return current != sent;
+        return Math.abs(current - sent) > 0.55f / maxVolume;
+    }
+
     private static synchronized void onGuestVolume(float v, boolean replay) {
         if (!active) return;
         if (replay) {
@@ -205,8 +227,9 @@ final class VolumeSync {
         }
         guestVolume = v;
         guestAt = SystemClock.uptimeMillis();
-        sentVolume = v;
-        saveSentVolume(v);
+        float applied = quantize(v, max);
+        sentVolume = applied;
+        saveSentVolume(applied);
         applyGuestVolume();
     }
 
@@ -214,9 +237,7 @@ final class VolumeSync {
         if (!visible || !linkDecided || audio == null) return;
         float v = guestVolume;
         if (v < 0f) return;
-        int step = Math.round(v * max);
-        if (step < 0) step = 0;
-        if (step > max) step = max;
+        int step = toStep(v, max);
         if (audio.getStreamVolume(AudioManager.STREAM_MUSIC) != step) {
             audio.setStreamVolume(AudioManager.STREAM_MUSIC, step, 0);
         }
@@ -227,7 +248,7 @@ final class VolumeSync {
         float v = audio.getStreamVolume(AudioManager.STREAM_MUSIC) / (float) max;
         boolean landing = SystemClock.uptimeMillis() - guestAt < 1500L;
         if (landing) return;
-        if (sentVolume >= 0f && Math.abs(v - sentVolume) <= 0.5f / max) return;
+        if (!hasChanged(v, sentVolume, max)) return;
         sentVolume = v;
         saveSentVolume(v);
         VolumeLink l = link;
