@@ -51,7 +51,7 @@ val resolvedVersionCode: Int = providers.gradleProperty("ipabox.versionCode")
 val resolvedVersionName: String = providers.gradleProperty("ipabox.versionName")
     .orNull
     ?.takeIf { it.isNotBlank() }
-    ?: "0.41.0"
+    ?: "0.42.0"
 
 android {
     namespace = "dev.ipabox.app"
