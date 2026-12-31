@@ -12,7 +12,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,45 +42,23 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Dns
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.ShoppingBag
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ShoppingBag
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -95,11 +72,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -108,6 +82,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.ipabox.app.ui.theme.AppThemeState
 import dev.ipabox.app.ui.theme.AppleActivityIndicator
 import dev.ipabox.app.ui.theme.AppleAlertAction
@@ -126,6 +101,7 @@ import dev.ipabox.app.ui.theme.AppleTintedButton
 import dev.ipabox.app.ui.theme.IpaBoxTheme
 import dev.ipabox.app.ui.theme.IpaBoxThemeTokens
 import dev.ipabox.app.ui.theme.appleTabBarBottomPadding
+import dev.ipabox.app.ui.theme.expressiveGroupShape
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -439,28 +415,28 @@ internal fun RepoStoreScreen(
                 val shimmerBrush = rememberSkeletonShimmerBrush()
                 LazyRow(
                     userScrollEnabled = false,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     val chipWidths = listOf(76.dp, 108.dp, 92.dp)
                     items(chipWidths.size, key = { "repo_chip_skeleton_$it" }) { idx ->
                         Box(
                             modifier = Modifier
                                 .width(chipWidths[idx])
-                                .height(32.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                                .height(30.dp)
+                                .clip(RoundedCornerShape(50))
                                 .background(shimmerBrush),
                         )
                     }
                 }
                 LazyColumn(
                     userScrollEnabled = false,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(0.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    items(6, key = { "repo_skeleton_$it" }) { idx ->
-                        SkeletonRepoAppCard(brush = shimmerBrush, index = idx)
+                    items(8, key = { "repo_skeleton_$it" }) { idx ->
+                        SkeletonRepoAppRow(brush = shimmerBrush, index = idx, count = 8)
                     }
                 }
             } else {
@@ -469,7 +445,7 @@ internal fun RepoStoreScreen(
                 }
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     item(key = "chip_all") {
                         RepoFilterPill(
@@ -518,7 +494,11 @@ internal fun RepoStoreScreen(
                         progress = { animatedProgress },
                         color = apple.accent,
                         trackColor = apple.secondaryFill,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 2.dp)
+                            .height(2.dp)
+                            .clip(RoundedCornerShape(50)),
                     )
                 }
 
@@ -559,16 +539,16 @@ internal fun RepoStoreScreen(
                         contentPadding = PaddingValues(
                             start = 16.dp,
                             end = 16.dp,
-                            top = 8.dp,
+                            top = 6.dp,
                             bottom = if (embedded) tabBarBottomPad else 20.dp,
                         ),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(0.dp),
                         modifier = Modifier.fillMaxSize(),
                     ) {
                         itemsIndexed(
                             filteredApps,
                             key = { idx, it -> "${it.repoUrl}|${it.bundleId}|${it.name}|${it.latest().downloadUrl}|$idx" },
-                        ) { _, app ->
+                        ) { idx, app ->
                             val installedVer = if (app.bundleId.isNotEmpty()) installedVersions[app.bundleId] else null
                             val latest = app.latest()
                             val isDownloading = activeDownload?.let {
@@ -576,8 +556,11 @@ internal fun RepoStoreScreen(
                                     ((app.bundleId.isNotEmpty() && it.bundleId == app.bundleId) ||
                                         it.downloadUrl == latest.downloadUrl)
                             } == true
-                            RepoAppCard(
+                            RepoAppRow(
                                 app = app,
+                                index = idx,
+                                count = filteredApps.size,
+                                showRepoName = filterTab != FilterTab.REPO,
                                 installedVersion = installedVer,
                                 activeDownload = if (isDownloading) activeDownload else null,
                                 onCardClick = { detailTarget = app },
@@ -666,21 +649,26 @@ private fun runOnUiThreadCompat(context: Context, block: () -> Unit) {
 }
 
 @Composable
-private fun SkeletonRepoAppCard(brush: Brush, index: Int) {
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+private fun SkeletonRepoAppRow(brush: Brush, index: Int, count: Int) {
+    val apple = IpaBoxThemeTokens.apple
+    Surface(
+        shape = expressiveGroupShape(index, count),
+        color = apple.cellBackground,
+        contentColor = apple.label,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 64.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(52.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(10.dp))
                         .background(brush),
                 )
                 Spacer(modifier = Modifier.width(12.dp))
@@ -691,50 +679,30 @@ private fun SkeletonRepoAppCard(brush: Brush, index: Int) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(if (index % 2 == 0) 0.56f else 0.44f)
-                            .height(16.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(brush),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.32f)
-                            .height(12.dp)
+                            .height(14.dp)
                             .clip(RoundedCornerShape(5.dp))
                             .background(brush),
                     )
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(if (index % 2 == 0) 0.72f else 0.62f)
-                            .height(10.dp)
-                            .clip(RoundedCornerShape(5.dp))
+                            .height(11.dp)
+                            .clip(RoundedCornerShape(4.dp))
                             .background(brush),
                     )
                 }
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(10.dp))
                 Box(
                     modifier = Modifier
-                        .width(68.dp)
-                        .height(36.dp)
-                        .clip(RoundedCornerShape(18.dp))
+                        .width(58.dp)
+                        .height(28.dp)
+                        .clip(RoundedCornerShape(50))
                         .background(brush),
                 )
             }
-            Spacer(modifier = Modifier.height(10.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(0.92f)
-                    .height(11.dp)
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(brush),
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(if (index % 2 == 0) 0.64f else 0.52f)
-                    .height(11.dp)
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(brush),
-            )
+            if (index < count - 1) {
+                AppleHairlineDivider(startIndent = 72.dp)
+            }
         }
     }
 }
@@ -749,15 +717,15 @@ private fun RepoFilterPill(
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .height(34.dp)
+            .height(30.dp)
             .clip(RoundedCornerShape(50))
             .background(if (selected) apple.accentFill else apple.secondaryFill)
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 12.dp),
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.bodySmall.copy(
+            style = MaterialTheme.typography.labelMedium.copy(
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             ),
             color = if (selected) Color.White else apple.label,
@@ -768,8 +736,11 @@ private fun RepoFilterPill(
 }
 
 @Composable
-private fun RepoAppCard(
+private fun RepoAppRow(
     app: RepoStore.RepoApp,
+    index: Int,
+    count: Int,
+    showRepoName: Boolean,
     installedVersion: String?,
     activeDownload: ActiveDownload?,
     onCardClick: () -> Unit,
@@ -782,49 +753,58 @@ private fun RepoAppCard(
     val hasUpdate = installedVersion != null && RepoStore.isNewerVersion(latest.version, installedVersion)
     val sizeText = if (latest.size > 0) Formatter.formatShortFileSize(context, latest.size) else ""
     val metaLine = buildList {
-        if (latest.version.isNotEmpty()) add("v${latest.version}")
+        if (hasUpdate && !installedVersion.isNullOrEmpty() && latest.version.isNotEmpty()) {
+            add("v$installedVersion → v${latest.version}")
+        } else if (latest.version.isNotEmpty()) {
+            add("v${latest.version}")
+        }
         if (sizeText.isNotEmpty()) add(sizeText)
-        if (app.repoName.isNotEmpty()) add(app.repoName)
+        if (showRepoName && app.repoName.isNotEmpty()) {
+            add(app.repoName)
+        } else if (!showRepoName && app.developerName.isNotEmpty()) {
+            add(app.developerName)
+        }
     }.joinToString(" · ")
 
-    AppleGroupCard(
-        modifier = Modifier
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onCardClick),
+    Surface(
+        shape = expressiveGroupShape(index, count),
+        color = apple.cellBackground,
+        contentColor = apple.label,
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 64.dp)
+                    .clickable(onClick = onCardClick)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
-                RepoAppIcon(iconUrl = app.iconUrl, appName = app.name, size = 56.dp)
+                RepoAppIcon(iconUrl = app.iconUrl, appName = app.name, size = 46.dp)
                 Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     Text(
                         text = app.name,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
                         color = apple.label,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (app.developerName.isNotEmpty()) {
+                    if (metaLine.isNotEmpty()) {
                         Text(
-                            text = app.developerName,
+                            text = metaLine,
                             style = MaterialTheme.typography.bodySmall,
-                            color = apple.accentText,
+                            color = apple.secondaryLabel,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Text(
-                        text = metaLine,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = apple.secondaryLabel,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(10.dp))
                 when {
                     activeDownload != null -> {
                         val fraction = if (activeDownload.totalBytes > 0) {
@@ -845,19 +825,19 @@ private fun RepoAppCard(
                                     color = apple.accent,
                                     trackColor = apple.secondaryFill,
                                     strokeWidth = 2.5.dp,
-                                    modifier = Modifier.size(30.dp),
+                                    modifier = Modifier.size(28.dp),
                                 )
                             } else {
                                 CircularProgressIndicator(
                                     color = apple.accent,
                                     trackColor = apple.secondaryFill,
                                     strokeWidth = 2.5.dp,
-                                    modifier = Modifier.size(30.dp),
+                                    modifier = Modifier.size(28.dp),
                                 )
                             }
                             Box(
                                 modifier = Modifier
-                                    .size(9.dp)
+                                    .size(8.dp)
                                     .clip(RoundedCornerShape(2.dp))
                                     .background(apple.accent),
                             )
@@ -867,20 +847,26 @@ private fun RepoAppCard(
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .defaultMinSize(minWidth = 68.dp, minHeight = 44.dp)
-                                .clip(RoundedCornerShape(50))
+                                .defaultMinSize(minWidth = 58.dp, minHeight = 44.dp)
                                 .clickable(onClick = onActionClick),
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = apple.accentFill,
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .height(28.dp)
+                                    .widthIn(min = 58.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(apple.accentFill)
+                                    .padding(horizontal = 13.dp),
                             ) {
                                 Text(
                                     text = stringResource(R.string.repo_action_update),
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
                                     color = Color.White,
                                     maxLines = 1,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
                                 )
                             }
                         }
@@ -889,40 +875,37 @@ private fun RepoAppCard(
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .defaultMinSize(minWidth = 68.dp, minHeight = 44.dp)
-                                .clip(RoundedCornerShape(50))
+                                .defaultMinSize(minWidth = 58.dp, minHeight = 44.dp)
                                 .clickable(onClick = onActionClick),
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = apple.secondaryFill,
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .height(28.dp)
+                                    .widthIn(min = 58.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(apple.secondaryFill)
+                                    .padding(horizontal = 13.dp),
                             ) {
                                 Text(
                                     text = stringResource(
                                         if (installedVersion != null) R.string.repo_action_reinstall
                                         else R.string.repo_action_get,
                                     ),
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
                                     color = apple.accentText,
                                     maxLines = 1,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
                                 )
                             }
                         }
                     }
                 }
             }
-
-            val summary = app.subtitle.ifEmpty { app.description }
-            if (summary.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = summary,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = apple.secondaryLabel,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            if (index < count - 1) {
+                AppleHairlineDivider(startIndent = 72.dp)
             }
         }
     }
@@ -963,8 +946,8 @@ private fun RepoAppIcon(iconUrl: String, appName: String, size: Dp) {
         ) {
             Text(
                 text = appName.take(1).uppercase(Locale.ROOT),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
+                style = if (size <= 48.dp) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
                 color = apple.accentText,
             )
         }
@@ -1178,7 +1161,7 @@ private fun ManageReposDialog(
                         .fillMaxWidth()
                         .weight(1f, fill = false),
                 ) {
-                    items(sources, key = { it.url }) { src ->
+                    itemsIndexed(sources, key = { _, it -> it.url }) { idx, src ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
@@ -1214,6 +1197,9 @@ private fun ManageReposDialog(
                                     tint = apple.redText,
                                 )
                             }
+                        }
+                        if (idx < sources.size - 1) {
+                            AppleHairlineDivider(startIndent = 0.dp)
                         }
                     }
                 }
